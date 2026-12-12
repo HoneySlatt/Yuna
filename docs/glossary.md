@@ -70,6 +70,14 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Congested client**: a client whose last flush returned `WouldBlock`, until a flush completes;
   from Stage 2a's M2.12, Yuna keeps one pending pointer motion for it instead of queuing each
   ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)).
+- **Constraint** (Stage 2a): what a *content update* waits on before it may apply: a fence, a
+  syncobj point, a FIFO barrier, a commit-timing target, a *transaction*; a token the core gives
+  `yuna-surfaces`
+  ([ADR-0163](adr/0163-constraints-tokens-the-core-gives-the-transactions-time-the-crates.md)).
+- **Content update** (Stage 2a): the state one `wl_surface.commit` makes, numbered in its surface's
+  order; *sync* when the surface is effectively synchronised at the commit, *desync* otherwise;
+  wayland 1.26's term, the unit of Yuna's queue of commits
+  ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md)).
 - **Core** and **stack** (bench): a compositor's core is its own process and its descendants, in
   the `core` control group of its sandbox; its stack is every process of the sandbox, its session
   bus included, the bench's clients left out.
@@ -176,6 +184,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   output expects: a transfer function, primaries, luminances and a target colour volume. Each
   has an **identity**, a number no other ever has, so that a client tells a copy from a new one
   ([ADR-0047](adr/0047-color-management-v1-kwins-list.md)).
+- **Inert object** (Stage 2a): an object past its bound: it exists for its client, is never drawn,
+  and Yuna keeps no resource for it, its buffers released at once and its frame callbacks answered
+  ([ADR-0164](adr/0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md)).
 - **Latch**: the instant a scene view takes the scene as it is and makes its render list; the
   view finds its damage there, by comparing the new list with its last
   ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).
@@ -388,6 +399,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Tour**: the owner's run of the rivals on a real display, by hand, from a spare virtual terminal,
   one after another ([ADR-0075](adr/0075-the-rivals-measured-headless-now-on-a-real-display-at-stage-2s-exit.md)).
   A rival that cannot run headless, niri or cosmic-comp, is measured there alone: **tour only**.
+- **Transaction** (Stage 2a): a layout change whose windows show their new size in one frame: the
+  core holds each member's *tagged* content update, the one that acks the change, until all are
+  ready or 200 ms pass
+  ([ADR-0165](adr/0165-transactions-across-windows-one-in-flight-200-ms-a-late-member-left-out.md)).
 - **Transitional crate**: `yuna`, Stage 1's crate, which holds levels 2 to 4 of the *crate map*
   at once until M2.19; its `unsafe` code, globals, outside libraries and files naming Smithay are
   listed, the lists kept exact by the check and shrinking by review (ADR-0151).

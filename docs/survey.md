@@ -769,3 +769,39 @@ in wayland-backend 0.3.17, wayland-server 0.31.14 and wayland-sys 0.31.11 (crate
   `src/wayland/xdgshell.cpp:46`); Mutter offers to end it after 5 s
   (`src/core/prefs.c:102`). None merges a client's pointer motion; Mutter merges motion for its
   own interface (`clutter/clutter/clutter-stage.c:813`).
+
+## The queue of commits: the rivals and the protocol
+
+Read on 2026-12-12 for [ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md)
+to [ADR-0165](adr/0165-transactions-across-windows-one-in-flight-200-ms-a-late-member-left-out.md),
+in the sources of wlroots 0.20.2, Mutter 51.2, KWin 6.8.4, Hyprland 0.57.2, niri 26.04, sway 1.12,
+wayland 1.26.0, wayland-protocols 1.50, Mesa 26.3.2, and Smithay at Yuna's pinned `4b54d2f`.
+
+- **The protocol.** wayland 1.26's `wl_surface.commit` states the queue as a graph of content
+  updates, sync or desync, each depending on the one in front of it and on each direct child's
+  last sync update; a candidate's reachable graph applies atomically once no constraint holds it;
+  other interfaces may add constraints. `wl_subsurface.destroy` "takes effect immediately"; the
+  text is silent on a destroyed child's waiting updates. No bound is stated.
+- **A synchronised child at its parent's commit.** wlroots, Mutter and KWin apply only what the
+  child committed; Mutter and KWin tie it at the parent's commit (`meta-wayland-surface.c:1268`,
+  `surface.cpp:361`), wlroots at the parent's apply (`wlr_subcompositor.c:282`). Smithay caches
+  and applies the child's pending state, committed or not (`compositor/tree.rs:257`).
+- **A destroyed synchronised child's waiting state**: wlroots applies it at once
+  (`wlr_subcompositor.c:27`), Mutter keeps it unapplied until the surface goes, KWin drops it.
+- **Bounds.** None bounds a surface's queue (wlroots `wlr_compositor.c:594`, Mutter's per-surface
+  chain, KWin's `transaction.cpp:223`, Hyprland's `SurfaceStateQueue`), its subsurfaces, a
+  client's shm pools or its buffers' memory; failures answer `no_memory`. Hyprland merges adjacent
+  unblocked states; wlroots has a note to merge (`wlr_compositor.c:977`).
+- **A fence that never signals** holds its surface for good in wlroots, Mutter, KWin and Hyprland.
+  A wait that cannot be set up applies the commit at once (KWin, Hyprland, Mutter); wlroots
+  releases on an eventfd error (`render/drm_syncobj.c:191`).
+- **Transactions across windows.** niri: 300 ms, fixed at creation (`utils/transaction.rs:18`),
+  a late window waited for again at each transaction, resizes throttled so that one is in flight.
+  sway: 200 ms (`sway/server.c:696`), one transaction in flight and one pending that gathers
+  changes, a late view waited for again when the next sends it a new configure. Mutter's and
+  KWin's transactions are per surface tree, without a timeout.
+- **Mesa's Wayland swapchain** (`wsi_common_wayland.c`): 3 images with `fifo-v1`, 4 for mailbox,
+  no maximum the application cannot raise; a queued image stays busy until released; with
+  `commit-timing-v1`, one buffer-less commit beside each present, so about twice the images in
+  updates. `fifo-v1`'s wait is ignored for a synchronised subsurface (its text, KWin, Hyprland),
+  and may be when the surface is hidden (Mutter does).

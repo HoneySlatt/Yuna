@@ -151,7 +151,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0128](0128-hdr-virtual-outputs-and-when-colour-is-chosen.md) | HDR virtual outputs, and when Yuna's colour pipeline is chosen | Accepted; supersedes 0048; superseded in part by 0134 |
 | [0129](0129-configuration-in-kdl-its-includes-and-variants.md) | Configuration in KDL, its includes and variants | Accepted; supersedes 0008 and 0057; supersedes in part 0064 |
 | [0130](0130-oled-care-chosen-at-stage-5s-design.md) | OLED care chosen at Stage 5's design, from a survey | Accepted; supersedes in part 0062 |
-| [0131](0131-bounds-on-what-a-client-or-an-agent-may-ask.md) | Bounds on what a client or an agent may ask | Accepted; supersedes 0028 and 0070 |
+| [0131](0131-bounds-on-what-a-client-or-an-agent-may-ask.md) | Bounds on what a client or an agent may ask | Accepted; supersedes 0028 and 0070; superseded in part by 0164 |
 | [0132](0132-an-agents-clipboard-data-with-control-characters-in-base64.md) | An agent's clipboard: data with control characters in base64 | Accepted; supersedes in part 0101 |
 | [0133](0133-yunas-scene-retained-its-damage-found-at-each-latch.md) | Yuna's scene: retained, changed by batches, its damage found at each latch | Accepted |
 | [0134](0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md) | Blending: gamma 2.2 everywhere, its precision set by the content | Accepted; supersedes in part 0128 |
@@ -179,5 +179,10 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0156](0156-a-clients-pidfd-at-accept-its-life-read-by-poll.md) | A client's pidfd at accept, its life read by `poll` | Accepted; supersedes 0154 |
 | [0157](0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md) | `yuna-types` takes the logical geometry and a window's shell | Accepted; supersedes in part 0146 |
 | [0158](0158-the-frames-tools-contract-numbers-per-output-a-page-bounded-in-records-no-wait.md) | The `frames` tool's contract: numbers per output, a page bounded in records, no wait | Accepted |
-| [0159](0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | The boundary: each module's surface state, applied as Smithay applies it | Accepted; supersedes in part 0082 and 0151 |
+| [0159](0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | The boundary: each module's surface state, applied as Smithay applies it | Accepted; supersedes in part 0082 and 0151; superseded in part by 0162 |
 | [0160](0160-the-layouts-maps-hashed-by-rustc-hash.md) | The layout's maps hashed by rustc-hash | Accepted |
+| [0161](0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) | The queue of commits: wayland 1.26's content-update graph | Accepted |
+| [0162](0162-yuna-surfaces-stores-the-cores-record-the-modules-keep-their-copies.md) | `yuna-surfaces` stores the core's record; the modules keep their copies | Accepted; supersedes in part 0159 |
+| [0163](0163-constraints-tokens-the-core-gives-the-transactions-time-the-crates.md) | Constraints: tokens the core gives; the transactions' time, the crate's | Accepted |
+| [0164](0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md) | The bounds of the queue and the surfaces: a merge at 32, inert objects | Accepted; supersedes in part 0131 |
+| [0165](0165-transactions-across-windows-one-in-flight-200-ms-a-late-member-left-out.md) | Transactions across windows: one in flight, 200 ms, a late member left out | Accepted |

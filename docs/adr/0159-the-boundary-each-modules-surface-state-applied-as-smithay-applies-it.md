@@ -3,7 +3,9 @@
 - Status: Accepted; supersedes in part
   [0082](0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md) (item 2, one
   owner of the state) and [0151](0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md)
-  (the map, whole)
+  (the map, whole); superseded in part by
+  [0162](0162-yuna-surfaces-stores-the-cores-record-the-modules-keep-their-copies.md) (the
+  boundary's calls, and where `DoubleBuffered` goes)
 - Date: 2026-12-12
 
 ## Context

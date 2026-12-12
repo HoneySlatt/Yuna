@@ -21,7 +21,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   release figures wait for the owner's go.
 - **M2.4d** (ADR-0158) and **M2.5** (ADR-0159, ADR-0160) done on 2026-12-12, decided while the
   owner was away, approved by the owner that day. Their timed runs wait for the owner's go.
-  **Next: M2.6**.
+  **M2.6**'s design done on 2026-12-12 (ADR-0161 to ADR-0165); its build next.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - The owner's desktop runs niri since 2026-11-16: Stage 2's goal is to replace it.
@@ -85,7 +85,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   hasher, measured. *Done when* both modules keep no state in Smithay's surface data.
 - **M2.6 The queue and the store, alone.** A pure crate: blockers as descriptors, transactions
   with their timeout, the bounds of what ADR-0131 leaves unbounded; property tests. *Done when*
-  the column of three and the late fence pass as scenarios on the model.
+  the column of three and the late fence pass as scenarios on the model (ADR-0161 to ADR-0165).
 - **M2.7 The scene, alone.**
   [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md) whole: batches,
   views, latches, the lock, cursors and drag icons, output transforms, the colour steps' shape.
@@ -141,7 +141,7 @@ M2.18 may run any time after M2.4d. A milestone that turns out too large is spli
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.5 done; M2.6 next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.5 done; M2.6's design done, its build next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

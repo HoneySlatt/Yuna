@@ -174,9 +174,19 @@ read again.
   subsurfaces and a client's windows not yet mapped are unbounded: their protocols refuse only by
   ending the client. The owner kept them so on 2026-11-18, until Stage 2's core and its queue of
   pending commits bound them
-  ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md)). Paid at Stage 2a: the
-  pools, buffers, subsurfaces and unmapped windows are modelled at M2.6 (the queue and the store,
-  alone) and bounded when wired, at M2.16 (the store, wired behind a switch).
+  ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md)). Their bounds and the
+  behaviour past them are decided
+  ([ADR-0164](adr/0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md)):
+  modelled at M2.6 (the queue and the store, alone), paid when wired, at M2.16 (the store, wired
+  behind a switch), the buffers' memory a client set then.
+- A synchronised subsurface's state set without its own commit applies with its desynchronised
+  parent's commit: Smithay's behaviour (`compositor/tree.rs:257` at `4b54d2f`), which Yuna's
+  protocol modules follow
+  ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md));
+  wayland 1.26 applies only what the child committed
+  ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md)). Paid at
+  Stage 2a, M2.16 (the store, wired behind a switch), on Yuna's side of the switch, and gone with
+  Smithay at M2.19.
 - A seat's 256 clients, all frozen, can make Yuna hold each one's outgoing buffer and the
   descriptors its events carry: up to 1 MiB each, some 256 MiB a seat
   ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)). The owner
@@ -197,8 +207,8 @@ read again.
   ([measurements](measurements.md)). Yuna's own share grows with the depth alone.
 - Yuna reads a window's tree once per commit, at the call for the surface committed
   (`state::Committing`), which holds while each transaction applies within the commit that made
-  it. Revisited with the queue of pending commits, whose blockers end that, at Stage 2a, M2.6 (the
-  queue and the store, alone)
+  it. Revisited with the queue of pending commits, whose blockers end that, when it is wired at
+  Stage 2a, M2.16 (the store, wired behind a switch); M2.6 builds the queue alone
   ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md) item
   1).
 - Smithay keeps a record of every seat it made and offers no way to drop one: each seat closed
