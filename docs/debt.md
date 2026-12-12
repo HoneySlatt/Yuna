@@ -68,8 +68,8 @@ read again.
   not read there ([measurements](measurements.md)). On llvmpipe it sits at its cap, one period.
   [ADR-0076](adr/0076-input-to-present-read-by-mode.md)'s budget, no frame missed, is missed:
   0.4 to 0.9 % on llvmpipe at 1080p, 0 or 1 frame in 2,400 on the GPU at 4K. Paid at Stage 2a, M2.8
-  (the Vulkan renderer), whose lead comes from the GPU's timestamps; meanwhile M2.4d's frame record
-  names each late frame
+  (the Vulkan renderer), whose lead comes from the GPU's timestamps; meanwhile each late frame is
+  named by its record, `late` in MCP's `frames`
   ([ADR-0155](adr/0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md)); its
   budget is checked on KMS at Stage 2b.
 - `Compositor::advance`, which the tests use, may run virtual time ahead of real time, while
@@ -208,9 +208,6 @@ read again.
   queue and the store, alone)
   ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md) item
   1).
-- Each time the hidden windows' deadline fires, `send_hidden_frames` walks every toplevel, not
-  only the hidden ones. Paid at Stage 2a, M2.4d (a frame's identity): hidden windows wait in a set
-  ordered by when each is due.
 - Smithay keeps a record of every seat it made and offers no way to drop one: each seat closed
   leaves its record, without keyboard or pointer, until Yuna stops. An agent that makes and
   closes seats without end grows it.
@@ -353,17 +350,14 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 - The rest auditor's command is the start option `--rest-audit` until Hollow's interface,
   `yuna-ipc`, at Stage 2c, as the owner chose
   ([ADR-0096](adr/0096-a-rest-auditor-naming-what-wakes-yuna-or-makes-it-draw.md)).
-- X11 programs are named as their seat's Xwayland, the one Wayland client of them all, and by
-  the X11 manager's wakes, by seat: which X11 client woke Yuna is not told. Paid at Stage 2a, M2.4d
-  (a frame's identity)
-  ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md) item
-  11).
-- A window's first buffer, which maps it, draws as a layout change, not as its client's commit:
-  a client that opens windows again and again is named by its wakes and commits, its frames by
-  the layout. Paid at Stage 2a, M2.4d (a frame's identity).
-- A commit is among a frame's causes when it armed its output's refresh or joined it: one that
-  brought nothing new is named too when another cause drew the frame. Damage is not followed by
-  client. Paid at Stage 2a, M2.4d (a frame's identity).
+- An X11 program is named by its process, through XRes, only while it has a window Yuna knows:
+  the X11 manager's events of no window, selections and drags, are its seat's alone, and a
+  program whose process XRes cannot tell is named without one. Its draws are its seat's
+  Xwayland's, the one Wayland client of every X11 program. Kept: what is shown of an X11 program
+  is its windows'; revisited when the X11 manager becomes a task, at Stage 2a, M2.17.
+- Damage is not followed by client: a commit counts among a frame's causes when it brought a
+  buffer, whatever part of the frame it damaged. Kept: the frame record names each commit's
+  window, and damage is per output in Smithay's tracker until Yuna's scene, at Stage 2a, M2.7.
 - Each client costs Yuna a second descriptor, so a seat's socket runs out of descriptors at about
   half the clients it did. A client whose second descriptor cannot be made is served unnamed,
   counted among the unnamed wakes. Kept: the limit is raised at start; the pidfd taken at accept
@@ -409,10 +403,6 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   `mcp/programs/folder.rs` as `xwayland/display.rs` reads it for a cookie: a sandbox without
   `/dev/urandom` stops `yuna mcp` at its start. Paid at Stage 2a, M2.18 (the agents' runtime), with
   `getrandom`.
-- An agent reads presentation times only through a capture: its frame's `boundary` and
-  `presented_ns`. No tool gives a program's presentation feedback, which the program reads
-  itself through `wp_presentation`. Paid at Stage 2a, M2.4d (a frame's identity), by
-  the `frames` tool.
 - `windows` pages by window id, 128 windows a page at most, but a call that gives neither
   `after` nor `limit` lists every window of its seat, as before: past a few hundred, its reply
   passes Claude Code's 25,000 tokens of tool output. Each page describes every window to choose
@@ -713,8 +703,8 @@ Yuna's code were not traced.
 - About one start in thirty of `yuna mcp` on llvmpipe at 4K takes 95 to 101 ms to `seat create`'s
   reply, against a median of 88, on a quiet machine with a full `TMPDIR`; why is not known. ADR-0100's
   budget is judged on an empty `TMPDIR` (the owner's choice, 2026-11-21), where the longest of 20
-  was 82.6 to 96.0 ms. Looked into at Stage 2a, M2.4d (a frame's identity), where each wake is
-  named, by a timed run at the owner's go.
+  was 82.6 to 96.0 ms. To look into by a timed run at the owner's go, now that each wake is
+  named and each frame recorded (M2.4d); followed by Stage 2a, M2.18 (the agents' runtime).
 - The parity script has no scenario for popups, X11 windows, captures or subsurfaces, and the held
   captures take no X11 window: their *filtered* class tests the renderer's bilinear filter, not
   X11's area filter. Paid before the milestones that rewrite them: subsurfaces at M2.5 (the

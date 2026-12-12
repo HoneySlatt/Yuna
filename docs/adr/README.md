@@ -178,3 +178,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0155](0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md) | A frame's identity: an opaque id, numbered rings, and a `frames` tool | Accepted |
 | [0156](0156-a-clients-pidfd-at-accept-its-life-read-by-poll.md) | A client's pidfd at accept, its life read by `poll` | Accepted; supersedes 0154 |
 | [0157](0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md) | `yuna-types` takes the logical geometry and a window's shell | Accepted; supersedes in part 0146 |
+| [0158](0158-the-frames-tools-contract-numbers-per-output-a-page-bounded-in-records-no-wait.md) | The `frames` tool's contract: numbers per output, a page bounded in records, no wait | Accepted |

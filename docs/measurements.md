@@ -4,6 +4,23 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.4d — A frame's identity (2026-12-12)
+
+On the owner's second machine (4 cores, 8 threads, 16 GB), a debug build, while a system rebuild
+and another session's builds ran: load average 11 to 28 throughout, so nothing timed counts.
+
+- **A seat's rings** hold 425,984 bytes when full (2,048 inputs, 2,048 commits, 1,024 frames),
+  reserved when the seat is made and touched as they fill (`frame_record.rs`,
+  `a_seats_rings_hold_under_half_a_mib`).
+- **The parity script's CI tier** judges the frame path's new work (a record a frame, one a
+  commit, one an input) at the push of `48cc121`; its figures are added here from that run.
+- **The timed tier** was not run: the machine was loaded, and a timed run waits for the owner's
+  go. Nor was the slow start of `yuna mcp` one time in thirty looked into (`debt.md`).
+- **Under load**, three stories that wait on real time failed in the full suite and passed alone:
+  `captures::an_image_too_large_for_a_model_is_refused` (its 10 s for a 2048 × 2048 capture,
+  encoded in a debug build), `mcp::a_client_that_does_not_read_its_replies_stops_being_read` (its
+  20 s for 32 MiB of replies) and `x11_bounds::commands_to_a_stalled_manager_are_bounded`.
+
 ## M2.4c — One event stream and the pidfd (2026-11-23/25)
 
 - **The parity script's CI tier**, on GitHub's runner (`ubuntu-24.04`, Linux 7.0, 4

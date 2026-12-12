@@ -140,6 +140,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   armed, kept if the refresh is aimed again; its record tells its causes, the inputs and commits
   it covers, and when it was drawn and presented
   ([ADR-0155](adr/0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md)).
+- **Frame record**: a seat's three rings of its last inputs, commits and frames, each record
+  numbered and written in place over the oldest; a frame covers the inputs and commits since its
+  output's frame before ([`frame_record.rs`](../crates/yuna/src/frame_record.rs)).
 - **Full width**: a column that spans the working area, gaps aside; in dwindle, a window
   maximised over the working area. Umbriel calls it "maximize".
 - **Fullscreen state**: what Yuna tells the shell is fullscreen: a game, a film, plain fullscreen

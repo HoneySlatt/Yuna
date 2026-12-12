@@ -198,6 +198,7 @@ an arrangement.
 | [`output.rs`](../crates/yuna/src/output.rs) | virtual outputs: their mode, buffer, damage, refresh boundaries and removal |
 | [`vrr.rs`](../crates/yuna/src/vrr.rs) | the VRR panel an output may emulate |
 | [`frames.rs`](../crates/yuna/src/frames.rs) | the frame loop |
+| [`frame_record.rs`](../crates/yuna/src/frame_record.rs) | each seat's record of its frames, inputs and commits: three rings, written in place |
 | [`render.rs`](../crates/yuna/src/render.rs), `render/` | drawing: the one GLES renderer, and Yuna's element for X11 surfaces (`render/x11_surface.rs`) |
 | [`scale.rs`](../crates/yuna/src/scale.rs) | the scale each surface is told |
 | [`dmabuf.rs`](../crates/yuna/src/dmabuf.rs) | `linux-dmabuf`: clients' dmabufs, checked and imported |
@@ -251,7 +252,8 @@ The clock ([`clock.rs`](../crates/yuna/src/clock.rs),
 loop. Its `Deadline` names each kind, each armed once at most:
 
 - two per output: its next refresh, and the boundary its held presentation feedback waits for;
-- the hidden windows' frame callbacks;
+- the hidden windows' frame callbacks, at the earliest time among the windows no output shows
+  that wait for them, kept in a set ordered by that time (`frames.rs`);
 - the X11 windows' sync requests and pings (`xwayland/answers.rs`);
 - the drags between X11 and Wayland (`xwayland/drags.rs`);
 - on the manual clock, each X11 window manager's earliest transfer or drag time limit, which the
@@ -297,6 +299,22 @@ step; in short:
   3. Frame callbacks go out. Presentation feedback is held until the boundary the frame is shown
      at, through the output's presentation deadline.
   4. While the motion runs, the next refresh is armed.
+- **A frame's identity**
+  ([ADR-0155](adr/0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md)). A
+  refresh armed when none was takes a `FrameId`; aimed again sooner under VRR, it keeps it. What
+  the refresh was armed with is read when it fires, before an arrangement may arm the next. When
+  it runs, its record goes into its seat's ring of frames
+  ([`frame_record.rs`](../crates/yuna/src/frame_record.rs)): what it did, its causes, when it
+  was armed, ran, sampled, drawn and shown, the refresh it aimed at, and the numbers of the seat's
+  inputs and commits it covers, those since the output's frame before. Each input is recorded
+  where it is sent to clients, with its device and the MCP call that sent it; each commit once
+  per request, with its window and whether it brought a buffer. Each record costs a constant
+  amount, written in place: the record adds no allocation to a frame. The `frame drawn` log line
+  carries the id and the causes. MCP's `frames` reads the rings.
+- **Causes.** A commit is a cause only when it brought a buffer; one of a frame callback or
+  damage alone arms the refresh that calls its client back, but is no cause. A window's first
+  buffer is its client's commit, noted by the arrangement on the output that first shows it
+  alone, not a change of the layout.
 - **Drawn, and told.** What is drawn follows the motion; what a client is told, its configure,
   its visibility and its outputs, follows its place. So a window gets at most one such change per
   operation, never one a frame. Hit tests, the pointer's focus and MCP's `windows` read the
@@ -304,7 +322,9 @@ step; in short:
   was drawn.
 - **Hidden windows**, on a workspace not shown or scrolled out of view, are told `suspended` and
   called back once a second (`HIDDEN_FRAME_INTERVAL`). A window the layout refused is treated the
-  same way, so that no client waits for ever.
+  same way, so that no client waits for ever. Those waiting for callbacks are kept in a set
+  ordered by when each is due (`HiddenFrames`): the deadline takes the windows due, never walks
+  every window.
 - **How it fails.** A drawing the renderer fails is logged, once every
   `FAILED_DRAWINGS_LOG_PERIOD` at most; its presentation feedback is discarded and the captures
   waiting on it fail. A client's buffer that fails to draw is left out of the frame by Smithay's
@@ -685,7 +705,12 @@ that rest: each wake of the loop, by source, seat and client, and each frame dra
   calloop's own insertion anywhere else (`clippy.toml`).
 - It counts, and makes no text unless asked: by MCP's `rest` (`Compositor::rest_counts`), or by
   `--rest-audit`'s line for each second that woke Yuna, whose own timer it never counts.
-- Its memory is bounded by the clients connected and the seats that exist.
+- A [`Waker`](../crates/yuna/src/compositor.rs)'s wakes are named by the task that holds it,
+  each task's handles sharing a source of their own. The X11 manager's wakes are named, beside
+  their seat, by the X11 client whose window an event is of, its process as XRes told it, while
+  it has a window.
+- Its memory is bounded by the clients connected, the X11 clients with a window and the seats
+  that exist.
 
 ## The MCP server
 
@@ -708,8 +733,8 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   Every tool but `clock` names it, `rest` when it is to name only that seat's; another seat's
   output, window or program is unknown there. The owner's seat has no output, socket or
   `wl_seat`. A Yuna on the manual clock holds one seat at a time.
-- **The tools**: `seat`, `outputs`, `workspaces`, `spawn`, `windows`, `events`, `accessibility`,
-  `capture`, `pointer`, `keyboard`, `clipboard`, `clock` and `rest`. Each one's arguments are its
+- **The tools**: `seat`, `outputs`, `workspaces`, `spawn`, `windows`, `events`, `frames`,
+  `accessibility`, `capture`, `pointer`, `keyboard`, `clipboard`, `clock` and `rest`. Each one's arguments are its
   schema and its results are told in its description (`mcp/tools/schemas.rs`); the arguments are
   read in `mcp/tools/arguments.rs`, and the results made in `mcp/tools/results.rs` and the tool's
   own module.
@@ -735,6 +760,11 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   compositor built from its marks ([The compositor's events](#the-compositors-events)), a client
   that left with the program kept for it, and the programs reaped. The cursor is the agent's: the
   server keeps no state of a call.
+- **Frames** ([`mcp/frames.rs`](../crates/yuna/src/mcp/frames.rs)). `frames` reads an output's
+  frames after the agent's cursor from its seat's record ([A frame](#a-frame)), with the inputs
+  and commits they cover, `MAX_FRAMES_PER_REPLY` frames and `MAX_RECORDS_PER_REPLY` records each
+  at most. `pointer` and `keyboard` number each call, and the inputs it sends name it. It never
+  waits.
 - **Closing a seat** (`seat close`, [`mcp/seats.rs`](../crates/yuna/src/mcp/seats.rs)). The
   compositor removes the seat at once ([Seats and input](#seats-and-input)) and the calls waiting
   on it fail. Then every process that belongs to the seat gets SIGTERM and SIGCONT, and SIGKILL
