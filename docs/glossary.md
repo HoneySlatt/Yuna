@@ -38,9 +38,11 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   [ADR-0142](adr/0142-parity-a-pinned-baseline-figures-in-classes-three-verdicts.md)).
 - **Bench shell**: `nix develop .#bench`, the development shell with the compositors and clients
   the rivals' bench runs, which CI's shell leaves out.
-- **Boundary** (Stage 2a): the temporary contract between the protocols' modules and the surfaces'
-  store, implemented over Smithay first, then over Yuna's own store
-  ([ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)).
+- **Boundary** (Stage 2a): the contract between the protocol modules and the surfaces: each module
+  keeps its state of a surface in a record of its own, pending then current, applied as Smithay
+  applies the surface's state, then as Yuna's own queue does (`surfaces.rs`,
+  [ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md),
+  [ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **Breaker** (WLCS): the runner's stop after 5 hangs or timeouts of WLCS in a row, the timeouts
   of tests expected to fail aside, so that a broad regression ends the `wlcs` job early and says
   so.
@@ -235,6 +237,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   ([ADR-0142](adr/0142-parity-a-pinned-baseline-figures-in-classes-three-verdicts.md)).
 - **Newest frame**: what a capture shows: the frame an output's armed refresh draws, else the
   one its buffer holds.
+- **Notice** (the boundary): what a protocol module returns to the core when a surface's apply
+  changed something the core must act on within the commit; the X11 shell's first serial, which
+  pairs the surface with its window ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **Offset**: a window's drawn position minus its place, after a layout operation moved it; it
   decays to 0 on a spring ([ADR-0052](adr/0052-motion-in-a-pure-crate.md)).
 - **Oracle test**: a test that checks one way of computing a result against another trusted one;
@@ -287,6 +292,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   item 26).
 - **Program** (MCP): a process an agent started through `spawn`, with its log; what it starts in
   turn stays under Yuna, its **subreaper**, and ends with it.
+- **Protocol module**: Yuna's own handler of one protocol, owning its objects and its records of
+  surfaces: today colour management and the X11 shell ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **Proxy window** (drags): the X11 manager's own InputOnly window over the whole root,
   `XdndAware` 5, mapped while an X11 program's drag is over a Wayland window or over nothing, so
   that the X11 source finds a target in X11 there and talks to Yuna through it. It is kept after
@@ -384,6 +391,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Transitional crate**: `yuna`, Stage 1's crate, which holds levels 2 to 4 of the *crate map*
   at once until M2.19; its `unsafe` code, globals, outside libraries and files naming Smithay are
   listed, the lists kept exact by the check and shrinking by review (ADR-0151).
+- **Typed request** (the boundary): a change a protocol module asks of the core as a value of a
+  closed type, which the core applies after the dispatch, or within the commit for a *notice*
+  ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **Unresponsive**: said of an X11 window asked to close that left its ping (`_NET_WM_PING`)
   unanswered 5 s; it stays until it answers one, never ended on a timer.
 - **Unsupported** (WLCS): the outcome of a WLCS test that called a hook Yuna cannot honour, such

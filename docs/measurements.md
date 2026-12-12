@@ -4,6 +4,33 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.5 — The boundary (2026-12-12)
+
+On the owner's second machine, loaded as for M2.4d.
+
+- **The layout's operations**, callgrind's instructions an operation on the `operations` example
+  in release, the parity script's way, at 100 and 200 repeats, each case's digest the same in
+  every build ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)):
+
+| Case | Before M2.5 | The windows' index | And FxHash |
+|---|---|---|---|
+| `float-tile@100-scrolling` | 264,930 and 265,761 | 263,268 and 263,384 | 201,595 |
+| `open-close@100-scrolling` | not counted | 206,313 | 154,623 |
+| `arrange@1000-scrolling` | 1,277,358 and 1,278,334 | 1,273,878 and 1,271,438 | 985,903 |
+| `focus-left-right@1000-scrolling` | 1,750,914 and 1,751,858 | 1,748,865 and 1,748,055 | 1,318,097 |
+
+- The index alone saves one walk of the windows a lookup; the cases measured hold one
+  workspace, where it pays least. FxHash saves 22.5 to 25.1 %.
+- **Every window's state in one walk** (`Layout::window_states`), against `Layout::window` asked
+  for each window, as the arrangement, MCP's `windows` and the checks asked it before: a
+  throwaway headless story, never merged, a client's 1,000 windows of 1 × 1 pixel on one
+  scrolling workspace, a release build, three runs, load average 3.9 to 5.4 while it ran. Asked
+  for each: 1.85 to 1.87 ms. One walk: 16 to 65 µs, the first run the slowest.
+  `Compositor::windows`, which reads the states in one walk since: 1.22 to 1.81 ms, its cost
+  now the windows' descriptions; it was not timed before the change.
+- **Not measured**: the 99th percentile of "float, then tile" against ADR-0111's 25 µs, a timed
+  run left to the owner's go on a quiet machine.
+
 ## M2.4d — A frame's identity (2026-12-12)
 
 On the owner's second machine (4 cores, 8 threads, 16 GB), a debug build, while a system rebuild
@@ -12,8 +39,9 @@ and another session's builds ran: load average 11 to 28 throughout, so nothing t
 - **A seat's rings** hold 425,984 bytes when full (2,048 inputs, 2,048 commits, 1,024 frames),
   reserved when the seat is made and touched as they fill (`frame_record.rs`,
   `a_seats_rings_hold_under_half_a_mib`).
-- **The parity script's CI tier** judges the frame path's new work (a record a frame, one a
-  commit, one an input) at the push of `48cc121`; its figures are added here from that run.
+- **The parity script's CI tier** judged the frame path's new work (a record a frame, one a
+  commit, one an input) at the push of `ddc44a0`, run 48953633190: every figure no worse, within
+  its allowance, and no scenario's causes moved.
 - **The timed tier** was not run: the machine was loaded, and a timed run waits for the owner's
   go. Nor was the slow start of `yuna mcp` one time in thirty looked into (`debt.md`).
 - **Under load**, three stories that wait on real time failed in the full suite and passed alone:

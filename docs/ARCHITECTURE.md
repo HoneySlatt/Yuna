@@ -85,9 +85,9 @@ One Cargo workspace; its crates live in `crates/`.
 
 | Crate | What it is | Depends on |
 |---|---|---|
-| `yuna-types` | the shared vocabulary: the ids, `Direction`, `Tiling`, `PixelRect`, the logical geometry (`Point`, `Size`, `Rect`, `EPSILON`) and `WindowShell` ([ADR-0157](adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)); level 0 of the map in [ADR-0151](adr/0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md) | nothing |
+| `yuna-types` | the shared vocabulary: the ids, `Direction`, `Tiling`, `PixelRect`, the logical geometry (`Point`, `Size`, `Rect`, `EPSILON`) and `WindowShell` ([ADR-0157](adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)); level 0 of the map in [ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | nothing |
 | `yuna-ipc` | the commands a caller asks of the compositor, why one is refused ([ADR-0146](adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md)), and the events it tells ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)) | `yuna-types` |
-| `yuna-layout` | the layout model | `yuna-types` |
+| `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
 | `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-types`, and the crates below |
 | `yuna-wlcs` | [WLCS](#wlcs)'s integration module, a shared library WLCS loads, on the `yuna` library's interface | `yuna`, `yuna-types` |
@@ -125,7 +125,9 @@ One Cargo workspace; its crates live in `crates/`.
   `std::thread`'s spawns outside `tasks::spawn`; the tests, the examples and `yuna-bench` allow
   them at their roots, and WLCS's module's one thread expects the lint. `yuna` is the
   transitional crate until M2.19: the check keeps its lists exact, and review keeps them
-  shrinking.
+  shrinking. The map also lists crates not made yet, each made with its milestone: `yuna-surfaces`,
+  the queue of commits and the surfaces' store, at M2.6
+  ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 
 ## The layout model
 
@@ -149,10 +151,14 @@ own rules.
 - **An operation** names a seat, for a key binding, which acts on what that seat focuses; or a
   window, for its client's request. The model finds them, applies the change to the workspace's
   tiling, scrolling columns or dwindle, or to its floating windows, then tidies the tree.
+  Each window's record names the workspace that holds it, so that finding a window costs a
+  search of its seat's workspaces by id, never of their windows.
 - **Reading it.** The compositor reads `Layout::arrange`: each window an output shows, bottom to
   top, with the size it is asked, its rectangle on the output's pixel grid, its states, and its
-  workspace, layer and column, which motion follows. Nothing in the model runs between
-  operations.
+  workspace, layer and column, which motion follows. Where one window is, `Layout::window_place`,
+  costs a search of its seat's workspaces; its state too, `Layout::window`, a search of its
+  workspace's windows; every window's state at once, `Layout::window_states`, one walk. Nothing in
+  the model runs between operations.
 - **Clients' sizes.** A window has the size it is *asked*, for its configure, and the size its
   client *committed*, which it is drawn at. The compositor passes on each client's limits and
   committed geometry. A dialog opens floating, centred on its parent.
@@ -199,6 +205,7 @@ an arrangement.
 | [`vrr.rs`](../crates/yuna/src/vrr.rs) | the VRR panel an output may emulate |
 | [`frames.rs`](../crates/yuna/src/frames.rs) | the frame loop |
 | [`frame_record.rs`](../crates/yuna/src/frame_record.rs) | each seat's record of its frames, inputs and commits: three rings, written in place |
+| [`surfaces.rs`](../crates/yuna/src/surfaces.rs) | the boundary: each protocol module's surface state, double-buffered and applied as Smithay applies the surface's |
 | [`render.rs`](../crates/yuna/src/render.rs), `render/` | drawing: the one GLES renderer, and Yuna's element for X11 surfaces (`render/x11_surface.rs`) |
 | [`scale.rs`](../crates/yuna/src/scale.rs) | the scale each surface is told |
 | [`dmabuf.rs`](../crates/yuna/src/dmabuf.rs) | `linux-dmabuf`: clients' dmabufs, checked and imported |
@@ -655,6 +662,26 @@ it is never in the layout and never focused by Yuna, since X11 menus grab the in
 Xwayland ([`xwayland/menus.rs`](../crates/yuna/src/xwayland/menus.rs) gives the rules and the
 bounds).
 
+### The boundary
+
+Yuna's own protocol modules keep their state of each surface in records of their own, never in
+Smithay's surface data ([`surfaces.rs`](../crates/yuna/src/surfaces.rs),
+[ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
+
+- A module writes a surface's state pending at its requests, as a `DoubleBuffered`.
+- When Smithay applies the surface's state, `CompositorHandler::commit` (`state.rs`) tells each
+  module, which makes pending current: within the commit request that applies it, the
+  surface's own or its parent's for a synchronised subsurface, as Smithay's cached state does while
+  Yuna adds no blocker.
+- What an apply changed comes back to the core as a notice: the X11 shell returns a serial
+  applied for the first time, and the core pairs the surface with its window there, before the
+  commit is handled as the window's.
+- A module's handlers still receive the whole shared `State`, as wayland-server gives it: that a
+  module changes the core only by what it returns is kept by review until M2.19.
+- When the surface is destroyed, each module drops its record.
+- On it: colour management and the X11 shell. Xdg-shell, viewporter and fractional scale are
+  still Smithay's, until M2.13 and M2.15.
+
 ### Colours
 
 [`colour/`](../crates/yuna/src/colour/mod.rs) serves `color-management-v1` on wayland-server,
@@ -664,7 +691,8 @@ Yuna's own handler rather than Smithay's
 [ADR-0128](adr/0128-hdr-virtual-outputs-and-when-colour-is-chosen.md)). Each output announces
 one description: the owner's monitor's PQ volume when it is HDR, gamma 2.2 and sRGB otherwise. A
 surface's preferred description is its window's workspace's output's. Each surface's own
-description is recorded at its commit, for tests and agents to read
+description is double-buffered in the module's own record of the surface, current once Smithay
+applies the surface's state ([The boundary](#the-boundary)), for tests and agents to read
 (`Compositor::window_colours`, MCP's `windows` with `colour`). Nothing is drawn differently: the
 colour pipeline's shape comes with Stage 2a's renderer, HDR's conversion at Stage 5. The answers about a description are sent after the clients'
 dispatch, never inside it, since wayland-backend panics when a request's new object is destroyed

@@ -19,9 +19,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   run waits for the owner's go (ADR-0142).
 - **M2.4c** done on 2026-11-25 (ADR-0156, ADR-0157); its timed parity run and `events_look`'s
   release figures wait for the owner's go.
-- **M2.4d** done on 2026-12-12, the owner away and letting the agent decide (ADR-0158, the
-  `frames` tool's contract); its timed runs wait for the owner's go. **Next: M2.5, the
-  boundary**.
+- **M2.4d** (ADR-0158) and **M2.5** (ADR-0159, ADR-0160) done on 2026-12-12, decided while the
+  owner was away, approved by the owner that day. Their timed runs wait for the owner's go.
+  **Next: M2.6**.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - The owner's desktop runs niri since 2026-11-16: Stage 2's goal is to replace it.
@@ -141,7 +141,7 @@ M2.18 may run any time after M2.4d. A milestone that turns out too large is spli
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.4d done; M2.5 next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.5 done; M2.6 next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

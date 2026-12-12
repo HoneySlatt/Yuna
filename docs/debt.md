@@ -46,16 +46,9 @@ read again.
   25 µs at the 99th percentile: met on a quiet machine at M1.7, 19.1 and 23.9 µs, missed under
   load, up to 32 µs at M1.4 and 25.4 µs at M1.7, main's code before M1.7 too
   ([measurements](measurements.md)). Met again at M1.13, 24.13 µs; callgrind gives 22.8 % of its
-  instructions to hashing `WindowId`s with SipHash. Paid at Stage 2a, M2.5 (the boundary), with
-  the layout's index below and a faster hasher, measured.
-- `Layout::window` finds a window by walking its seat's workspaces, so that a caller that asks it
-  for each window costs the square of the windows: `Motion::update` while a special workspace
-  fades out; each arrangement, which tells the windows shown and, at a motion's end too, looks up
-  those not told visible, part of a flood's longest round
-  ([measured](measurements.md#m18--a-flood-of-x11-windows-and-menus-2026-11-15));
-  `Compositor::check_windows`; MCP's `windows`, and the events of a hidden window (below). An
-  index of each window's place would make them linear. Paid at Stage 2a, M2.5 (the boundary),
-  when Yuna's core moves and the layout's lookups with it.
+  instructions to hashing `WindowId`s with SipHash. M2.5 hashed the layout's maps with FxHash,
+  23.5 % fewer instructions ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)); the
+  99th percentile is to be measured again on a quiet machine, at the owner's go.
 
 ## The headless compositor
 
@@ -406,10 +399,9 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 - `windows` pages by window id, 128 windows a page at most, but a call that gives neither
   `after` nor `limit` lists every window of its seat, as before: past a few hundred, its reply
   passes Claude Code's 25,000 tokens of tool output. Each page describes every window to choose
-  its own, through `Layout::window` ([above](#the-layout-model)). Kept: the tool's description
+  its own, its states read in one walk of the layout since M2.5. Kept: the tool's description
   says that a call without a page may pass an agent's limit, and an agent that expects many
-  windows pages; the description's cost is paid with the
-  layout's index, at Stage 2a, M2.5 (the boundary).
+  windows pages.
 - A process that empties its environment and leaves its process group and its parents, a
   double fork with `setsid` and `env -i`, escapes its seat's closing
   ([ADR-0117](adr/0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md));
@@ -428,11 +420,6 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 - `events` tells what the compositor builds from marks at its change points
   ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)),
   reading the windows marked alone. What stays:
-  - A marked window that no output arranges, a hidden one, is named its workspace through
-    `Layout::window` ([above](#the-layout-model)): an output removed with 1,000 windows, each
-    hidden after, costs the square of the windows once. A build that places windows reads each
-    output's arrangement once, a lookup per window it holds. Paid at Stage 2a, M2.5 (the
-    boundary), with the layout's index.
   - Its cost in a release build is not measured yet: `crates/yuna/examples/events_look.rs`
     measures it, a timed run left to the owner's go. The comparison it replaced cost 4.4 ms
     at 1,000 windows for a title changed ([measurements](measurements.md)).
@@ -640,7 +627,9 @@ Yuna's code were not traced.
   - `place_above` and `place_below` do not change which surface the pointer hits.
   - A subsurface beyond its parent gets no pointer.
   - A surface that moves under a still pointer is not entered again.
-  - Paid at M2.5 (the boundary), which moves the surfaces' state.
+  - Paid at M2.16 (the store, wired behind a switch), which moves the surfaces' own state: M2.5's
+    boundary moved the protocol modules' state alone
+    ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **xdg-shell.** These are `XdgSurfaceStableTest`, `XdgToplevelStableTest` and
   `XdgToplevelStableConfigurationTest`.
   - `get_xdg_surface` on a surface with a role or a buffer raises no error.
@@ -707,8 +696,8 @@ Yuna's code were not traced.
   named and each frame recorded (M2.4d); followed by Stage 2a, M2.18 (the agents' runtime).
 - The parity script has no scenario for popups, X11 windows, captures or subsurfaces, and the held
   captures take no X11 window: their *filtered* class tests the renderer's bilinear filter, not
-  X11's area filter. Paid before the milestones that rewrite them: subsurfaces at M2.5 (the
-  boundary), X11 windows and the area filter at M2.8 (the Vulkan renderer), captures at M2.10,
+  X11's area filter. Paid before the milestones that rewrite them: subsurfaces at M2.16 (the
+  store, wired), X11 windows and the area filter at M2.8 (the Vulkan renderer), captures at M2.10,
   popups at M2.13.
 - The parity script's "allocations a frame through Yuna's binary" counts the blocks whose stack,
   within DHAT's 12 frames, passes through Yuna's binary, Mesa's allocations called from Yuna
@@ -941,6 +930,12 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   2026-11-19 (`grep -E '^impl .*Handler for State' -r crates/yuna/src | wc -l` counts them): any
   handler can change any state. Smithay's shape; Stage 2's core gives each protocol module its
   own objects. Paid at Stage 2a, M2.19's done-when (Smithay removed).
+- The boundary's modules, colour management and the X11 shell, keep their records of surfaces
+  and return their notices
+  ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)),
+  but their request handlers still receive the whole `State`, as wayland-server's `Dispatch`
+  gives it: that a module reads the core alone and changes it only by what it returns is kept by
+  review, not by a type. Paid with the entry above, at M2.19.
 - The X11 manager's thread is not yet a task of ADR-0082 item 6 whole
   ([ADR-0152](adr/0152-the-table-of-tasks-one-spawner-the-x11-manager-inline-at-m2-17.md)): its
   inbox is a list under a `Mutex` the state thread locks too (`xwayland/manager/owed.rs`), and
