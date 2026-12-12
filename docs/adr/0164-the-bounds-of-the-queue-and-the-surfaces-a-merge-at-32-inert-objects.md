@@ -2,7 +2,9 @@
 
 - Status: Accepted; supersedes in part
   [0131](0131-bounds-on-what-a-client-or-an-agent-may-ask.md) (the rule, and what it left
-  unbounded)
+  unbounded); superseded in part by
+  [0166](0166-yuna-surfaces-interface-effects-in-the-callers-buffer-three-classes-of-constraints.md)
+  (the merge at the bound)
 - Date: 2026-12-12
 
 ## Context
