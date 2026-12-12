@@ -29,6 +29,17 @@ pub(crate) enum TilingLayout {
     Dwindle(Dwindle),
 }
 
+/// A window's state in its workspace, as [`Workspace::window_states`] gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowState {
+    pub floating: bool,
+    /// Really fullscreen: a tiled window's column or dwindle's fullscreen slot.
+    pub fullscreen: bool,
+    /// Its column is full width (scrolling), or it is maximised (dwindle).
+    pub full_width: bool,
+    pub pinned: bool,
+}
+
 /// A workspace.
 #[derive(Debug, Clone)]
 pub(crate) struct Workspace {
@@ -124,6 +135,45 @@ impl Workspace {
 
     pub fn contains(&self, window: WindowId) -> bool {
         self.is_tiled(window) || self.floating.contains(window)
+    }
+
+    /// Every window with its state here, the tiled ones then the floating ones, in one walk:
+    /// what [`Workspace::is_fullscreen`], [`Workspace::is_full_width`] and the floating windows'
+    /// own lookups give each, at a cost that grows with the windows, not their square.
+    pub fn window_states(&self, mut each: impl FnMut(WindowId, WindowState)) {
+        let tiled = |fullscreen, full_width| WindowState {
+            floating: false,
+            fullscreen,
+            full_width,
+            pinned: false,
+        };
+        match &self.tiling {
+            TilingLayout::Scrolling(s) => {
+                for (window, full_width, fullscreen) in s.windows_with_state() {
+                    each(window, tiled(fullscreen, full_width));
+                }
+            }
+            TilingLayout::Dwindle(d) => {
+                let (fullscreen, maximized) = (d.fullscreen_window(), d.maximized_window());
+                for window in d.windows() {
+                    each(
+                        window,
+                        tiled(fullscreen == Some(window), maximized == Some(window)),
+                    );
+                }
+            }
+        }
+        for (window, pinned) in self.floating.windows_with_pin() {
+            each(
+                window,
+                WindowState {
+                    floating: true,
+                    fullscreen: false,
+                    full_width: false,
+                    pinned,
+                },
+            );
+        }
     }
 
     pub fn is_tiled(&self, window: WindowId) -> bool {

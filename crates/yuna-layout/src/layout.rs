@@ -1,6 +1,28 @@
 //! The whole model: seats, their outputs and workspaces, and the operations on them.
+//!
+//! Each window's record names the workspace that holds it, by its id (`WindowRecord::workspace`),
+//! so that finding a window (`Layout::find_window`, which every operation on a window and
+//! [`Layout::window`] start with) reads its record, then looks for that id among its seat's
+//! workspaces: its cost grows with the workspaces, never with their windows. The invariant: a
+//! window's record names the one workspace that holds it. A window enters a workspace in three
+//! places, and each sets its record there: it opens (`Layout::open_window`); a seat moves it
+//! (`Layout::insert_window`, under every move to another workspace); its output's pinned windows
+//! follow the workspace it shows (`gather_pinned`). Its record goes when it closes. An operation
+//! that takes a window out of its workspace and puts it back in the same one, to float, tile or
+//! make it fullscreen, leaves its record as it is. A workspace keeps its id for its life,
+//! wherever it moves: to another output, out of view, among those without an output; so moving a
+//! workspace leaves its windows' records true. [`Layout::check_invariants`] checks the index both
+//! ways.
+//!
+//! A window's state (floating, fullscreen, full width, pinned) is where it lies in its workspace,
+//! so [`Layout::window`] reads it there, at a cost of that workspace's windows. A caller that needs
+//! every window's state reads them in one walk ([`Layout::window_states`]); one that needs only
+//! where a window is reads its place, which no window's state costs ([`Layout::window_place`]).
+//! The invariants' check compares both with [`Layout::window`] for every window.
 
 use std::collections::{HashMap, HashSet};
+
+use rustc_hash::FxHashMap;
 
 use crate::area::Area;
 use crate::floating::Floating;
@@ -11,7 +33,7 @@ use crate::sizing::{Sizing, whole_size};
 use crate::workspace::{Arranged, TilingLayout, Workspace};
 use crate::{
     Direction, Layer, LayoutError, OpenOptions, Options, OutputConfig, OutputId, Placed, SeatId,
-    ShownWorkspaces, Tiling, WindowId, WindowInfo, WorkspaceId, WorkspaceInfo,
+    ShownWorkspaces, Tiling, WindowId, WindowInfo, WindowPlace, WorkspaceId, WorkspaceInfo,
 };
 use yuna_types::{EPSILON, Point, Rect, Size};
 
@@ -26,13 +48,17 @@ pub struct Layout {
     ids: Ids,
 }
 
-/// Every window's record, by its id.
-pub(crate) type Windows = HashMap<WindowId, WindowRecord>;
+/// Every window's record, by its id, hashed by rustc-hash: the ids are the caller's, never a
+/// client's, and SipHash took a fifth of an operation's instructions (ADR-0160).
+pub(crate) type Windows = FxHashMap<WindowId, WindowRecord>;
 
-/// A window's state that does not depend on where it is.
+/// A window's state that does not depend on where it is, and the workspace that holds it.
 #[derive(Debug, Clone)]
 pub(crate) struct WindowRecord {
     seat: SeatId,
+    /// The workspace that holds it: the index `Layout::find_window` reads, so that finding a
+    /// window never walks the workspaces' windows (see the module's documentation).
+    workspace: WorkspaceId,
     /// The window it is a dialog of, on the same seat.
     parent: Option<WindowId>,
     /// What decides its size: its client's limits and commits.
@@ -148,7 +174,8 @@ impl Layout {
             .ok_or(LayoutError::UnknownOutput(output))
     }
 
-    /// The seat index and slot of the workspace holding `window`.
+    /// The seat index and slot of the workspace holding `window`, from the workspace its record
+    /// names: its cost grows with the seats and the seat's workspaces, never with the windows.
     fn find_window(&self, window: WindowId) -> Result<(usize, Slot), LayoutError> {
         let record = self
             .windows
@@ -156,28 +183,29 @@ impl Layout {
             .ok_or(LayoutError::UnknownWindow(window))?;
         let si = self.seat_index(record.seat)?;
         let slot = self
-            .slots(si)
-            .into_iter()
-            .find(|&slot| self.workspace(si, slot).contains(window))
+            .workspace_slot(si, record.workspace)
             .ok_or(LayoutError::UnknownWindow(window))?;
         Ok((si, slot))
     }
 
-    /// Every workspace slot of a seat.
-    fn slots(&self, si: usize) -> Vec<Slot> {
+    /// The slot of workspace `id` in seat `si`; none if the seat does not hold it.
+    fn workspace_slot(&self, si: usize, id: WorkspaceId) -> Option<Slot> {
         let seat = &self.seats[si];
-        let mut slots = Vec::new();
         for (oi, output) in seat.outputs.iter().enumerate() {
-            slots.extend(
-                (0..output.workspaces.len()).map(|index| Slot::Output { output: oi, index }),
-            );
-            if output.special.is_some() {
-                slots.push(Slot::ShownSpecial { output: oi });
+            if let Some(index) = output.workspaces.iter().position(|w| w.id == id) {
+                return Some(Slot::Output { output: oi, index });
+            }
+            if output.special.as_ref().is_some_and(|w| w.id == id) {
+                return Some(Slot::ShownSpecial { output: oi });
             }
         }
-        slots.extend((0..seat.detached.len()).map(Slot::Detached));
-        slots.extend((0..seat.hidden_specials.len()).map(Slot::HiddenSpecial));
-        slots
+        if let Some(i) = seat.detached.iter().position(|w| w.id == id) {
+            return Some(Slot::Detached(i));
+        }
+        seat.hidden_specials
+            .iter()
+            .position(|w| w.id == id)
+            .map(Slot::HiddenSpecial)
     }
 
     fn workspace(&self, si: usize, slot: Slot) -> &Workspace {
@@ -337,7 +365,7 @@ impl Layout {
         let gap = self.options.gap;
         let output = &mut self.seats[si].outputs[oi];
         // The pinned windows stay with the output, not with the workspace leaving it.
-        gather_pinned(output, gap, &self.windows);
+        gather_pinned(output, gap, &mut self.windows);
         let workspace = output.workspaces.remove(index);
         if output.shown > index {
             output.shown -= 1;
@@ -351,7 +379,7 @@ impl Layout {
         let options = self.options.clone();
         let seat = &mut self.seats[si];
         for output in &mut seat.outputs {
-            gather_pinned(output, options.gap, &self.windows);
+            gather_pinned(output, options.gap, &mut self.windows);
             let last = output.workspaces.len().saturating_sub(1);
             for i in (0..output.workspaces.len()).rev() {
                 let ws = &output.workspaces[i];
@@ -610,7 +638,7 @@ impl Layout {
 
     /// The size each window of output `oi` of seat `si` is asked, on every workspace it holds:
     /// those not shown and the special one over it included.
-    fn asked_on_output(&self, si: usize, oi: usize) -> HashMap<WindowId, Size> {
+    fn asked_on_output(&self, si: usize, oi: usize) -> FxHashMap<WindowId, Size> {
         let output = &self.seats[si].outputs[oi];
         let area = output.area(self.options.gap, &self.windows);
         let mut arranged = Vec::new();
@@ -993,13 +1021,20 @@ impl Layout {
         }
     }
 
-    /// Puts a window into the workspace in `slot`, as it was before it moved.
+    /// Puts a window into the workspace in `slot`, as it was before it moved, and names that
+    /// workspace in its record.
     fn insert_window(&mut self, si: usize, slot: Slot, moving: Moving) {
         let options = self.options.clone();
         let home = match slot {
             Slot::Output { output, .. } => Some(self.seats[si].outputs[output].id),
             _ => None,
         };
+        // Every move of a window to another workspace a seat asks comes through here: its record
+        // follows it, so that `find_window` finds it where it now is.
+        let target = self.workspace(si, slot).id;
+        if let Some(record) = self.windows.get_mut(&moving.window) {
+            record.workspace = target;
+        }
         let (workspace, area, ids) = self.workspace_and_ids_mut(si, slot);
         if let Some(home) = home {
             workspace.settle_on(home);
@@ -1068,10 +1103,12 @@ impl Layout {
         };
         // Its rule's size counts once it is known to float, below.
         let sizing = opening_sizing(&options);
+        // Recorded before it enters its workspace, below: the workspace's area reads its sizing.
         self.windows.insert(
             window,
             WindowRecord {
                 seat,
+                workspace: self.workspace(si, slot).id,
                 parent: options.parent,
                 sizing,
                 fake_fullscreen: false,
@@ -1145,9 +1182,9 @@ impl Layout {
     /// axis a floating window chooses itself, and 0 × 0 on a seat without an output, to let the
     /// client choose.
     ///
-    /// Its cost does not grow with the seat's windows, but in two cases, as opening the window
-    /// does: in dwindle, it scans the workspace's tree for the leaf the window splits, then walks
-    /// that leaf's depth; for a dialog, it finds the parent among the seat's workspaces.
+    /// Its cost does not grow with the seat's windows, but in dwindle, as opening the window does:
+    /// it scans the workspace's tree for the leaf the window splits, then walks that leaf's depth.
+    /// A dialog's parent is found from its record, among the seat's workspaces, not their windows.
     pub fn size_on_open(&self, seat: SeatId, options: &OpenOptions) -> Result<Size, LayoutError> {
         let si = self.seat_index(seat)?;
         let parent_slot = self.check_opening(si, options)?;
@@ -1800,7 +1837,69 @@ impl Layout {
             .map(|(si, _)| self.seats[si].id)
     }
 
-    /// Where a window is and its state.
+    /// Where a window is, without its state: found from the window's record, at a cost that grows
+    /// with its seat's workspaces, never with their windows.
+    pub fn window_place(&self, window: WindowId) -> Option<WindowPlace> {
+        let (si, slot) = self.find_window(window).ok()?;
+        let seat = &self.seats[si];
+        Some(WindowPlace {
+            seat: seat.id,
+            output: slot.output().map(|output| seat.outputs[output].id),
+            workspace: self.workspace(si, slot).id,
+            special: matches!(slot, Slot::ShownSpecial { .. } | Slot::HiddenSpecial(_)),
+        })
+    }
+
+    /// Every window's place and state, each as [`Layout::window`] gives it, in one walk of the
+    /// workspaces: its cost grows with the windows, where asking [`Layout::window`] for each
+    /// window of a busy workspace grows with their square. In no promised order.
+    pub fn window_states(&self) -> Vec<(WindowId, WindowInfo)> {
+        let mut states = Vec::with_capacity(self.windows.len());
+        for seat in &self.seats {
+            let on_outputs = seat.outputs.iter().flat_map(|output| {
+                let main = output
+                    .workspaces
+                    .iter()
+                    .map(move |w| (w, Some(output.id), false));
+                main.chain(
+                    output
+                        .special
+                        .iter()
+                        .map(move |w| (w, Some(output.id), true)),
+                )
+            });
+            let elsewhere = (seat.detached.iter().map(|w| (w, None, false)))
+                .chain(seat.hidden_specials.iter().map(|w| (w, None, true)));
+            for (workspace, output, special) in on_outputs.chain(elsewhere) {
+                workspace.window_states(|window, state| {
+                    let fake_fullscreen = self
+                        .windows
+                        .get(&window)
+                        .is_some_and(|record| record.fake_fullscreen);
+                    states.push((
+                        window,
+                        WindowInfo {
+                            seat: seat.id,
+                            output,
+                            workspace: workspace.name.clone(),
+                            special,
+                            floating: state.floating,
+                            fullscreen: state.fullscreen,
+                            fake_fullscreen,
+                            full_width: state.full_width,
+                            pinned: state.pinned,
+                        },
+                    ));
+                });
+            }
+        }
+        states
+    }
+
+    /// Where a window is and its state. Its workspace is found from the window's record, at a
+    /// cost that grows with its seat's workspaces, never with their windows; its state is read
+    /// from that workspace, at a cost that grows with that workspace's floating windows and, in
+    /// scrolling columns, its tiled windows.
     pub fn window(&self, window: WindowId) -> Option<WindowInfo> {
         let (si, slot) = self.find_window(window).ok()?;
         let seat = &self.seats[si];
@@ -1855,7 +1954,7 @@ impl Layout {
     /// output included; none for an unnamed workspace and for one the model does not hold. Its
     /// cost grows with the workspaces, never with the windows: what names the workspace of a
     /// window [`Layout::arrange`] placed, from its [`Placed::workspace`], where
-    /// [`Layout::window`] would walk the workspaces' windows.
+    /// [`Layout::window`] would also read the window's state from its workspace's windows.
     pub fn workspace_name(&self, workspace: WorkspaceId) -> Option<&str> {
         self.seats
             .iter()
@@ -1886,7 +1985,7 @@ impl Layout {
     /// Checks every rule the model keeps, and says which one is broken. Its cost grows with the
     /// number of windows and workspaces; it is meant for tests.
     pub fn check_invariants(&self) -> Result<(), String> {
-        let mut seen: HashMap<WindowId, SeatId> = HashMap::new();
+        let mut seen: HashMap<WindowId, (SeatId, WorkspaceId)> = HashMap::new();
         for seat in &self.seats {
             let mut names: Vec<&str> = Vec::new();
             let mut special_names: Vec<&str> = Vec::new();
@@ -1956,12 +2055,14 @@ impl Layout {
                 self.windows.len()
             ));
         }
-        for (window, seat) in &seen {
+        for (window, (seat, _)) in &seen {
             match self.windows.get(window) {
                 Some(record) if record.seat == *seat => {}
                 _ => return Err(format!("window {window:?} is placed on the wrong seat")),
             }
         }
+        self.check_workspace_index(&seen)?;
+        self.check_window_states()?;
         for seat in &self.seats {
             let (Some(focused), Some(output)) =
                 (self.focused(seat.id), self.active_output(seat.id))
@@ -1985,6 +2086,70 @@ impl Layout {
             }
         }
         self.check_ids()
+    }
+
+    /// Checks the index of each window's workspace both ways, against `seen`, the seat and the
+    /// workspace each window was found in by walking every workspace: each window's record names
+    /// the workspace that holds it, which `find_window` finds; and every window a workspace holds
+    /// is indexed there. A record left stale by a move would send operations on that window to a
+    /// workspace without it.
+    /// [`Layout::window_states`] and [`Layout::window_place`] give each window what
+    /// [`Layout::window`] gives it, and every window once.
+    fn check_window_states(&self) -> Result<(), String> {
+        let states = self.window_states();
+        if states.len() != self.windows.len() {
+            return Err(format!(
+                "window_states gives {} windows of {}",
+                states.len(),
+                self.windows.len()
+            ));
+        }
+        for (window, state) in states {
+            let info = self.window(window);
+            if info.as_ref() != Some(&state) {
+                return Err(format!(
+                    "window_states gives {window:?} {state:?}, window {info:?}"
+                ));
+            }
+            let place = self.window_place(window);
+            let expected = WindowPlace {
+                seat: state.seat,
+                output: state.output,
+                workspace: self.windows[&window].workspace,
+                special: state.special,
+            };
+            if place != Some(expected) {
+                return Err(format!("window_place gives {window:?} {place:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_workspace_index(
+        &self,
+        seen: &HashMap<WindowId, (SeatId, WorkspaceId)>,
+    ) -> Result<(), String> {
+        for (window, record) in &self.windows {
+            let holder = seen.get(window).map(|&(_, workspace)| workspace);
+            let found = self
+                .find_window(*window)
+                .ok()
+                .map(|(si, slot)| self.workspace(si, slot).id);
+            if holder != Some(record.workspace) || found != Some(record.workspace) {
+                return Err(format!(
+                    "{window:?} is indexed on {:?}, found on {found:?}, but held by {holder:?}",
+                    record.workspace
+                ));
+            }
+        }
+        for (window, &(_, workspace)) in seen {
+            if self.windows.get(window).map(|r| r.workspace) != Some(workspace) {
+                return Err(format!(
+                    "{workspace:?} holds {window:?}, which is not indexed there"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Checks the ids the model gave: each workspace's and each column's unique across the whole
@@ -2163,32 +2328,51 @@ fn screen_holder(workspace: &Workspace) -> Option<WindowId> {
 
 /// Brings the pinned windows of an output's workspaces over to the workspace it shows, on top,
 /// without taking the focus: a pinned window shows over whichever workspace its output shows.
-fn gather_pinned(output: &mut Output, gap: f64, windows: &Windows) {
-    let area = output.area(gap, windows);
+/// Each one brought over names that workspace in its record in `windows`.
+fn gather_pinned(output: &mut Output, gap: f64, windows: &mut Windows) {
     let shown = output.shown;
-    for index in 0..output.workspaces.len() {
-        if index == shown {
-            continue;
-        }
-        let pinned: Vec<WindowId> = output.workspaces[index].floating.pinned().collect();
-        for window in pinned {
-            if let Some(Some((rect, _))) = output.workspaces[index].remove(window, Some(&area)) {
-                let to = &mut output.workspaces[shown];
-                to.add_floating(window, Some(rect), rect.size(), Some(&area), false);
-                to.floating.set_pinned(window, true);
+    let mut gathered = Vec::new();
+    {
+        // The area reads the records, which change once it is gone.
+        let area = output.area(gap, windows);
+        for index in 0..output.workspaces.len() {
+            if index == shown {
+                continue;
             }
+            let pinned: Vec<WindowId> = output.workspaces[index].floating.pinned().collect();
+            for window in pinned {
+                if let Some(Some((rect, _))) = output.workspaces[index].remove(window, Some(&area))
+                {
+                    let to = &mut output.workspaces[shown];
+                    to.add_floating(window, Some(rect), rect.size(), Some(&area), false);
+                    to.floating.set_pinned(window, true);
+                    gathered.push(window);
+                }
+            }
+        }
+    }
+    // A pinned window moves to another workspace here too, out of any operation that names it:
+    // its record follows it, so that `find_window` finds it where it now is. An output added a
+    // moment ago may have no workspace yet, and then gathered nothing.
+    let Some(shown_id) = output.workspaces.get(shown).map(|w| w.id) else {
+        return;
+    };
+    for window in gathered {
+        if let Some(record) = windows.get_mut(&window) {
+            record.workspace = shown_id;
         }
     }
 }
 
-/// Records the windows of a workspace as placed on `seat`; a window placed twice is an error.
+/// Records the windows of a workspace as placed on `seat`, in that workspace; a window placed
+/// twice is an error.
 fn record_windows(
-    seen: &mut HashMap<WindowId, SeatId>,
+    seen: &mut HashMap<WindowId, (SeatId, WorkspaceId)>,
     seat: SeatId,
     workspace: &Workspace,
 ) -> Result<(), String> {
     for window in workspace.windows() {
-        if seen.insert(window, seat).is_some() {
+        if seen.insert(window, (seat, workspace.id)).is_some() {
             return Err(format!("window {window:?} is placed twice"));
         }
     }

@@ -35,9 +35,9 @@
 //! windows marked alone, counted in [`EventMarks::windows_described`]. A window's place is built
 //! once no arrangement is pending; until then its mark waits. A placed window's workspace is
 //! named from its [`Placed::workspace`] (`Layout::workspace_name`, whose cost follows the
-//! workspaces); [`Layout::window`](yuna_layout::Layout::window), whose cost grows with the
-//! windows, is asked only for a window marked that no output arranges. A build that places
-//! windows reads each output's arrangement once, a lookup per window it holds. Its order is
+//! workspaces); a window marked that no output arranges is named its workspace from its place
+//! ([`Layout::window_place`](yuna_layout::Layout::window_place)), at the same cost. A build that
+//! places windows reads each output's arrangement once, a lookup per window it holds. Its order is
 //! `yuna_ipc::Event`'s; [`watch`] marks every window and output there is then, so that the
 //! first build tells them.
 //!
@@ -633,8 +633,8 @@ fn placement(
         Some(arranged) => bounded(state.layout.workspace_name(arranged.workspace)),
         None => state
             .layout
-            .window(window)
-            .and_then(|info| bounded(info.workspace.as_deref())),
+            .window_place(window)
+            .and_then(|place| bounded(state.layout.workspace_name(place.workspace))),
     };
     Placement {
         output,

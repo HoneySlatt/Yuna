@@ -2,7 +2,9 @@
 
 - Status: Accepted; supersedes [0150](0150-the-crate-map-yuna-wlcs-owns-wlcss-interface.md);
   supersedes in part [0082](0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
-  (item 2's `unsafe` code and globals)
+  (item 2's `unsafe` code and globals); superseded in part by
+  [0159](0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) (the map,
+  whole: `yuna-surfaces` added)
 - Date: 2026-11-22
 
 ## Context

@@ -812,6 +812,20 @@ impl State {
     /// size and states; any other is hidden: told `suspended`, it leaves its output and its
     /// content updates are discarded.
     fn tell_windows(&mut self) {
+        // Each window's states, read in one walk of the layout: asking the layout window by
+        // window costs a search of each one's workspace, the square of a busy workspace's windows.
+        let states: HashMap<WindowId, LayoutStates> = self
+            .layout
+            .window_states()
+            .into_iter()
+            .map(|(window, info)| {
+                let states = LayoutStates {
+                    fullscreen: info.fullscreen || info.fake_fullscreen,
+                    full_width: info.full_width,
+                };
+                (window, states)
+            })
+            .collect();
         let mut told: HashMap<WindowId, (OutputId, Option<Placed>)> = HashMap::new();
         let mut placed_anywhere: HashMap<WindowId, Placed> = HashMap::new();
         for output in &self.outputs {
@@ -838,6 +852,7 @@ impl State {
                 .toplevels
                 .get_mut(&root.id())
                 .and_then(|toplevel| toplevel.opening.take());
+            let layout_states = states.get(&window).copied().unwrap_or_default();
             match told.get(&window) {
                 Some(&(output, placed)) => {
                     // Its first buffer is a cause of this output's frame alone, not of every
@@ -855,6 +870,7 @@ impl State {
                             size: Some(placed.configure),
                             corner: Some((placed.rect.x, placed.rect.y)),
                             fullscreen: placed.fullscreen,
+                            full_width: layout_states.full_width,
                             activated: placed.activated,
                             hidden: false,
                         },
@@ -863,7 +879,8 @@ impl State {
                         None => Told {
                             size: None,
                             corner: None,
-                            fullscreen: self.is_told_fullscreen(window),
+                            fullscreen: layout_states.fullscreen,
+                            full_width: layout_states.full_width,
                             activated: false,
                             hidden: false,
                         },
@@ -873,17 +890,14 @@ impl State {
                 None => {
                     // Hidden where it is: an X11 window keeps its place in X11, and a hidden
                     // fullscreen game its emulated mode's (ADR-0069). A window placed somewhere,
-                    // scrolled out of view, has its state in its place: the layout's own lookup
-                    // walks the workspaces, and thousands of hidden windows would make each
-                    // arrangement quadratic.
+                    // scrolled out of view, has its state in its place.
                     let placed = placed_anywhere.get(&window);
                     let told = Told {
                         size: placed.map(|placed| placed.configure),
                         corner: None,
-                        fullscreen: placed.map_or_else(
-                            || self.is_told_fullscreen(window),
-                            |placed| placed.fullscreen,
-                        ),
+                        fullscreen: placed
+                            .map_or(layout_states.fullscreen, |placed| placed.fullscreen),
+                        full_width: layout_states.full_width,
                         activated: false,
                         hidden: true,
                     };
@@ -896,14 +910,6 @@ impl State {
         }
         // Xwayland finds the window under the pointer through X11's stacking.
         self.restack_x11_windows();
-    }
-
-    /// Whether `window`'s client is told it is fullscreen, as the layout has it: it is, or it is
-    /// fake fullscreen.
-    fn is_told_fullscreen(&self, window: WindowId) -> bool {
-        self.layout
-            .window(window)
-            .is_some_and(|info| info.fullscreen || info.fake_fullscreen)
     }
 
     /// Records the output a toplevel is shown on, and sends its surfaces `wl_surface.enter` and
@@ -1501,4 +1507,13 @@ mod tests {
         hidden.remove(a);
         assert!(hidden.holds([b].into_iter()));
     }
+}
+
+/// What the arrangement tells a window of the layout's states, read once for all windows.
+#[derive(Debug, Default, Clone, Copy)]
+struct LayoutStates {
+    /// It is fullscreen, or fake fullscreen.
+    fullscreen: bool,
+    /// Its column is full width, or it is maximised.
+    full_width: bool,
 }

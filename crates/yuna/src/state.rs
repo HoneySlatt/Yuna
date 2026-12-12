@@ -343,16 +343,16 @@ impl State {
 
 /// The surface whose `wl_surface.commit` request is being handled, and the root of its tree.
 ///
-/// Smithay applies a commit as one transaction: the surface committed and the subsurfaces under
-/// it whose state waited for that commit, each committed while it was synchronised, though it may
-/// be desynchronised since. It calls the commit handler once for each of them, in the
-/// transaction's order, which puts the surface committed last (`Transaction::apply`;
-/// `PrivateSurfaceData::commit` inserts it after the subsurfaces it takes). The calls before it
-/// each do only what is their own surface's, such as entering its window's output, and the call
-/// for the surface committed reads the whole tree once: its buffers, its window's geometry, what
-/// its commit arms. One commit of a window costs Yuna one walk of its tree, not one a surface. A
-/// subsurface detached after its state went into its parent's transaction is applied with it all
-/// the same, and enters the output of the window it left.
+/// Smithay applies a commit as one transaction: the surface committed, each synchronised
+/// subsurface under it, its pending state cached again whether it committed or not, and those
+/// that committed while synchronised, though desynchronised since. It calls the commit handler
+/// once for each of them, in the transaction's order, which puts the surface committed last
+/// (`Transaction::apply`; `PrivateSurfaceData::commit` inserts it after the subsurfaces it takes).
+/// The calls before it each do only what is their own surface's, such as entering its window's
+/// output, and the call for the surface committed reads the whole tree once: its buffers, its
+/// window's geometry, what its commit arms. One commit of a window costs Yuna one walk of its
+/// tree, not one a surface. A subsurface detached after its state went into its parent's
+/// transaction is applied with it all the same, and enters the output of the window it left.
 ///
 /// A surface that committed while it was synchronised keeps its first place in its next
 /// transaction: made desynchronised, it may then come before subsurfaces its commit applies too.
@@ -528,10 +528,14 @@ impl CompositorHandler for State {
             }
         }
         self.tell_surface_preferred_scale(&root, surface);
-        // Its serial first: it may pair the surface with its X11 window, which then takes this
-        // very commit as a window's.
-        if get_role(&root) == Some(crate::xwayland::SURFACE_ROLE) {
-            self.xwayland_surface_committed(&root);
+        // The boundary (`surfaces.rs`): Smithay has applied the surface's state, so each module of
+        // Yuna's own makes its pending state current. The X11 shell's notice of a first serial
+        // pairs the surface with its X11 window here, so that its window takes this very commit.
+        self.colour.surface_applied(&surface.id());
+        if get_role(surface) == Some(crate::xwayland::SURFACE_ROLE)
+            && let Some(applied) = self.x11.shell_surface_applied(surface)
+        {
+            self.x11_surface_serial(applied.server, surface.clone(), applied.serial);
         }
         if self.toplevels.contains_key(&root.id()) {
             self.toplevel_committed(&root, surface);
@@ -546,6 +550,8 @@ impl CompositorHandler for State {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.surfaces_gone = true;
+        // The boundary: each module of Yuna's own drops its record of the surface.
+        self.colour.surface_destroyed(&surface.id());
         // A client may destroy a toplevel's surface before the toplevel: its window closes then.
         if self.toplevels.contains_key(&surface.id()) {
             self.toplevel_gone(surface);
@@ -553,7 +559,8 @@ impl CompositorHandler for State {
             self.popup_gone(surface);
         }
         if get_role(surface) == Some(crate::xwayland::SURFACE_ROLE) {
-            self.xwayland_surface_destroyed(surface);
+            self.x11.shell_surface_destroyed(&surface.id());
+            self.x11_surface_destroyed(surface);
         }
     }
 }

@@ -42,7 +42,7 @@ use wayland_server::Resource;
 use wayland_server::backend::ClientId;
 use wayland_server::protocol::{wl_output, wl_seat, wl_surface::WlSurface};
 use yuna_ipc::Refusal;
-use yuna_layout::{MAX_SIZE, OpenOptions};
+use yuna_layout::{MAX_SIZE, OpenOptions, WindowInfo};
 use yuna_motion::Change;
 use yuna_types::{OutputId, Rect, Size, WindowId, WindowShell};
 
@@ -211,6 +211,9 @@ pub(crate) struct Told {
     /// windows are told where they are.
     pub corner: Option<(f64, f64)>,
     pub fullscreen: bool,
+    /// Its column is full width, or it is maximised: told to an X11 window shown, as
+    /// `_NET_WM_STATE_MAXIMIZED`; a hidden one keeps the state it was told.
+    pub full_width: bool,
     pub activated: bool,
     /// Hidden: on no output; `suspended` for xdg-shell, `_NET_WM_STATE_HIDDEN` for X11.
     pub hidden: bool,
@@ -834,12 +837,15 @@ impl State {
                 )
             })
             .collect();
+        // Every window's state in one walk of the layout, not one search of a workspace each.
+        let mut states: HashMap<WindowId, WindowInfo> =
+            self.layout.window_states().into_iter().collect();
         let mut windows: Vec<WindowDescription> = self
             .windows
             .iter()
             .filter_map(|(&window, surface)| {
                 let toplevel = self.toplevels.get(surface)?;
-                let info = self.layout.window(window)?;
+                let info = states.remove(&window)?;
                 let WindowFacts {
                     shell,
                     app_id,
@@ -1014,7 +1020,7 @@ impl State {
                     window.0, toplevel.window
                 ));
             }
-            if self.layout.window(window).is_none() {
+            if self.layout.seat_of_window(window).is_none() {
                 return Err(format!("window {} is not in the layout", window.0));
             }
         }
@@ -1112,7 +1118,7 @@ impl State {
             .flatten()
             .flat_map(|workspace| workspace.windows);
         for window in given.chain(listed) {
-            if self.layout.window(window).is_some() && !self.windows.contains_key(&window) {
+            if self.layout.seat_of_window(window).is_some() && !self.windows.contains_key(&window) {
                 return Err(format!(
                     "the layout holds window {}, which no toplevel has",
                     window.0

@@ -6,9 +6,10 @@
 //! sRGB otherwise, a new one when its HDR is turned on or off (`State::configure_output`), which
 //! its `wp_color_management_output_v1` objects are told. A surface's preferred description is
 //! its window's workspace's output's, whether the window is scrolled into view or not; before
-//! its window maps, its seat's focused output's. Each surface's own description is recorded at
-//! its commit, for tests and agents to read (`Compositor::window_colours`). A description
-//! changes nothing Yuna draws: no pixel is converted until the colour pipeline of Stage 5.
+//! its window maps, its seat's focused output's. Each surface's own description is in the
+//! module's record of it, current once Smithay applies its state (`surfaces.rs`), for tests and
+//! agents to read (`Compositor::window_colours`). A description changes nothing Yuna draws: no
+//! pixel is converted until the colour pipeline of Stage 5.
 //!
 //! [`description`] holds the descriptions, with no Wayland object; `protocol.rs` the handler.
 
@@ -36,6 +37,7 @@ use crate::input::window_of_surface;
 use crate::popups::window_surface_trees;
 use crate::seats::seat_of_surface;
 use crate::state::State;
+use crate::surfaces::DoubleBuffered;
 
 /// An image description record: a description and its identity, which no other record ever
 /// has, so that clients can tell copies apart from new ones.
@@ -47,16 +49,19 @@ pub struct Record {
     pub description: Description,
 }
 
-/// A surface's colour state, double-buffered in Smithay's cached state: the description its
-/// client set, if any. The intent is always perceptual, the one Yuna lists.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct SurfaceColour {
-    pub record: Option<Arc<Record>>,
+/// The module's record of a surface (ADR-0159): the description its client set, if any,
+/// double-buffered, and whether it has a `wp_color_management_surface_v1`, of which at most one may
+/// live. Made by `get_surface`, dropped with the surface. The intent is always perceptual, the one
+/// Yuna lists.
+#[derive(Debug, Default)]
+pub(crate) struct ColourSurface {
+    pub description: DoubleBuffered<Option<Arc<Record>>>,
+    pub has_object: bool,
 }
 
 /// What the compositor keeps for colours: the next identity, the live feedback objects, told
 /// when their surface's preferred description changes, the live output objects, told when their
-/// output's description changes, and a fallback SDR record.
+/// output's description changes, a fallback SDR record, and its record of each surface.
 #[derive(Debug)]
 pub(crate) struct ColourState {
     next_identity: u64,
@@ -69,6 +74,9 @@ pub(crate) struct ColourState {
     sdr: Option<Arc<Record>>,
     /// Information objects made during the dispatch, answered after it.
     pub pending_information: Vec<(WpImageDescriptionInfoV1, Arc<Record>)>,
+    /// Its record of each surface that has had a colour management surface, by the surface:
+    /// bounded by the surfaces alive.
+    pub surfaces: HashMap<ObjectId, ColourSurface>,
 }
 
 impl ColourState {
@@ -80,7 +88,20 @@ impl ColourState {
             outputs: HashMap::new(),
             sdr: None,
             pending_information: Vec::new(),
+            surfaces: HashMap::new(),
         }
+    }
+
+    /// The boundary: Smithay applied `surface`'s state, its description pending with it.
+    pub(crate) fn surface_applied(&mut self, surface: &ObjectId) {
+        if let Some(record) = self.surfaces.get_mut(surface) {
+            record.description.apply();
+        }
+    }
+
+    /// The boundary: `surface` is destroyed, and its record with it.
+    pub(crate) fn surface_destroyed(&mut self, surface: &ObjectId) {
+        self.surfaces.remove(surface);
     }
 
     /// A new record of `description`, with an identity never used before.
@@ -140,9 +161,11 @@ impl State {
         let window = window_of_surface(surface)
             .and_then(|root| self.toplevels.get(&root.id()))
             .and_then(|toplevel| toplevel.window);
+        // Its place alone: the layout reads no window's state, which each arrangement asking it
+        // for every feedback would make the square of a busy workspace's windows.
         window
-            .and_then(|window| self.layout.window(window))
-            .and_then(|info| info.output)
+            .and_then(|window| self.layout.window_place(window))
+            .and_then(|place| place.output)
             .or_else(|| self.layout.active_output(seat_of_surface(surface)))
     }
 
@@ -184,8 +207,9 @@ impl State {
         }
     }
 
-    /// The colours the surfaces of `window` declared, at their last commit: its own surface's,
-    /// its subsurfaces' and its popups', in that order; those that declared none are left out.
+    /// The colours the surfaces of `window` declared, as their last apply made them current: at a
+    /// surface's own commit, or a synchronised subsurface's parent's. Its own surface's, its
+    /// subsurfaces' and its popups', in that order; those that declared none are left out.
     pub(crate) fn window_colours(&self, window: WindowId) -> Vec<SurfaceColourDescription> {
         let Some(root) = self
             .windows
@@ -206,7 +230,7 @@ impl State {
                 &tree,
                 (),
                 |_, _, _| TraversalAction::DoChildren(()),
-                |surface, states, _| {
+                |surface, _, _| {
                     // The tree's root is the window's or the popup's surface; the rest are
                     // subsurfaces.
                     let role = if *surface == tree {
@@ -214,8 +238,12 @@ impl State {
                     } else {
                         SurfaceRole::Subsurface
                     };
-                    let colour = states.cached_state.get::<SurfaceColour>().current().clone();
-                    if let Some(record) = colour.record {
+                    let current = self
+                        .colour
+                        .surfaces
+                        .get(&surface.id())
+                        .and_then(|record| record.description.current().clone());
+                    if let Some(record) = current {
                         found.push(SurfaceColourDescription {
                             role,
                             description: record.description.clone(),

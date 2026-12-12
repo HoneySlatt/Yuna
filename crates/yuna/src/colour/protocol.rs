@@ -5,13 +5,14 @@
 //! Each object's state lives in its own user data; Yuna keeps no registry of descriptions, so
 //! that a client's descriptions cost it only its own objects. Every event goes out only at the
 //! version the client bound: `ready2` and `preferred_changed2` from version 2, `ready` and
-//! `preferred_changed` before. A surface's description is double-buffered in Smithay's cached
-//! state ([`SurfaceColour`]) until Yuna's own core holds surfaces.
+//! `preferred_changed` before. A surface's description is double-buffered in the module's own
+//! record of the surface ([`ColourSurface`](super::ColourSurface)), applied as Smithay applies the
+//! surface's state
+//! ([ADR-0159](../../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 
 use std::sync::{Arc, Mutex};
 
 use smithay::output::Output;
-use smithay::wayland::compositor::{Cacheable, with_states};
 use wayland_protocols::wp::color_management::v1::server::{
     wp_color_management_output_v1::{self, WpColorManagementOutputV1},
     wp_color_management_surface_feedback_v1::{self, WpColorManagementSurfaceFeedbackV1},
@@ -31,7 +32,7 @@ use wayland_server::{
 use super::description::{
     Chromaticities, Description, Luminances, NamedPrimaries, Params, ParamsError, TransferFunction,
 };
-use super::{ColourState, Record, SurfaceColour};
+use super::{ColourState, Record};
 use crate::state::State;
 
 /// The version Yuna offers: wayland-protocols 0.32.13's.
@@ -39,10 +40,6 @@ pub const VERSION: u32 = 3;
 
 /// The global's data.
 pub(crate) struct ManagerGlobal;
-
-/// A surface's mark that it has a `wp_color_management_surface_v1`: at most one may live.
-#[derive(Default)]
-struct HasColourSurface(Mutex<bool>);
 
 /// What a `wp_image_description_v1` refers to: a record, ready, or nothing, having failed.
 pub(crate) enum ImageDescription {
@@ -59,16 +56,6 @@ pub(crate) enum ImageDescription {
 pub(crate) struct Feedback {
     surface: Weak<WlSurface>,
     told: Mutex<u64>,
-}
-
-impl Cacheable for SurfaceColour {
-    fn commit(&mut self, _dh: &DisplayHandle) -> SurfaceColour {
-        self.clone()
-    }
-
-    fn merge_into(self, into: &mut SurfaceColour, _dh: &DisplayHandle) {
-        *into = self;
-    }
 }
 
 /// Creates the global.
@@ -134,14 +121,8 @@ impl Dispatch<WpColorManagerV1, ()> for State {
                     .insert(colour_output.id(), colour_output);
             }
             Request::GetSurface { id, surface } => {
-                let taken = with_states(&surface, |states| {
-                    let mark = states
-                        .data_map
-                        .get_or_insert_threadsafe(HasColourSurface::default);
-                    let mut taken = mark.0.lock().unwrap_or_else(|e| e.into_inner());
-                    std::mem::replace(&mut *taken, true)
-                });
-                if taken {
+                let record = state.colour.surfaces.entry(surface.id()).or_default();
+                if std::mem::replace(&mut record.has_object, true) {
                     manager.post_error(
                         Error::SurfaceExists,
                         "the surface has a colour management surface already",
@@ -248,7 +229,7 @@ pub(crate) fn tell_output_colours_changed(colour: &ColourState, output: &Output)
 
 impl Dispatch<WpColorManagementSurfaceV1, Weak<WlSurface>> for State {
     fn request(
-        _state: &mut State,
+        state: &mut State,
         _client: &Client,
         object: &WpColorManagementSurfaceV1,
         request: wp_color_management_surface_v1::Request,
@@ -285,18 +266,17 @@ impl Dispatch<WpColorManagementSurfaceV1, Weak<WlSurface>> for State {
             }
             Request::UnsetImageDescription => None,
             Request::Destroy => {
-                with_states(&surface, |states| {
-                    if let Some(mark) = states.data_map.get::<HasColourSurface>() {
-                        *mark.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
-                    }
-                });
+                if let Some(record) = state.colour.surfaces.get_mut(&surface.id()) {
+                    record.has_object = false;
+                }
                 None
             }
             _ => return,
         };
-        with_states(&surface, |states| {
-            states.cached_state.get::<SurfaceColour>().pending().record = pending;
-        });
+        // Made by `get_surface`; gone only with the surface, which this object's is not yet.
+        if let Some(record) = state.colour.surfaces.get_mut(&surface.id()) {
+            *record.description.pending_mut() = pending;
+        }
     }
 }
 

@@ -102,7 +102,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0079](0079-yunas-contracts-in-0-x-changes-announced-never-silent.md) | Yuna's contracts in 0.x: changes announced, never silent | Accepted |
 | [0080](0080-what-survives-a-failure-and-yunas-own-panics.md) | What survives a failure, and Yuna's own panics | Accepted; supersedes 0007; supersedes in part 0058 and 0073 |
 | [0081](0081-stage-2-in-three-gated-parts-and-the-path-off-smithay.md) | Stage 2 in three gated parts, and the path off Smithay | Superseded by 0139; supersedes in part 0039 |
-| [0082](0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md) | The requirements of Stage 2's core, its bets made rules or deferred | Accepted; supersedes 0074; superseded in part by 0135, 0137, 0145, 0151 and 0153 |
+| [0082](0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md) | The requirements of Stage 2's core, its bets made rules or deferred | Accepted; supersedes 0074; superseded in part by 0135, 0137, 0145, 0151, 0153 and 0159 |
 | [0083](0083-a-windows-last-wl-shm-buffer-kept-until-its-next.md) | A window's last `wl_shm` buffer kept until its next | Accepted; supersedes in part 0077 |
 | [0084](0084-uwui-hosted-on-its-own-task-commands-and-images.md) | uwui hosted on its own task, commands and images | Superseded by 0106; supersedes in part 0073 |
 | [0085](0085-outside-contributions-issues-now-pull-requests-from-0-1.md) | Outside contributions: issues now, pull requests from 0.1 | Accepted |
@@ -171,7 +171,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0148](0148-parity-builds-each-side-in-one-codegen-unit.md) | Parity builds each side in one codegen unit | Accepted |
 | [0149](0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md) | WLCS: nixpkgs' 1.8.1, a shim on the interface, every test's outcome expected | Accepted |
 | [0150](0150-the-crate-map-yuna-wlcs-owns-wlcss-interface.md) | The crate map: `yuna-wlcs` owns WLCS's interface | Superseded by 0151; supersedes 0145 |
-| [0151](0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md) | The crate map, checked by rustc and a script; `yuna` transitional until M2.19 | Accepted; supersedes 0150; supersedes in part 0082 |
+| [0151](0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md) | The crate map, checked by rustc and a script; `yuna` transitional until M2.19 | Accepted; supersedes 0150; supersedes in part 0082; superseded in part by 0159 |
 | [0152](0152-the-table-of-tasks-one-spawner-the-x11-manager-inline-at-m2-17.md) | The table of tasks: one spawner, one class, the X11 manager inline at M2.17 | Accepted |
 | [0153](0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md) | One event stream: marks where state changes, MCP's log per seat its bound | Accepted; supersedes in part 0082 and 0093 |
 | [0154](0154-a-clients-pidfd-at-accept-through-so-peerpidfd.md) | A client's pidfd at accept, through `SO_PEERPIDFD` | Superseded by 0156 |
@@ -179,3 +179,5 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0156](0156-a-clients-pidfd-at-accept-its-life-read-by-poll.md) | A client's pidfd at accept, its life read by `poll` | Accepted; supersedes 0154 |
 | [0157](0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md) | `yuna-types` takes the logical geometry and a window's shell | Accepted; supersedes in part 0146 |
 | [0158](0158-the-frames-tools-contract-numbers-per-output-a-page-bounded-in-records-no-wait.md) | The `frames` tool's contract: numbers per output, a page bounded in records, no wait | Accepted |
+| [0159](0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | The boundary: each module's surface state, applied as Smithay applies it | Accepted; supersedes in part 0082 and 0151 |
+| [0160](0160-the-layouts-maps-hashed-by-rustc-hash.md) | The layout's maps hashed by rustc-hash | Accepted |

@@ -308,6 +308,16 @@ impl Scrolling {
         self.columns.iter().flat_map(|c| c.windows.iter().copied())
     }
 
+    /// Every window with its column's full width and fullscreen, in [`Scrolling::windows`]'s
+    /// order: one walk, where asking each window's costs a search of the strip.
+    pub fn windows_with_state(&self) -> impl Iterator<Item = (WindowId, bool, bool)> + '_ {
+        self.columns.iter().flat_map(|c| {
+            c.windows
+                .iter()
+                .map(move |&window| (window, c.full_width, c.fullscreen))
+        })
+    }
+
     /// Whether `window` is in the strip.
     pub fn contains(&self, window: WindowId) -> bool {
         self.locate(window).is_some()

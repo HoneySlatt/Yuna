@@ -45,6 +45,11 @@ impl Floating {
         self.windows.iter().map(|f| f.window)
     }
 
+    /// Every floating window, bottom to top, with whether it is pinned.
+    pub fn windows_with_pin(&self) -> impl Iterator<Item = (WindowId, bool)> + '_ {
+        self.windows.iter().map(|f| (f.window, f.pinned))
+    }
+
     /// Whether `window` floats here.
     pub fn contains(&self, window: WindowId) -> bool {
         self.index(window).is_some()

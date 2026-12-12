@@ -1197,11 +1197,19 @@ impl Compositor {
         self.state.describe_x11_menus(output)
     }
 
-    /// The colours the surfaces of `window` declared through `color-management-v1`, at their
-    /// last commit: its own surface's, its subsurfaces' and its popups'; those that declared
-    /// none are left out, and an unknown window has none.
+    /// The colours the surfaces of `window` declared through `color-management-v1`, as their
+    /// last apply made them current: at a surface's own commit, or a synchronised subsurface's
+    /// parent's. Its own surface's, its subsurfaces' and its popups'; those that declared none are
+    /// left out, and an unknown window has none.
     pub fn window_colours(&self, window: WindowId) -> Vec<SurfaceColourDescription> {
         self.state.window_colours(window)
+    }
+
+    /// How many surfaces colour management keeps a record of: each that has had a colour
+    /// management surface, while it lives (ADR-0159). For tests.
+    #[doc(hidden)]
+    pub fn colour_surface_records(&self) -> usize {
+        self.state.colour.surfaces.len()
     }
 
     /// The layout model, to read. Windows' ids start at 1 and increase in the order they map.

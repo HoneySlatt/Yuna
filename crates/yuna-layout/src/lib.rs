@@ -239,6 +239,19 @@ pub struct Placed {
     pub column: Option<ColumnId>,
 }
 
+/// Where a window is, without its state, as [`Layout::window_place`] gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowPlace {
+    /// The seat whose workspaces hold it.
+    pub seat: SeatId,
+    /// The output it is on; none when its workspace has no output or is a hidden special one.
+    pub output: Option<OutputId>,
+    /// The workspace that holds it.
+    pub workspace: WorkspaceId,
+    /// Whether its workspace is a special one.
+    pub special: bool,
+}
+
 /// Where a window is and what state it is in, as [`Layout::window`] gives it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowInfo {

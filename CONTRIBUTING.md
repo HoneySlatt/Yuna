@@ -611,6 +611,8 @@ home. The owner's decisions:
   the crates `Cargo.lock` held already, under MIT
   ([ADR-0139](docs/adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md), which needs no new
   ask for them).
+- 2026-12-12 (M2.5): `rustc-hash`, for the layout model's maps keyed by Yuna's own ids
+  ([ADR-0160](docs/adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)).
 
 Smithay is Yuna's public fork, read over HTTPS and pinned to one commit
 ([ADR-0112](docs/adr/0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md)); its

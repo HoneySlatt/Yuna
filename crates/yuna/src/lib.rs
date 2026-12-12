@@ -51,6 +51,7 @@ mod seats;
 mod selection;
 mod shell;
 mod state;
+mod surfaces;
 mod tasks;
 mod text_input;
 mod virtual_input;

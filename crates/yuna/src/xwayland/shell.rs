@@ -11,20 +11,25 @@
 //! connection, and with it every X11 program of the seat (ADR-0067). A serial of 0, which the
 //! protocol calls invalid, or a second serial on one surface is logged and ignored.
 //!
-//! Smithay's own handler (`src/wayland/xwayland_shell.rs`, MIT) was read: the serial kept in
-//! the surface's cached state until its commit is its way too.
+//! The serial is double-buffered in the shell's own record of the surface ([`ShellSurface`]),
+//! applied as Smithay applies the surface's state
+//! ([ADR-0159](../../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
+//! Smithay's own handler (`src/wayland/xwayland_shell.rs`, MIT) was read: it keeps the serial in
+//! the surface's cached state until its commit.
 
-use std::sync::{Mutex, PoisonError};
+use std::collections::HashMap;
 
-use smithay::wayland::compositor::{Cacheable, get_role, give_role, with_states};
+use smithay::wayland::compositor::{get_role, give_role};
 use wayland_protocols::xwayland::shell::v1::server::{
     xwayland_shell_v1::{self, XwaylandShellV1},
     xwayland_surface_v1::{self, XwaylandSurfaceV1},
 };
+use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
 use crate::state::{ClientState, State};
+use crate::surfaces::DoubleBuffered;
 
 /// The role Xwayland's surfaces have.
 pub(crate) const SURFACE_ROLE: &str = "xwayland_surface_v1";
@@ -35,23 +40,18 @@ const VERSION: u32 = 1;
 /// The global's data.
 pub(crate) struct ShellGlobal;
 
-/// A surface's serial, double-buffered: set by `set_serial`, applied at its commit.
-#[derive(Debug, Default, Clone, Copy)]
-struct Serial(Option<u64>);
-
-impl Cacheable for Serial {
-    fn commit(&mut self, _dh: &DisplayHandle) -> Serial {
-        *self
-    }
-
-    fn merge_into(self, into: &mut Serial, _dh: &DisplayHandle) {
-        *into = self;
-    }
+/// The shell's record of a surface Xwayland gave its role (ADR-0159): its serial, double-buffered,
+/// set by `set_serial` and applied with the surface's state, and the serial it was paired by, once
+/// an apply gave it one: a surface is paired once.
+#[derive(Debug, Default)]
+pub(crate) struct ShellSurface {
+    serial: DoubleBuffered<Option<u64>>,
+    paired: Option<u64>,
 }
 
-/// The serial a surface was paired by, once its commit applied one: a surface is paired once.
-#[derive(Default)]
-struct Paired(Mutex<Option<u64>>);
+/// The shell's records, by surface: made when Xwayland gives a surface the role, dropped with the
+/// surface, so bounded by the surfaces alive.
+pub(crate) type ShellSurfaces = HashMap<ObjectId, ShellSurface>;
 
 /// Creates the global.
 pub(crate) fn shell_global(display: &DisplayHandle) {
@@ -83,7 +83,7 @@ impl GlobalDispatch<XwaylandShellV1, ShellGlobal> for State {
 
 impl Dispatch<XwaylandShellV1, ()> for State {
     fn request(
-        _state: &mut State,
+        state: &mut State,
         _client: &Client,
         shell: &XwaylandShellV1,
         request: xwayland_shell_v1::Request,
@@ -100,6 +100,10 @@ impl Dispatch<XwaylandShellV1, ()> for State {
                     );
                     return;
                 }
+                state
+                    .x11
+                    .shell_surfaces
+                    .insert(surface.id(), ShellSurface::default());
                 data_init.init(id, surface);
             }
             // Its surfaces keep their role.
@@ -111,7 +115,7 @@ impl Dispatch<XwaylandShellV1, ()> for State {
 
 impl Dispatch<XwaylandSurfaceV1, WlSurface> for State {
     fn request(
-        _state: &mut State,
+        state: &mut State,
         _client: &Client,
         _xwayland_surface: &XwaylandSurfaceV1,
         request: xwayland_surface_v1::Request,
@@ -128,9 +132,9 @@ impl Dispatch<XwaylandSurfaceV1, WlSurface> for State {
                     return;
                 }
                 let serial = u64::from(serial_lo) | (u64::from(serial_hi) << 32);
-                with_states(surface, |states| {
-                    states.cached_state.get::<Serial>().pending().0 = Some(serial);
-                });
+                if let Some(record) = state.x11.shell_surfaces.get_mut(&surface.id()) {
+                    *record.serial.pending_mut() = Some(serial);
+                }
             }
             // A pairing made stays.
             xwayland_surface_v1::Request::Destroy => {}
@@ -139,38 +143,44 @@ impl Dispatch<XwaylandSurfaceV1, WlSurface> for State {
     }
 }
 
-impl State {
-    /// A commit of `surface`, which has Xwayland's role: a serial it applies for the first time
-    /// pairs it with its window, or waits for the window.
-    pub(crate) fn xwayland_surface_committed(&mut self, surface: &WlSurface) {
-        let Some(server) = surface.client().as_ref().and_then(server_of) else {
-            return;
-        };
-        let (serial, before) = with_states(surface, |states| {
-            let serial = states.cached_state.get::<Serial>().current().0;
-            let paired = states.data_map.get_or_insert_threadsafe(Paired::default);
-            let mut paired = paired.0.lock().unwrap_or_else(PoisonError::into_inner);
-            let before = *paired;
-            if before.is_none() {
-                *paired = serial;
-            }
-            (serial, before)
-        });
+/// The shell's notice that an apply gave a surface its first serial, never 0: the core pairs the
+/// surface with its X11 window, or waits for the window, within the commit (ADR-0159).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SerialApplied {
+    /// The Xwayland whose surface it is.
+    pub server: u64,
+    pub serial: u64,
+}
+
+impl super::X11Windows {
+    /// The boundary: Smithay applied the state of `surface`, which has Xwayland's role, its serial
+    /// pending with it. Returns the notice of a serial applied for the first time; a serial of 0
+    /// or a second serial is logged and ignored.
+    pub(crate) fn shell_surface_applied(&mut self, surface: &WlSurface) -> Option<SerialApplied> {
+        let server = surface.client().as_ref().and_then(server_of)?;
+        let record = self.shell_surfaces.get_mut(&surface.id())?;
+        record.serial.apply();
+        let serial = *record.serial.current();
+        let before = record.paired;
+        if before.is_none() {
+            record.paired = serial;
+        }
         match (serial, before) {
             (Some(0), None) => {
                 tracing::debug!("Xwayland gave a surface the serial 0, which pairs nothing");
+                None
             }
-            (Some(serial), None) => self.x11_surface_serial(server, surface.clone(), serial),
+            (Some(serial), None) => Some(SerialApplied { server, serial }),
             (Some(serial), Some(before)) if serial != before => {
                 tracing::debug!("Xwayland gave a paired surface a second serial; it is ignored");
+                None
             }
-            _ => {}
+            _ => None,
         }
     }
 
-    /// `surface`, which had Xwayland's role, is destroyed: looked for in every Xwayland, since a
-    /// destroyed surface may no longer name its client.
-    pub(crate) fn xwayland_surface_destroyed(&mut self, surface: &WlSurface) {
-        self.x11_surface_destroyed(surface);
+    /// The boundary: `surface`, which had Xwayland's role, is destroyed, and its record with it.
+    pub(crate) fn shell_surface_destroyed(&mut self, surface: &ObjectId) {
+        self.shell_surfaces.remove(surface);
     }
 }

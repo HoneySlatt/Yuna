@@ -1,6 +1,7 @@
-# Yuna's crate map, as data (ADR-0151): each crate's level and the edges allowed between them,
-# the outside libraries and which crates may use them, the modules allowed `unsafe` code, every
-# global, and the files of the transitional crate that name Smithay.
+# Yuna's crate map, as data (ADR-0151; the map restated whole by ADR-0159): each crate's level
+# and the edges allowed between them, the outside libraries and which crates may use them, the
+# modules allowed `unsafe` code, every global, and the files of the transitional crate that name
+# Smithay.
 #
 # scripts/crate-map.py reads it, and scripts/check.sh's `map` step runs the script, so CI does: it
 # compares this file with `cargo metadata` and rustc, and fails on any difference, naming the
@@ -29,7 +30,7 @@ outside = ["yuna-bench"]
 # What a crate of level 4 may depend on beside level 3: the types the core's interface names.
 level-4-edges = ["yuna-types", "yuna-ipc"]
 
-# Each crate of ADR-0151's table, those not yet made included; the script checks those in the
+# Each crate of ADR-0159's table, those not yet made included; the script checks those in the
 # workspace. "→" reads "may depend on", by a normal or a build dependency; development
 # dependencies do not count. Level 0 → nothing of Yuna's; level 1 → level 0, and the level-1
 # crates its `level-1-edges` names; level 2 → levels 0 and 1; level 3 → levels 0 to 2; level 4 →
@@ -48,6 +49,9 @@ yuna-output = { level = 1, level-1-edges = ["yuna-clock", "yuna-scene"] }
 # The configuration's actions are commands of yuna-ipc's one type (ADR-0082, item 14).
 yuna-config = { level = 1, level-1-edges = ["yuna-ipc"] }
 yuna-ipc = { level = 1 }
+# The queue of commits and the surfaces' store, pure, made at M2.6 (ADR-0159): records whose
+# types the core defines, never a module's.
+yuna-surfaces = { level = 1 }
 # One crate per outside library; they never depend on each other.
 yuna-wayland = { level = 2, unsafe-code = true }
 yuna-render = { level = 2, unsafe-code = true }
@@ -78,6 +82,8 @@ yuna-wlcs = { level = 4, unsafe-code = true }
 [libraries]
 # The system calls: no pure crate reads a clock or a descriptor.
 rustix = { from-level = 2 }
+# A fast hash for maps of Yuna's own ids (ADR-0160): pure, no system call.
+rustc-hash = { from-level = 0 }
 serde = { from-level = 0 }
 serde_json = { from-level = 0 }
 png = { from-level = 0 }

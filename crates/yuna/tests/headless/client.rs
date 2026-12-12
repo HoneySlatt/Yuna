@@ -107,10 +107,11 @@ pub struct Window {
     pub on_outputs: Vec<u32>,
 }
 
-/// What a subsurface of a window received: its `wl_surface.enter` events, and each
-/// `wl_surface.preferred_buffer_scale`.
+/// A subsurface of a window, its role object, and what it received: its `wl_surface.enter`
+/// events, and each `wl_surface.preferred_buffer_scale`.
 pub struct Subsurface {
     pub surface: wl_surface::WlSurface,
+    pub role: wl_subsurface::WlSubsurface,
     pub enters: u32,
     pub preferred_buffer_scales: Vec<i32>,
 }
@@ -595,6 +596,7 @@ impl Client {
         surface.commit();
         self.state.subsurfaces.push(Subsurface {
             surface: surface.clone(),
+            role: subsurface,
             enters: 0,
             preferred_buffer_scales: Vec::new(),
         });

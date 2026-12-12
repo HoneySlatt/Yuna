@@ -11,6 +11,9 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
+# A fast hash for the layout's maps of Yuna's own ids, which no client chooses (ADR-0160): SipHash
+# took 22.8 % of a layout operation's instructions.
+rustc-hash = "2.1.4"
 # Yuna's fork of Smithay, pinned to one commit: upstream's revision and Yuna's patches
 # (docs/smithay-patches.md, ADR-0042, ADR-0045). Raised at each stage's end (ADR-0017). Each
 # crate turns on the features it uses.

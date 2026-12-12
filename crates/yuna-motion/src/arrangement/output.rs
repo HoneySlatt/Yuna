@@ -239,8 +239,8 @@ impl OutputMotion {
         // closed or shown elsewhere, it is not.
         let still_hidden = |window| {
             layout
-                .window(window)
-                .is_some_and(|info| info.special && info.output.is_none())
+                .window_place(window)
+                .is_some_and(|place| place.special && place.output.is_none())
         };
         if settings.reduced_motion {
             self.follow_fade(previous, settings.special_fade.halved(), still_hidden);

@@ -927,3 +927,114 @@ fn many_feedback_objects_cost_linear_time() {
         began.elapsed()
     );
 }
+
+/// A synchronised subsurface's description applies with its parent's commit, as Smithay applies
+/// its other state: set with no commit of its own, it shows once the window commits; a commit of
+/// its own alone applies nothing (ADR-0159).
+#[test]
+fn a_synchronised_subsurfaces_description_applies_with_its_parents_commit() {
+    let mut compositor = compositor();
+    let mut colour = ColourClient::connect(&mut compositor, OWNER_SEAT, 3);
+    let window = mapped_window(&mut compositor, &mut colour);
+    let subsurface = colour.client.add_subsurface(window);
+    let surface = colour.client.subsurface(subsurface).surface.clone();
+    colour.client.subsurface(subsurface).role.set_sync();
+    let params = colour.params();
+    pq_bt2020(&params);
+    let description = colour.create(params);
+    colour.roundtrip(&mut compositor);
+    let colour_surface = colour.colour_surface(&surface);
+    colour_surface.set_image_description(colour.description(description), RenderIntent::Perceptual);
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.window_colours(WindowId(1)), []);
+    // Its own commit, synchronised, waits for its parent's.
+    surface.commit();
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.window_colours(WindowId(1)), []);
+
+    colour.client.commit(window);
+    colour.roundtrip(&mut compositor);
+    let recorded = compositor.window_colours(WindowId(1));
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].role, SurfaceRole::Subsurface);
+    // Unset with no commit of its own: the parent's next commit applies that too.
+    colour_surface.unset_image_description();
+    colour.client.commit(window);
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.window_colours(WindowId(1)), []);
+}
+
+/// A subsurface made desynchronised after a synchronised commit applies that commit's description
+/// at its own next commit, as Smithay applies its other state: its parent's commit alone applies
+/// nothing of it (ADR-0159).
+#[test]
+fn a_subsurface_desynchronised_after_its_commit_applies_at_its_own_next_commit() {
+    let mut compositor = compositor();
+    let mut colour = ColourClient::connect(&mut compositor, OWNER_SEAT, 3);
+    let window = mapped_window(&mut compositor, &mut colour);
+    let subsurface = colour.client.add_subsurface(window);
+    let surface = colour.client.subsurface(subsurface).surface.clone();
+    colour.client.subsurface(subsurface).role.set_sync();
+    let params = colour.params();
+    pq_bt2020(&params);
+    let description = colour.create(params);
+    colour.roundtrip(&mut compositor);
+    let colour_surface = colour.colour_surface(&surface);
+    colour_surface.set_image_description(colour.description(description), RenderIntent::Perceptual);
+    surface.commit();
+    colour.client.subsurface(subsurface).role.set_desync();
+    colour.client.commit(window);
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.window_colours(WindowId(1)), []);
+
+    surface.commit();
+    colour.roundtrip(&mut compositor);
+    let recorded = compositor.window_colours(WindowId(1));
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].role, SurfaceRole::Subsurface);
+}
+
+/// Colour management's records are bounded by the surfaces alive (ADR-0159): a record outlives
+/// its colour management surface and its `wl_subsurface`, and ends with its surface, destroyed
+/// before or after its colour management surface, or with its client.
+#[test]
+fn colour_records_end_with_their_surfaces() {
+    let mut compositor = compositor();
+    let mut colour = ColourClient::connect(&mut compositor, OWNER_SEAT, 3);
+    let window = mapped_window(&mut compositor, &mut colour);
+    let mut surfaces = Vec::new();
+    for _ in 0..3 {
+        let subsurface = colour.client.add_subsurface(window);
+        let surface = colour.client.subsurface(subsurface).surface.clone();
+        let colour_surface = colour.colour_surface(&surface);
+        surfaces.push((subsurface, surface, colour_surface));
+    }
+    let window_surface = colour.client.window(window).surface.clone();
+    let _window_colour = colour.colour_surface(&window_surface);
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.colour_surface_records(), 4);
+
+    // Its colour management surface first, then the surface.
+    let (_, surface, colour_surface) = &surfaces[0];
+    colour_surface.destroy();
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.colour_surface_records(), 4);
+    surface.destroy();
+    // The surface first, then its colour management surface, inert.
+    let (_, surface, colour_surface) = &surfaces[1];
+    surface.destroy();
+    colour_surface.destroy();
+    // Its `wl_subsurface` alone: the surface lives on, detached, and keeps its record.
+    let (subsurface, _, _) = surfaces[2];
+    colour.client.subsurface(subsurface).role.destroy();
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.colour_surface_records(), 2);
+
+    drop(colour);
+    for _ in 0..4 {
+        compositor
+            .dispatch(Some(Duration::ZERO))
+            .expect("dispatched");
+    }
+    assert_eq!(compositor.colour_surface_records(), 0);
+}

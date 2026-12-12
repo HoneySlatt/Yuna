@@ -260,3 +260,62 @@ fn fake_fullscreen_leaves_a_really_fullscreen_window_only_when_turned_on() {
     assert!(m.info(2).fake_fullscreen);
     assert_rect(m.rect(2), rect(968.0, 16.0, 936.0, 1048.0));
 }
+
+/// Every window's place and state read in one walk ([`Layout::window_states`]) are what
+/// [`Layout::window`] gives each: tiled, full width, fullscreen, fake fullscreen, floating and
+/// pinned, on a shown workspace, a hidden one and a hidden special one. Its place alone
+/// ([`Layout::window_place`]) names the workspace that holds it.
+///
+/// [`Layout::window_states`]: yuna_layout::Layout::window_states
+/// [`Layout::window`]: yuna_layout::Layout::window
+/// [`Layout::window_place`]: yuna_layout::Layout::window_place
+#[test]
+fn every_windows_state_read_in_one_walk_is_what_each_lookup_gives() {
+    let mut m = Model::new();
+    m.open(1);
+    m.open(2);
+    m.ok(|l| l.set_full_width(w(2), true));
+    m.open(3);
+    m.ok(|l| l.set_fullscreen(w(3), true));
+    m.open(4);
+    m.ok(|l| l.set_fake_fullscreen(w(4), true));
+    m.open_with(OWNER, 5, floating());
+    m.ok(|l| l.set_pinned(w(5), true));
+    m.open_with(OWNER, 6, floating());
+    m.ok(|l| l.toggle_special(OWNER, "scratch"));
+    m.open(7);
+    let scratch = m.placement(7).workspace;
+    m.ok(|l| l.toggle_special(OWNER, "scratch"));
+    m.ok(|l| l.focus_workspace_relative(OWNER, Direction::Down));
+    m.open(8);
+
+    let states = m.layout.window_states();
+    assert_eq!(states.len(), 8);
+    for (window, state) in &states {
+        assert_eq!(m.layout.window(*window).as_ref(), Some(state), "{window:?}");
+        let place = m.layout.window_place(*window).expect("its place");
+        assert_eq!(
+            (place.seat, place.output, place.special),
+            (state.seat, state.output, state.special),
+            "{window:?}"
+        );
+    }
+    let state = |n| {
+        states
+            .iter()
+            .find(|(window, _)| *window == w(n))
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert!(state(2).full_width && !state(2).fullscreen);
+    assert!(state(3).fullscreen);
+    assert!(state(4).fake_fullscreen && !state(4).fullscreen);
+    assert!(state(5).floating && state(5).pinned);
+    assert!(state(6).floating && !state(6).pinned);
+    assert!(state(7).special && state(7).output.is_none());
+    assert_eq!(
+        m.layout.window_place(w(7)).map(|place| place.workspace),
+        Some(scratch)
+    );
+}

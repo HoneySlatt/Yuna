@@ -201,9 +201,10 @@
 //! time. When an output's shown workspace changes, or while a switch is drawn, the update also
 //! lists the output's workspaces in order ([`Layout::workspaces`]), which reads every window of
 //! each. While a special workspace fades out, it also asks the layout where each of that
-//! workspace's windows is ([`Layout::window`]), so that a window closed or shown elsewhere is no
-//! longer drawn; each answer costs a search of the seat's workspaces. [`Motion::frame`] is linear
-//! in the output's drawn windows and allocates nothing but the list it returns. The crate's
+//! workspace's windows is ([`Layout::window_place`]), so that a window closed or shown elsewhere
+//! is no longer drawn; each answer costs a search of the seat's workspaces by id, never of their
+//! windows. [`Motion::frame`] is linear in the output's drawn windows and allocates nothing but
+//! the list it returns. The crate's
 //! `examples/motion_timing.rs` times both on strips of 100 and 1,000 windows.
 //!
 //! ## Limits
@@ -222,7 +223,7 @@
 //!
 //! [`Duration`]: std::time::Duration
 //! [`Layout::arrange`]: yuna_layout::Layout::arrange
-//! [`Layout::window`]: yuna_layout::Layout::window
+//! [`Layout::window_place`]: yuna_layout::Layout::window_place
 //! [`Layout::workspaces`]: yuna_layout::Layout::workspaces
 //! [`Layer`]: yuna_layout::Layer
 //! [`WorkspaceView`]: yuna_layout::WorkspaceView
