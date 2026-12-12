@@ -115,7 +115,7 @@ pub(crate) struct X11Windows {
     /// The seats' drags between X11 and Wayland (`drags.rs`).
     pub(super) drags: Drags,
     /// The X11 shell's record of each surface Xwayland gave its role (`shell.rs`).
-    pub(super) shell_surfaces: super::shell::ShellSurfaces,
+    pub(crate) shell_surfaces: super::shell::ShellSurfaces,
 }
 
 /// One Xwayland's windows.
@@ -1430,7 +1430,9 @@ impl State {
         let Some(x11_window) = self.x11.window(x11) else {
             return;
         };
-        // A hidden window keeps the state it was told.
+        // A hidden window keeps the maximised state it was told while shown, as before M2.5, when
+        // reading the layout's cost a search per hidden window; its fullscreen state follows the
+        // layout. Whether its maximised state should too is decided at M2.17 (`debt.md`, XWayland).
         let full_width = if told.hidden {
             x11_window.state.is_some_and(|state| state.maximized)
         } else {

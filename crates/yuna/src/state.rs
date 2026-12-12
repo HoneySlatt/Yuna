@@ -344,9 +344,10 @@ impl State {
 /// The surface whose `wl_surface.commit` request is being handled, and the root of its tree.
 ///
 /// Smithay applies a commit as one transaction: the surface committed, each synchronised
-/// subsurface under it, its pending state cached again whether it committed or not, and those
-/// that committed while synchronised, though desynchronised since. It calls the commit handler
-/// once for each of them, in the transaction's order, which puts the surface committed last
+/// subsurface under it, its pending state cached again whether it committed or not, and, under a
+/// synchronised ancestor, those that committed while synchronised, though desynchronised since; a
+/// desynchronised child of a desynchronised surface waits for its own commit. It calls the commit
+/// handler once for each of them, in the transaction's order, which puts the surface committed last
 /// (`Transaction::apply`; `PrivateSurfaceData::commit` inserts it after the subsurfaces it takes).
 /// The calls before it each do only what is their own surface's, such as entering its window's
 /// output, and the call for the surface committed reads the whole tree once: its buffers, its
@@ -533,7 +534,7 @@ impl CompositorHandler for State {
         // pairs the surface with its X11 window here, so that its window takes this very commit.
         self.colour.surface_applied(&surface.id());
         if get_role(surface) == Some(crate::xwayland::SURFACE_ROLE)
-            && let Some(applied) = self.x11.shell_surface_applied(surface)
+            && let Some(applied) = self.x11.shell_surfaces.applied(surface)
         {
             self.x11_surface_serial(applied.server, surface.clone(), applied.serial);
         }
@@ -559,7 +560,7 @@ impl CompositorHandler for State {
             self.popup_gone(surface);
         }
         if get_role(surface) == Some(crate::xwayland::SURFACE_ROLE) {
-            self.x11.shell_surface_destroyed(&surface.id());
+            self.x11.shell_surfaces.destroyed(&surface.id());
             self.x11_surface_destroyed(surface);
         }
     }

@@ -50,8 +50,9 @@ pub(crate) struct ShellSurface {
 }
 
 /// The shell's records, by surface: made when Xwayland gives a surface the role, dropped with the
-/// surface, so bounded by the surfaces alive.
-pub(crate) type ShellSurfaces = HashMap<ObjectId, ShellSurface>;
+/// surface, so bounded by the surfaces alive. The boundary's calls take these alone.
+#[derive(Debug, Default)]
+pub(crate) struct ShellSurfaces(HashMap<ObjectId, ShellSurface>);
 
 /// Creates the global.
 pub(crate) fn shell_global(display: &DisplayHandle) {
@@ -103,6 +104,7 @@ impl Dispatch<XwaylandShellV1, ()> for State {
                 state
                     .x11
                     .shell_surfaces
+                    .0
                     .insert(surface.id(), ShellSurface::default());
                 data_init.init(id, surface);
             }
@@ -132,7 +134,7 @@ impl Dispatch<XwaylandSurfaceV1, WlSurface> for State {
                     return;
                 }
                 let serial = u64::from(serial_lo) | (u64::from(serial_hi) << 32);
-                if let Some(record) = state.x11.shell_surfaces.get_mut(&surface.id()) {
+                if let Some(record) = state.x11.shell_surfaces.0.get_mut(&surface.id()) {
                     *record.serial.pending_mut() = Some(serial);
                 }
             }
@@ -152,13 +154,13 @@ pub(crate) struct SerialApplied {
     pub serial: u64,
 }
 
-impl super::X11Windows {
+impl ShellSurfaces {
     /// The boundary: Smithay applied the state of `surface`, which has Xwayland's role, its serial
     /// pending with it. Returns the notice of a serial applied for the first time; a serial of 0
     /// or a second serial is logged and ignored.
-    pub(crate) fn shell_surface_applied(&mut self, surface: &WlSurface) -> Option<SerialApplied> {
+    pub(crate) fn applied(&mut self, surface: &WlSurface) -> Option<SerialApplied> {
         let server = surface.client().as_ref().and_then(server_of)?;
-        let record = self.shell_surfaces.get_mut(&surface.id())?;
+        let record = self.0.get_mut(&surface.id())?;
         record.serial.apply();
         let serial = *record.serial.current();
         let before = record.paired;
@@ -180,7 +182,7 @@ impl super::X11Windows {
     }
 
     /// The boundary: `surface`, which had Xwayland's role, is destroyed, and its record with it.
-    pub(crate) fn shell_surface_destroyed(&mut self, surface: &ObjectId) {
-        self.shell_surfaces.remove(surface);
+    pub(crate) fn destroyed(&mut self, surface: &ObjectId) {
+        self.0.remove(surface);
     }
 }

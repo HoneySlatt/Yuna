@@ -720,6 +720,10 @@ Yuna's code were not traced.
 
 ## XWayland
 
+- A hidden X11 window keeps the `_NET_WM_STATE_MAXIMIZED` it was told while shown, though its
+  fullscreen state follows the layout while it is hidden (`xwayland/windows.rs`, `tell_x11`). The
+  rule came from a lookup's cost, gone since M2.5. Kept: telling it live is a change of
+  behaviour no story asks for yet; decided with the X11 manager's task at Stage 2a, M2.17.
 - An X11 application that does not scale itself (xterm, xeyes, Motif) is small on outputs at
   XWayland's scale: drawing it at one X11 pixel per logical unit needs a per-application rule
   ([ADR-0124](adr/0124-x11-windows-across-outputs-of-different-scales.md)). Wine's programs are

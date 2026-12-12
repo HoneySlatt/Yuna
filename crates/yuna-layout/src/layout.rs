@@ -2088,20 +2088,18 @@ impl Layout {
         self.check_ids()
     }
 
-    /// Checks the index of each window's workspace both ways, against `seen`, the seat and the
-    /// workspace each window was found in by walking every workspace: each window's record names
-    /// the workspace that holds it, which `find_window` finds; and every window a workspace holds
-    /// is indexed there. A record left stale by a move would send operations on that window to a
-    /// workspace without it.
     /// [`Layout::window_states`] and [`Layout::window_place`] give each window what
     /// [`Layout::window`] gives it, and every window once.
     fn check_window_states(&self) -> Result<(), String> {
         let states = self.window_states();
-        if states.len() != self.windows.len() {
+        let given: HashSet<WindowId> = states.iter().map(|(window, _)| *window).collect();
+        let held: HashSet<WindowId> = self.windows.keys().copied().collect();
+        if given.len() != states.len() || given != held {
             return Err(format!(
-                "window_states gives {} windows of {}",
+                "window_states gives {} windows, {} of them once, where the model holds {}",
                 states.len(),
-                self.windows.len()
+                given.len(),
+                held.len()
             ));
         }
         for (window, state) in states {
@@ -2125,6 +2123,11 @@ impl Layout {
         Ok(())
     }
 
+    /// Checks the index of each window's workspace both ways, against `seen`, the seat and the
+    /// workspace each window was found in by walking every workspace: each window's record names
+    /// the workspace that holds it, which `find_window` finds; and every window a workspace holds
+    /// is indexed there. A record left stale by a move would send operations on that window to a
+    /// workspace without it.
     fn check_workspace_index(
         &self,
         seen: &HashMap<WindowId, (SeatId, WorkspaceId)>,

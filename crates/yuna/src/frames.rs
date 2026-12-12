@@ -1366,6 +1366,15 @@ pub(crate) fn discard_presentation_feedback(trees: &[WlSurface]) {
     }
 }
 
+/// What the arrangement tells a window of the layout's states, read once for all windows.
+#[derive(Debug, Default, Clone, Copy)]
+struct LayoutStates {
+    /// It is fullscreen, or fake fullscreen.
+    fullscreen: bool,
+    /// Its column is full width, or it is maximised.
+    full_width: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1507,13 +1516,4 @@ mod tests {
         hidden.remove(a);
         assert!(hidden.holds([b].into_iter()));
     }
-}
-
-/// What the arrangement tells a window of the layout's states, read once for all windows.
-#[derive(Debug, Default, Clone, Copy)]
-struct LayoutStates {
-    /// It is fullscreen, or fake fullscreen.
-    fullscreen: bool,
-    /// Its column is full width, or it is maximised.
-    full_width: bool,
 }

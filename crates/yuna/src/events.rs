@@ -618,7 +618,7 @@ impl Marks {
 
 /// Where `window`, of `toplevel`, rests now, as its description gives it: the output that shows
 /// it, its place in that output's arrangement, and its workspace's name, from `arranged`, its
-/// place in an output's arrangement, when it has one, else from the layout's walk.
+/// place in an output's arrangement, when it has one, else from its place in the layout.
 fn placement(
     state: &State,
     window: WindowId,
