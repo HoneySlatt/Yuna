@@ -17,6 +17,7 @@ use wayland_server::DisplayHandle;
 use yuna_types::SeatId;
 
 use crate::Error;
+use crate::frame_record::InputKind;
 use crate::state::State;
 
 /// The most bytes of text sent in one event, so that a message stays under libwayland's 4,096
@@ -106,6 +107,7 @@ impl State {
         let text_input = data.seat.text_input();
         text_input.with_active_text_input(|field, _| events(field));
         text_input.done(false);
+        self.record_input(seat, InputKind::Text);
         Ok(())
     }
 }

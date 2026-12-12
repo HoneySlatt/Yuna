@@ -8,15 +8,16 @@
 use serde_json::{Value, json};
 
 use super::{
-    DEFAULT_CLIPBOARD_BYTES, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES, MAX_LOG_READ, MAX_WAIT,
-    MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME, TEXT_TYPES,
+    DEFAULT_CLIPBOARD_BYTES, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES, MAX_FRAMES_PER_REPLY,
+    MAX_LOG_READ, MAX_RECORDS_PER_REPLY, MAX_WAIT, MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME,
+    TEXT_TYPES,
 };
 use crate::mcp::accessibility::MAX_NODES;
 use crate::mcp::events::Kind;
 use crate::mcp::outputs::{MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE};
 use crate::mcp::stdio::MAX_LINE;
 use crate::rest::{Cause, Source};
-use crate::{CLIPBOARD_TIMEOUT, MAX_LAYOUT_NAME};
+use crate::{CLIPBOARD_TIMEOUT, KEPT_COMMITS, KEPT_FRAMES, KEPT_INPUTS, MAX_LAYOUT_NAME};
 
 /// What a seat's id means in a schema: every tool but `clock` and `rest` acts on one seat, and
 /// `rest` on one when it is given.
@@ -314,6 +315,56 @@ pub fn definitions() -> Value {
             }
         },
         {
+            "name": "frames",
+            "title": "Frames",
+            "description": format!("Read an output's frames: what made each, the input and the \
+                commits it followed, and when it was shown. A frame is one refresh of the \
+                output. Each gives seq, its number among the output's frames, the cursor; id, \
+                an opaque number that names it, kept when its refresh is aimed again; outcome: \
+                drawn, unchanged (nothing was damaged: the frame before shows on, and the \
+                commits it covers are presented with it) or failed (the commits were \
+                discarded); causes, among: {}; armed_ns, when its refresh was first armed, \
+                ran_ns, when it ran, its deadline as last aimed, sampled_ns, the time its frame \
+                shows the motion at, drawn_ns, when its drawing ended (null when not drawn), on \
+                the clock's scale; boundary, the refresh it aimed at (seq, time_ns); \
+                presented, the refresh it showed from (null when it failed), later than \
+                boundary when late; late; inputs and commits, the numbers of the seat's inputs \
+                and commits it covers, from first to before end: those since the output's \
+                frame before. That is an order, not a cause: which input made which commit is \
+                not known. The reply's inputs give each input those frames cover: seq, time_ns, \
+                kind (motion, button, scroll, key, modifiers, text), device, an object: kind \
+                seat, the seat's own keyboard and pointer, or virtual, with program, the \
+                program of the client whose virtual device sent it (null for none); and call, the pointer or keyboard call that \
+                sent it, as its reply numbers it (null for none); commits, each commit: seq, \
+                time_ns, program (null for none, or a client that left), window (null for \
+                none), surface (its id in its client's protocol) and content (whether it \
+                brought a buffer, never damage alone). With after, a frame's seq or a reply's \
+                next, gives the frames after it, at most {MAX_FRAMES_PER_REPLY} a reply, and \
+                fewer when their inputs or commits would pass {MAX_RECORDS_PER_REPLY}: a first \
+                frame past that gives its latest, counted in left_out_inputs and \
+                left_out_commits. next is the cursor to give next, the output's newest frame \
+                when no more wait. The seat keeps its last {KEPT_FRAMES} frames, its outputs' \
+                together, {KEPT_INPUTS} inputs and {KEPT_COMMITS} commits: missed counts the \
+                output's frames after the cursor it dropped, missed_inputs and missed_commits \
+                what the frames given cover that it dropped. Without after, no past frame: the \
+                reply's next reads what comes; after 0 reads every frame kept. It never waits: \
+                a frame comes at its output's refresh, on a manual clock once clock advance \
+                passes it; an after past the newest frame is refused.", cause_names.join(", ")),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "seat": seat,
+                    "output": { "type": "integer", "minimum": 1,
+                        "description": "one of the seat's outputs, as outputs lists them" },
+                    "after": { "type": "integer", "minimum": 0,
+                        "description": "the cursor: a frame's seq or a reply's next, of this \
+                            output; none for what comes from now" }
+                },
+                "required": ["seat", "output"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "accessibility",
             "title": "Accessibility tree",
             "description": "Find nodes of the accessibility trees of a seat's programs started \
@@ -403,7 +454,8 @@ pub fn definitions() -> Value {
                 several calls: press, move, release. The result tells where the pointer is, \
                 in the output's logical units whatever x and y were given in, the window under \
                 it and the position on its surface, and the cursor its client last asked for, \
-                before it handled this call's input.",
+                before it handled this call's input; and call, this call's number, which the \
+                inputs it sent give in frames.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -445,8 +497,9 @@ pub fn definitions() -> Value {
                 the seat gets the new keymap; it is refused while a key is held, and for a \
                 layout, variant or option XKB's rules do not know. The result tells the window \
                 the keyboard is on and whether a text field is enabled there; get's and \
-                layout's tell the seat's layout, variant and options too. A click focuses a \
-                window; the keyboard follows it at the output's next refresh.",
+                layout's tell the seat's layout, variant and options too; and call, this call's \
+                number, which the inputs it sent give in frames. A click focuses a window; the \
+                keyboard follows it at the output's next refresh.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -553,10 +606,14 @@ pub fn definitions() -> Value {
                 woke Yuna or made it draw, with pid, program (null for none), seat, xwayland \
                 (its seat's Xwayland, the client of every X11 program there), wakes (times it \
                 had something to send when the clients woke Yuna), commits and draws (frames \
-                drawn with one of its commits among their causes); clients_gone: the same \
+                drawn with one of its commits among their causes: a commit that brought a \
+                buffer, a window's first included, never one of damage or a frame callback \
+                alone); clients_gone: the same \
                 for the clients that left, together, with their count; \
                 unnamed_client_wakes: the clients' wakes in which Yuna named none, out of \
-                descriptors. programs: \
+                descriptors. x11_clients: each X11 program with a window whose X11 manager's \
+                events woke Yuna, with pid (null without XRes), seat and wakes (rounds in which \
+                the manager told Yuna of its windows), named while it has a window. programs: \
                 each program whose output (output_wakes) or pace (pace_wakes) woke Yuna. \
                 frames: the frames drawn; draw_causes: each cause with its frames, a frame \
                 counted under each of its causes: {}. With seat, only that seat's clients, \

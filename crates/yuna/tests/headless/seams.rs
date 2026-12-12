@@ -59,7 +59,7 @@ fn sendable_and_cloneable<T: Send + Clone + 'static>(_: &T) {}
 fn a_waker_on_another_thread_ends_a_waiting_round_and_is_named() {
     let mut compositor = manual_compositor();
     run_armed_deadlines(&mut compositor);
-    let waker = compositor.waker().expect("a waker");
+    let waker = compositor.waker("a-test-thread").expect("a waker");
     sendable_and_cloneable(&waker);
     let before = compositor.rest_counts();
     let sent: Waker = waker.clone();
@@ -82,10 +82,12 @@ fn a_waker_on_another_thread_ends_a_waiting_round_and_is_named() {
     let woke = compositor.rest_counts().since(&before);
     assert_eq!(woke.woke, 1);
     assert_eq!(woke.whole.wakes_by(Source::Waker), 1);
+    // Named by the task that holds the handle (ADR-0155).
+    assert_eq!(woke.wakers.get("a-test-thread"), Some(&1));
     assert_eq!(Source::Waker.name(), "waker");
     assert!(!Source::Waker.serves_a_seat());
 
-    let second = compositor.waker().expect("a second handle");
+    let second = compositor.waker("a-test-thread").expect("a second handle");
     let before = compositor.rest_counts();
     waker.wake();
     second.wake();
@@ -93,6 +95,17 @@ fn a_waker_on_another_thread_ends_a_waiting_round_and_is_named() {
     compositor.dispatch(Some(Duration::ZERO)).expect("a round");
     let woke = compositor.rest_counts().since(&before);
     assert_eq!((woke.woke, woke.whole.wakes_by(Source::Waker)), (1, 1));
+
+    // Another task's handle wakes through a source of its own, named apart.
+    let other = compositor
+        .waker("another-thread")
+        .expect("another task's handle");
+    let before = compositor.rest_counts();
+    other.wake();
+    compositor.dispatch(Some(Duration::ZERO)).expect("a round");
+    let woke = compositor.rest_counts().since(&before);
+    assert_eq!(woke.wakers.get("another-thread"), Some(&1));
+    assert_eq!(woke.wakers.get("a-test-thread"), Some(&0));
     assert_rests(&mut compositor);
 }
 

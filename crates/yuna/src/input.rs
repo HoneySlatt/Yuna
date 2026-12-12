@@ -62,6 +62,7 @@ use yuna_types::{OutputId, SeatId, WindowId};
 
 use crate::Error;
 use crate::command::refusal;
+use crate::frame_record::InputKind;
 use crate::keymap::{Chord, KeyPlanner, KeyboardState};
 use crate::output::VirtualOutput;
 use crate::popups::popup_toplevel;
@@ -191,6 +192,15 @@ impl State {
     /// The time input events carry: Yuna's clock's.
     pub(crate) fn input_time(&self) -> InputTime {
         InputTime::from_micros(u64::try_from(self.clock.now().as_micros()).unwrap_or(u64::MAX))
+    }
+
+    /// Records an input of `kind` sent to `seat`'s clients now, in its seat's record: from the
+    /// device acting, sent by the MCP call being answered, if any (`frame_record.rs`).
+    pub(crate) fn record_input(&mut self, seat: SeatId, kind: InputKind) {
+        let (now, device, call) = (self.clock.now(), self.input_device, self.input_call);
+        if let Some(data) = self.seat_mut(seat) {
+            data.record.input(now, device, kind, call);
+        }
     }
 
     /// The agent seat `seat`'s pointer; refused for the owner's seat, which takes no input from
@@ -450,6 +460,7 @@ impl State {
         }
         let location = Point::from((rect.x + x, rect.y + y));
         let under = self.surface_under(seat, location);
+        self.record_input(seat, InputKind::Motion);
         self.move_pointer(seat, &pointer, location, under);
         Ok(self.describe_pointer(seat))
     }
@@ -469,6 +480,7 @@ impl State {
             )));
         }
         let under = self.surface_under(seat, location);
+        self.record_input(seat, InputKind::Motion);
         self.move_pointer(seat, &pointer, location, under);
         Ok(())
     }
@@ -566,6 +578,7 @@ impl State {
         } else if let Some(data) = self.seat_mut(seat) {
             data.pressed_buttons.retain(|held| *held != button);
         }
+        self.record_input(seat, InputKind::Button);
         self.send_button(&pointer, button, pressed, serial);
         self.after_popup_grab_input(seat);
         if !pressed
@@ -659,6 +672,7 @@ impl State {
         frame: AxisFrame,
     ) {
         self.focus_what_is_drawn(seat);
+        self.record_input(seat, InputKind::Scroll);
         pointer.axis(self, frame);
         pointer.frame(self);
     }
@@ -837,6 +851,7 @@ impl State {
         if state == KeyState::Pressed {
             self.check_press(&keyboard, key)?;
         }
+        self.record_input(seat, InputKind::Key);
         let serial = SERIAL_COUNTER.next_serial();
         let time = self.input_time();
         keyboard.input_from_source::<(), _>(source, self, key, state, serial, time, |_, _, _| {
@@ -997,6 +1012,7 @@ impl State {
         let Some(keyboard) = self.seat(seat).map(|data| data.keyboard.clone()) else {
             return;
         };
+        self.record_input(seat, InputKind::Text);
         let time = self.input_time();
         // An injected keymap has room for 247 keys, from keycode 9 to 255; fewer go through
         // each, so that a flush follows every few KiB.

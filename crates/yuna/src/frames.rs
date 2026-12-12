@@ -91,10 +91,11 @@ use yuna_types::{OutputId, SeatId, WindowId};
 use crate::capture::Failure;
 use crate::clock::Deadline;
 use crate::command::refusal;
+use crate::frame_record::{FrameId, FrameOutcome, FrameRecord};
 use crate::output::{RefreshAt, VirtualOutput};
 use crate::popups::window_surface_trees;
 use crate::render;
-use crate::rest::{DrawCause, Source, Wake};
+use crate::rest::{Causes, DrawCause, Source, Wake};
 use crate::seats::seat_of_surface;
 use crate::shell::Told;
 use crate::state::State;
@@ -119,16 +120,36 @@ pub const DRAWING_FLOOR: Duration = Duration::from_millis(2);
 pub const LEAD_MARGIN: Duration = Duration::from_millis(1);
 
 impl State {
-    /// Marks the layout changed: every output arranges it again at its next refresh. The changes
-    /// made until then combine ([`Change::and`]): one that must show at once on some outputs ends
-    /// their motions at that arrangement, however many animated changes come with it.
+    /// Marks the layout changed: every output arranges it again at its next refresh, a change of
+    /// the layout among its causes. The changes made until then combine ([`Change::and`]): one
+    /// that must show at once on some outputs ends their motions at that arrangement, however
+    /// many animated changes come with it.
     pub(crate) fn mark_layout_changed(&mut self, change: Change) {
+        self.mark_layout_dirty(change, Some(DrawCause::LayoutChange));
+    }
+
+    /// Marks the layout changed by a window its first buffer opened, as
+    /// [`State::mark_layout_changed`] does, but with no cause: the frame that first shows the
+    /// window has its client's commit for cause, which the arrangement notes on that frame's
+    /// output alone ([`Toplevel::opening`](crate::shell::Toplevel)).
+    pub(crate) fn mark_window_opened(&mut self, change: Change) {
+        self.mark_layout_dirty(change, None);
+    }
+
+    fn mark_layout_dirty(&mut self, change: Change, cause: Option<DrawCause>) {
         self.layout_dirty = true;
         self.events.focus_may_have_moved();
         self.layout_change = std::mem::take(&mut self.layout_change).and(change);
         let ids: Vec<OutputId> = self.outputs.iter().map(|o| o.id).collect();
         for id in ids {
-            self.schedule_refresh_for_content(id, DrawCause::LayoutChange);
+            if let Some(index) = self.output_index(id) {
+                let output = &mut self.outputs[index];
+                output.content_pending = true;
+                if let Some(cause) = cause {
+                    output.draw_causes.note(cause);
+                }
+            }
+            self.arm_refresh(id);
         }
     }
 
@@ -149,18 +170,26 @@ impl State {
         }
     }
 
-    /// Arms `output`'s next refresh for `cause`, unless it is armed already: at once when the
-    /// output is idle, else at the boundary it aims at minus its lead. See the module's
-    /// documentation. Under VRR, a refresh armed for nothing new is paced; something new that
-    /// comes before it arms it again, sooner. Either way `cause` is among the next frame's.
+    /// Arms `output`'s next refresh for `cause`, which is among the next frame's causes: see
+    /// [`State::arm_refresh`].
     pub(crate) fn schedule_refresh(&mut self, output: OutputId, cause: DrawCause) {
+        self.note_draw_cause(output, cause);
+        self.arm_refresh(output);
+    }
+
+    /// Arms `output`'s next refresh, unless it is armed already: at once when the output is idle,
+    /// else at the boundary it aims at minus its lead. See the module's documentation. Under VRR,
+    /// a refresh armed for nothing new is paced; something new that comes before it arms it
+    /// again, sooner. A refresh armed when none was takes a new [`FrameId`]; aimed again, it
+    /// keeps it. Its causes are noted apart: a commit that brought nothing new arms the refresh
+    /// that calls its client back, but is no cause of what that frame shows.
+    pub(crate) fn arm_refresh(&mut self, output: OutputId) {
         let deadline = Deadline::Refresh(output);
         let now = self.clock.now();
         let Some(index) = self.output_index(output) else {
             return;
         };
         let output = &mut self.outputs[index];
-        output.draw_causes.note(cause);
         let paced = !output.content_pending || output.content_misses >= 2;
         // At a fixed rate nothing is paced: a refresh armed stands, as before VRR.
         let variable = output.timing.is_variable();
@@ -209,6 +238,12 @@ impl State {
         output.armed_sample_at = sampled.at;
         output.armed_at = at;
         output.armed_at_once = idle;
+        // A refresh armed anew is a new frame; one aimed again keeps its id (ADR-0155).
+        if !self.clock.is_armed(deadline) {
+            output.frame = FrameId(self.next_frame_id);
+            output.frame_armed_at = now;
+            self.next_frame_id += 1;
+        }
         self.clock.arm(deadline, at);
     }
 
@@ -223,11 +258,10 @@ impl State {
         let Some(toplevel) = self.toplevels.get(&root.id()) else {
             return;
         };
-        let (mapped, shown_on, unseen, last_frame_sent) = (
+        let (mapped, shown_on, unseen) = (
             toplevel.window.is_some(),
             toplevel.shown_on,
             toplevel.is_unseen(),
-            toplevel.last_frame_sent,
         );
         if let Some(index) = shown_on.and_then(|output| self.output_index(output)) {
             // A subsurface committed for the first time enters its window's output, even when
@@ -237,87 +271,83 @@ impl State {
         if self.ahead_of_committed_surface(surface) {
             return;
         }
+        // A commit is a cause of the frame that shows it only when it brought something new.
+        let content = std::mem::take(&mut self.committed_content);
         let cause = DrawCause::Commit(self.committing_client);
-        if mapped && self.layout_dirty {
-            // The arrangement arms every output; the commit is among its own output's causes.
-            if let Some(output) = shown_on {
+        if mapped && self.layout_dirty && !self.outputs.is_empty() {
+            // The arrangement arms every output; the commit is among its own output's causes. With
+            // no output, no arrangement comes: a hidden window waits below.
+            if let Some(output) = shown_on
+                && content
+            {
                 self.note_draw_cause(output, cause);
             }
             return;
         }
         if let Some(output) = shown_on {
-            if std::mem::take(&mut self.committed_content) {
+            if content {
                 self.schedule_refresh_for_content(output, cause);
             } else {
-                self.schedule_refresh(output, cause);
+                self.arm_refresh(output);
             }
         } else if unseen {
             let trees = self.window_trees(root);
             discard_presentation_feedback(&trees);
             if waits_for_frame(&trees) {
-                if !mapped {
-                    self.refused_window_waits(root);
-                }
-                self.arm_hidden_frame(last_frame_sent);
+                self.hidden_window_waits(root);
             }
         }
     }
 
-    /// The layout or a cap on windows has just refused the toplevel of `root` (`State::map`): if
-    /// it waits for frame callbacks, it counts among the refused windows waiting, and the hidden
-    /// windows' deadline is armed for it. A refusal may come outside any commit: an X11 window
-    /// whose surface committed before Yuna read its serial opens when the serial pairs them
+    /// The toplevel of `root` has just been hidden by an arrangement, or refused by the layout or
+    /// a cap on windows (`State::map`): if it waits for frame callbacks, it counts among the
+    /// hidden windows waiting. A refusal may come outside any commit: an X11 window whose surface
+    /// committed before Yuna read its serial opens when the serial pairs them
     /// (`xwayland/windows.rs`). Nothing else would then send its callbacks, and Xwayland, which
     /// waits for them, would never draw it again.
-    pub(crate) fn window_refused(&mut self, root: &WlSurface) {
-        // One counted already has its deadline armed (`arm_hidden_frames`): its trees need no
-        // walk again.
-        let Some(last_frame_sent) = self
+    pub(crate) fn hidden_window_may_wait(&mut self, root: &WlSurface) {
+        // One waiting already has its deadline armed: its trees need no walk again.
+        let waiting = self
             .toplevels
             .get(&root.id())
-            .filter(|toplevel| toplevel.refused_frames_due.is_none())
-            .map(|toplevel| toplevel.last_frame_sent)
-        else {
-            return;
-        };
-        if waits_for_frame(&self.window_trees(root)) {
-            self.refused_window_waits(root);
-            self.arm_hidden_frame(last_frame_sent);
+            .is_none_or(|toplevel| toplevel.hidden_wait.is_some());
+        if !waiting && waits_for_frame(&self.window_trees(root)) {
+            self.hidden_window_waits(root);
         }
     }
 
-    /// The refused toplevel of `root` waits for frame callbacks: it counts among the refused
-    /// windows waiting ([`RefusedFrames`]), at the time they are due, unless it counts already,
-    /// at a time no later.
-    fn refused_window_waits(&mut self, root: &WlSurface) {
+    /// The toplevel of `root`, which no output shows, waits for frame callbacks: it counts among
+    /// the hidden windows waiting ([`HiddenFrames`]), due a [`HIDDEN_FRAME_INTERVAL`] after its
+    /// last ones, unless it counts already; the hidden windows' deadline is armed for it, unless
+    /// armed sooner already. One window's commit costs no walk of every window, which thousands
+    /// of refused windows committing would make quadratic.
+    fn hidden_window_waits(&mut self, root: &WlSurface) {
         let now = self.clock.now();
         let Some(toplevel) = self.toplevels.get_mut(&root.id()) else {
             return;
         };
-        if toplevel.refused_frames_due.is_some() {
+        if toplevel.hidden_wait.is_some() {
             return;
         }
         let due = hidden_frame_due(toplevel.last_frame_sent, now);
-        toplevel.refused_frames_due = Some(due);
-        self.refused_frames.add(due);
+        toplevel.hidden_wait = Some(self.hidden_frames.add(due, root.clone()));
+        self.clock.arm(Deadline::HiddenFrames, due);
     }
 
-    /// The toplevel of `root` no longer counts among the refused windows waiting for frame
-    /// callbacks: they were sent, or it is no longer refused, or it is gone.
-    pub(crate) fn refused_window_stops_waiting(&mut self, root: &WlSurface) {
-        let due = self
+    /// The toplevel of `root` no longer counts among the hidden windows waiting for frame
+    /// callbacks: an output shows it, it is neither mapped nor refused any more, or it is gone.
+    pub(crate) fn hidden_window_stops_waiting(&mut self, root: &WlSurface) {
+        let wait = self
             .toplevels
             .get_mut(&root.id())
-            .and_then(|toplevel| toplevel.refused_frames_due.take());
-        if let Some(due) = due {
-            self.refused_frames.remove(due);
+            .and_then(|toplevel| toplevel.hidden_wait.take());
+        if let Some(wait) = wait {
+            self.hidden_frames.remove(wait);
         }
     }
 
-    /// Arms the hidden windows' deadline for one more window waiting, whose surfaces were last
-    /// called back at `last_frame_sent`: at its due time, unless armed sooner already. One
-    /// window's commit costs no walk of every window, which thousands of refused windows
-    /// committing would make quadratic.
+    /// Arms the hidden windows' deadline for an X11 menu no output shows, whose surface was last
+    /// called back at `last_frame_sent`: at its due time, unless armed sooner already.
     pub(crate) fn arm_hidden_frame(&mut self, last_frame_sent: Option<Duration>) {
         let due = hidden_frame_due(last_frame_sent, self.clock.now());
         self.clock.arm(Deadline::HiddenFrames, due);
@@ -356,15 +386,19 @@ impl State {
 
     /// An output's refresh. See the module's documentation.
     fn refresh(&mut self, output: OutputId) {
+        // Read first: an arrangement that changes the layout arms every output, this one too, its
+        // deadline taken already, and would overwrite what this refresh was armed with.
+        let running = self
+            .output_index(output)
+            .map(|index| Running::take(&mut self.outputs[index]));
         if self.layout_dirty {
             self.arrange();
         }
-        let Some(index) = self.output_index(output) else {
+        let (Some(running), Some(index)) = (running, self.output_index(output)) else {
             return;
         };
-        let sample_at = self.outputs[index].armed_sample_at;
-        let frame = self.motion.frame(output, sample_at);
-        self.draw_and_present(index, frame.windows, sample_at);
+        let frame = self.motion.frame(output, running.sample_at);
+        self.draw_and_present(index, frame.windows, running);
         let Some(index) = self.output_index(output) else {
             return;
         };
@@ -384,10 +418,9 @@ impl State {
     /// Draws output `index`'s frame, `drawn` as the motion gives it, if anything on it is
     /// damaged; calls back the surfaces it shows or tells they are visible; holds their
     /// presentation feedback until the frame's boundary; and copies the captures that waited.
-    fn draw_and_present(&mut self, index: usize, drawn: Vec<Drawn>, sample_at: Duration) {
+    fn draw_and_present(&mut self, index: usize, drawn: Vec<Drawn>, running: Running) {
         let output_id = self.outputs[index].id;
         // What waited is drawn now, or found unchanged.
-        let armed_for_content = std::mem::take(&mut self.outputs[index].armed_for_content);
         self.outputs[index].content_pending = false;
         let output_rect = self.outputs[index].rect;
         let shown: Vec<Drawn> = drawn
@@ -402,11 +435,12 @@ impl State {
         if matches!(drawing, Drawing::Drawn { .. }) {
             self.rest.frame_drawn(self.outputs[index].seat, &causes);
         }
+        let frame_causes = causes.causes();
         self.outputs[index].draw_causes.recycle(causes);
         // Readers follow what the buffer holds: a failed drawing leaves the frame before.
         if !matches!(drawing, Drawing::Failed) {
             self.outputs[index].drawn = drawn;
-            self.outputs[index].sampled_at = sample_at;
+            self.outputs[index].sampled_at = running.sample_at;
         }
         let now = self.clock.now();
         for window in self.called_back(index, &shown) {
@@ -423,16 +457,16 @@ impl State {
         }
         let drew = matches!(drawing, Drawing::Drawn { .. });
         let misses = &mut self.outputs[index].content_misses;
-        *misses = match (drew, armed_for_content) {
+        *misses = match (drew, running.for_content) {
             (true, _) => 0,
             (false, true) => misses.saturating_add(1),
             (false, false) => *misses,
         };
         let output = &mut self.outputs[index];
-        let aimed = output.armed_refresh;
+        let aimed = running.aimed;
         let presented = match drawing {
             Drawing::Drawn { started, damaged } => {
-                let took = now.saturating_sub(output.armed_at);
+                let took = now.saturating_sub(running.ran);
                 output.drawings.record(now, took);
                 // When the drawing could first show, and never before the refresh it aimed at.
                 let presented = output.timing.present(now, aimed, output.last_refresh);
@@ -441,8 +475,10 @@ impl State {
                     elements = shown.len(),
                     damaged_rectangles = damaged,
                     took_us = started.elapsed().as_micros(),
-                    lead_us = aimed.at.saturating_sub(output.armed_at).as_micros(),
-                    at_once = output.armed_at_once,
+                    lead_us = aimed.at.saturating_sub(running.ran).as_micros(),
+                    at_once = running.at_once,
+                    frame = running.frame.0,
+                    causes = %frame_causes,
                     boundary = aimed.seq,
                     presented = presented.seq,
                     presented_at_us = presented.at.as_micros() as u64,
@@ -470,9 +506,24 @@ impl State {
                     menus.lone.iter().map(|lone| lone.surface.clone()).collect();
                 discard_presentation_feedback(&lone);
                 self.fail_captures(output_id, "its frame could not be drawn", Failure::ForNow);
+                self.record_frame(
+                    index,
+                    &running,
+                    FrameOutcome::Failed,
+                    frame_causes,
+                    None,
+                    now,
+                );
                 return;
             }
         };
+        let outcome = if drew {
+            FrameOutcome::Drawn
+        } else {
+            FrameOutcome::Unchanged
+        };
+        self.record_frame(index, &running, outcome, frame_causes, Some(presented), now);
+        let output = &mut self.outputs[index];
         output.last_refresh = later(output.last_refresh, presented);
         // The frame shown from `presented` on is in the buffer now: the captures that waited.
         self.copy_captures(output_id, drew, presented);
@@ -505,6 +556,42 @@ impl State {
         output.held_feedback.push((presented, feedback));
         self.clock
             .arm(Deadline::Presentation(output.id), presented.at);
+    }
+
+    /// Records output `index`'s frame in its seat's record, its refresh, `running`, having ended
+    /// at `now` with `outcome`, for `causes`, its frame shown from `presented`: the inputs and
+    /// commits its seat recorded since the output's frame before (`frame_record.rs`). A constant
+    /// cost, written in place.
+    fn record_frame(
+        &mut self,
+        index: usize,
+        running: &Running,
+        outcome: FrameOutcome,
+        causes: Causes,
+        presented: Option<RefreshAt>,
+        now: Duration,
+    ) {
+        let output = &mut self.outputs[index];
+        let Some(seat) = self.seats.iter_mut().find(|seat| seat.id == output.seat) else {
+            return;
+        };
+        let (inputs_end, commits_end) = (seat.record.next_input(), seat.record.next_commit());
+        output.frames_recorded += 1;
+        seat.record.frame(FrameRecord {
+            id: running.frame,
+            output: output.id,
+            number: output.frames_recorded,
+            outcome,
+            causes,
+            inputs: std::mem::replace(&mut output.inputs_from, inputs_end)..inputs_end,
+            commits: std::mem::replace(&mut output.commits_from, commits_end)..commits_end,
+            armed: running.armed,
+            ran: running.ran,
+            sampled: running.sample_at,
+            drawn: (outcome == FrameOutcome::Drawn).then_some(now),
+            aimed: running.aimed,
+            presented,
+        });
     }
 
     /// An output's presentation deadline: the feedback held for each boundary now reached is
@@ -745,9 +832,21 @@ impl State {
             .collect();
         // In the order they opened, so that a test reads configures in a stable order.
         windows.sort_by_key(|(window, _)| *window);
+        self.counters.windows_looked_at_for_hidden_frames += windows.len() as u64;
         for (window, root) in windows {
+            let opening = self
+                .toplevels
+                .get_mut(&root.id())
+                .and_then(|toplevel| toplevel.opening.take());
             match told.get(&window) {
                 Some(&(output, placed)) => {
+                    // Its first buffer is a cause of this output's frame alone, not of every
+                    // output's, as the change of the layout would be.
+                    if let Some(opening) = opening {
+                        self.note_draw_cause(output, opening);
+                    }
+                    // The output calls it back from now on.
+                    self.hidden_window_stops_waiting(&root);
                     // The output, and with it its scale, before the configure: the client then
                     // draws the buffer that acknowledges it at the right scale.
                     self.move_to_output(&root, Some(output));
@@ -791,6 +890,7 @@ impl State {
                     self.tell(&root, told);
                     self.move_to_output(&root, None);
                     discard_presentation_feedback(&self.window_trees(&root));
+                    self.hidden_window_may_wait(&root);
                 }
             }
         }
@@ -883,56 +983,40 @@ impl State {
         }
     }
 
-    /// Arms the hidden windows' deadline at the earliest time one of them may next get its frame
-    /// callbacks; disarms it when none waits. A window the layout refused counts as hidden, so
-    /// that its client does not wait for ever. Only the windows in the layout are looked at,
-    /// counted in [`Counters`](crate::Counters): a refused window counts by the time its callbacks
-    /// are due ([`RefusedFrames`]), which nothing here changes, so that thousands of refused
-    /// windows cost an arrangement nothing.
+    /// Arms the hidden windows' deadline at the earliest time a hidden window waiting
+    /// ([`HiddenFrames`]), or an X11 menu no output shows, may next get its frame callbacks;
+    /// disarms it when none waits. A window the layout refused counts as hidden, so that its
+    /// client does not wait for ever. No window is looked at: an arrangement counts the windows it
+    /// hides that wait as it tells them (`tell_windows`), so that thousands of refused windows
+    /// cost it nothing.
     pub(crate) fn arm_hidden_frames(&mut self) {
         let now = self.clock.now();
-        let mut looked_at = 0;
-        let windows = self
-            .windows
-            .values()
-            .filter_map(|surface| self.toplevels.get(surface))
-            .inspect(|_| looked_at += 1)
-            .filter(|t| t.is_unseen())
-            .filter(|t| waits_for_frame(&self.window_trees(t.wl_surface())))
-            .map(|t| hidden_frame_due(t.last_frame_sent, now));
         let menus = self
             .x11_unseen_menus()
             .into_iter()
             .filter(|(surface, _)| waits_for_frame(std::slice::from_ref(surface)))
             .map(|(_, last)| hidden_frame_due(last, now));
-        let due = windows
-            .chain(menus)
-            .chain(self.refused_frames.earliest())
-            .min();
-        self.counters.windows_looked_at_for_hidden_frames += looked_at;
+        let due = menus.chain(self.hidden_frames.earliest()).min();
         self.clock.disarm(Deadline::HiddenFrames);
         if let Some(at) = due {
             self.clock.arm(Deadline::HiddenFrames, at);
         }
     }
 
-    /// The hidden windows' deadline: each hidden window whose last callbacks are a second old
-    /// gets the frame callbacks it waits for. Its second starts again even if it had none to
-    /// get, so that this deadline is never armed twice at one time.
+    /// The hidden windows' deadline: each hidden window waiting whose last callbacks are a second
+    /// old gets the frame callbacks it waits for, taken from [`HiddenFrames`] alone, never by a
+    /// walk of every window. Its second starts again even if it had none to get, so that this
+    /// deadline is never armed twice at one time.
     fn send_hidden_frames(&mut self) {
         let now = self.clock.now();
-        let due: Vec<WlSurface> = self
-            .toplevels
-            .values()
-            .filter(|t| t.is_unseen() && hidden_frame_due(t.last_frame_sent, now) <= now)
-            .map(|t| t.wl_surface().clone())
-            .collect();
-        for root in due {
+        for root in self.hidden_frames.take_due(now) {
+            if let Some(toplevel) = self.toplevels.get_mut(&root.id()) {
+                toplevel.hidden_wait = None;
+            }
             self.send_frames(&root, now);
             if let Some(toplevel) = self.toplevels.get_mut(&root.id()) {
                 toplevel.last_frame_sent = Some(now);
             }
-            self.refused_window_stops_waiting(&root);
         }
         let menus: Vec<WlSurface> = self
             .x11_unseen_menus()
@@ -949,46 +1033,111 @@ impl State {
     }
 }
 
-/// The refused windows waiting for frame callbacks, counted by the time their callbacks are due:
-/// a refused window that commits asking one counts here until its callbacks are sent, it is no
-/// longer refused, or it goes ([`Toplevel::refused_frames_due`](crate::shell::Toplevel)). The
-/// hidden windows' deadline reads the earliest time here rather than walking the refused windows:
-/// the caps on windows bound those in the layout, not those refused, which are as many as their
-/// clients make.
-#[derive(Debug, Default)]
-pub(crate) struct RefusedFrames {
-    /// How many refused windows' callbacks are due at each time.
-    waiting: BTreeMap<Duration, usize>,
+/// The hidden windows waiting for frame callbacks, ordered by when their callbacks are due: a
+/// window no output shows, hidden by an arrangement or refused, counts here from the commit that
+/// asks one, or the arrangement that hides it waiting, until its callbacks are sent, an output
+/// shows it, it is neither mapped nor refused any more, or it goes
+/// ([`Toplevel::hidden_wait`](crate::shell::Toplevel)). The hidden windows' deadline takes the
+/// windows due from here rather than walking every window: the caps on windows bound those in the
+/// layout, not those refused, which are as many as their clients make. A window is its toplevel's
+/// surface; the unit tests give a number.
+#[derive(Debug)]
+pub(crate) struct HiddenFrames<Window = WlSurface> {
+    /// Each window waiting, by where it waits.
+    waiting: BTreeMap<HiddenWait, Window>,
+    /// The order the next window to wait takes.
+    next_order: u64,
 }
 
-impl RefusedFrames {
-    /// One more refused window's callbacks are due at `due`.
-    fn add(&mut self, due: Duration) {
-        *self.waiting.entry(due).or_default() += 1;
-    }
+/// Where a window waits among [`HiddenFrames`]: when its callbacks are due, then the order it
+/// came in, which tells apart windows due at the same time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct HiddenWait {
+    due: Duration,
+    order: u64,
+}
 
-    /// One refused window counted at `due` waits no longer.
-    fn remove(&mut self, due: Duration) {
-        if let Some(count) = self.waiting.get_mut(&due) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                self.waiting.remove(&due);
-            }
+impl<Window> Default for HiddenFrames<Window> {
+    fn default() -> Self {
+        HiddenFrames {
+            waiting: BTreeMap::new(),
+            next_order: 0,
         }
     }
+}
 
-    /// When the first refused window's callbacks are due; none when none waits.
+impl<Window> HiddenFrames<Window> {
+    /// `window` waits for callbacks due at `due`: where it waits.
+    fn add(&mut self, due: Duration, window: Window) -> HiddenWait {
+        let wait = HiddenWait {
+            due,
+            order: self.next_order,
+        };
+        self.next_order += 1;
+        self.waiting.insert(wait, window);
+        wait
+    }
+
+    /// The window that waits at `wait` waits no longer.
+    fn remove(&mut self, wait: HiddenWait) {
+        self.waiting.remove(&wait);
+    }
+
+    /// When the first window's callbacks are due; none when none waits.
     fn earliest(&self) -> Option<Duration> {
-        self.waiting.keys().next().copied()
+        self.waiting.keys().next().map(|wait| wait.due)
     }
 
-    /// Whether it counts exactly the windows due at `dues`, for tests (`State::check_windows`).
-    pub(crate) fn counts(&self, dues: impl Iterator<Item = Duration>) -> bool {
-        let mut counted: BTreeMap<Duration, usize> = BTreeMap::new();
-        for due in dues {
-            *counted.entry(due).or_default() += 1;
+    /// Takes the windows whose callbacks are due at `now`, the earliest first.
+    fn take_due(&mut self, now: Duration) -> Vec<Window> {
+        let after_now = HiddenWait {
+            due: now.saturating_add(Duration::from_nanos(1)),
+            order: 0,
+        };
+        let later = self.waiting.split_off(&after_now);
+        std::mem::replace(&mut self.waiting, later)
+            .into_values()
+            .collect()
+    }
+
+    /// Whether it holds exactly the windows that wait at `waits`, for tests
+    /// (`State::check_windows`).
+    pub(crate) fn holds(&self, waits: impl Iterator<Item = HiddenWait>) -> bool {
+        let mut held: Vec<HiddenWait> = waits.collect();
+        held.sort_unstable();
+        held.iter().eq(self.waiting.keys())
+    }
+}
+
+/// What a refresh that runs was armed with, taken from its output when its deadline fires.
+#[derive(Debug, Clone, Copy)]
+struct Running {
+    frame: FrameId,
+    /// When it was first armed.
+    armed: Duration,
+    /// Its deadline, as last aimed.
+    ran: Duration,
+    aimed: RefreshAt,
+    /// The time its frame samples the output's motion at.
+    sample_at: Duration,
+    /// Whether it was armed at once, the output being idle.
+    at_once: bool,
+    /// Whether it was armed for something new, unpaced.
+    for_content: bool,
+}
+
+impl Running {
+    /// What `output`'s refresh was armed with, which no longer waits for something new.
+    fn take(output: &mut VirtualOutput) -> Running {
+        Running {
+            frame: output.frame,
+            armed: output.frame_armed_at,
+            ran: output.armed_at,
+            aimed: output.armed_refresh,
+            sample_at: output.armed_sample_at,
+            at_once: output.armed_at_once,
+            for_content: std::mem::take(&mut output.armed_for_content),
         }
-        counted == self.waiting
     }
 }
 
@@ -1316,5 +1465,40 @@ mod tests {
         assert_eq!(drawings.lead(just_before, PERIOD_240_HZ), 4 * MS);
         assert_eq!(drawings.lead(t + DRAWING_WINDOW, PERIOD_240_HZ), 3 * MS);
         assert!(drawings.recent.is_empty());
+    }
+
+    #[test]
+    fn hidden_windows_are_taken_once_due_the_earliest_first() {
+        let mut hidden = HiddenFrames::default();
+        let t = Duration::from_secs(100);
+        let late = hidden.add(t + 2 * MS, "late");
+        hidden.add(t, "first");
+        hidden.add(t, "second, due at the same time");
+        hidden.add(t + MS, "next");
+        assert_eq!(hidden.earliest(), Some(t));
+        assert_eq!(hidden.take_due(t - MS), Vec::<&str>::new());
+        assert_eq!(
+            hidden.take_due(t + MS),
+            vec!["first", "second, due at the same time", "next"]
+        );
+        assert_eq!(hidden.earliest(), Some(t + 2 * MS));
+        hidden.remove(late);
+        assert_eq!(hidden.earliest(), None);
+        assert_eq!(
+            hidden.take_due(t + Duration::from_secs(10)),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn the_hidden_windows_held_are_those_that_hold_a_wait() {
+        let mut hidden = HiddenFrames::default();
+        let t = Duration::from_secs(100);
+        let a = hidden.add(t, 1);
+        let b = hidden.add(t, 2);
+        assert!(hidden.holds([b, a].into_iter()));
+        assert!(!hidden.holds([a].into_iter()));
+        hidden.remove(a);
+        assert!(hidden.holds([b].into_iter()));
     }
 }

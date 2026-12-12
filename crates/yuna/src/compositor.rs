@@ -29,6 +29,7 @@ use crate::canary::ParityCanary;
 use crate::capture::{CaptureSize, CaptureTarget, CaptureTicket, CapturedFrame};
 use crate::clock::{Clock, ClockMode};
 use crate::colour::SurfaceColourDescription;
+use crate::frame_record::{FramePage, PageLimits};
 use crate::input::PointerDescription;
 use crate::keymap::KeyboardLayout;
 use crate::output::OutputMode;
@@ -119,10 +120,11 @@ pub struct Counters {
     pub wakeups: u64,
     /// Clients' dmabufs handed to the renderer to import, once Yuna's own checks took them.
     pub dmabuf_imports: u64,
-    /// Windows looked at to arm the hidden windows' deadline again, after each arrangement, each
-    /// end of a motion and each time the deadline fired: the windows in the layout, never those
-    /// the layout or a cap refused, so that an arrangement's cost follows the windows the layout
-    /// holds (`frames.rs`).
+    /// Windows told whether they are shown or hidden, and so whether they wait among the hidden
+    /// windows for frame callbacks, at each arrangement and each end of a motion: the windows in
+    /// the layout, never those the layout or a cap refused, so that an arrangement's cost
+    /// follows the windows the layout holds. The hidden windows' deadline looks at none: it
+    /// takes the windows due (`frames.rs`).
     pub windows_looked_at_for_hidden_frames: u64,
     /// X11 windows paired with their surface once the manager named their serial, the surface
     /// having committed it first (`xwayland/windows.rs`).
@@ -383,9 +385,9 @@ pub struct Compositor {
     seat_sockets: HashMap<SeatId, RegistrationToken>,
     /// The parity script's injected cost, with the `parity-canary` feature alone (`canary.rs`).
     canary: ParityCanary,
-    /// What every [`Waker`] it gave pings, once one was asked: kept, so that its source stays in
-    /// the loop while no other handle lives.
-    waker: Option<Ping>,
+    /// What the [`Waker`]s it gave each task ping, by the task's name, once one was asked: kept,
+    /// so that their sources stay in the loop while no other handle lives.
+    wakers: Vec<(&'static str, Ping)>,
 }
 
 impl Compositor {
@@ -494,7 +496,7 @@ impl Compositor {
             timer: None,
             seat_sockets,
             canary,
-            waker: None,
+            wakers: Vec::new(),
         })
     }
 
@@ -1069,6 +1071,35 @@ impl Compositor {
         counts
     }
 
+    /// Output `output`'s frames after the one numbered `after`, with the inputs and commits of
+    /// its seat they cover, within `limits` (`frame_record.rs`,
+    /// [ADR-0155](../../../docs/adr/0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md)).
+    /// Refused for an output that is not `seat`'s.
+    pub fn frames(
+        &self,
+        seat: SeatId,
+        output: OutputId,
+        after: u64,
+        limits: PageLimits,
+    ) -> Result<FramePage, Error> {
+        let refused = || Error::Refused(format!("no output {} on seat {}", output.0, seat.0));
+        let recorded = self
+            .state
+            .outputs
+            .iter()
+            .find(|candidate| candidate.id == output && candidate.seat == seat)
+            .map(|candidate| candidate.frames_recorded)
+            .ok_or_else(refused)?;
+        let data = self.state.seat(seat).ok_or_else(refused)?;
+        Ok(data.record.page(output, after, recorded, limits))
+    }
+
+    /// Names `call` the MCP call whose inputs the compositor sends from now on, until it is
+    /// given none: each input it records says so (`frame_record.rs`).
+    pub(crate) fn set_input_call(&mut self, call: Option<u64>) {
+        self.state.input_call = call;
+    }
+
     /// Names and counts the clients that have something to send now, as a wake of the display
     /// does before the display reads them. For measures.
     #[doc(hidden)]
@@ -1252,24 +1283,25 @@ impl Compositor {
     /// A test seam (ADR-0149): a handle another thread wakes the compositor with, so that a
     /// [`Compositor::dispatch`] waiting on this thread, `None` its timeout, returns, rather than
     /// the thread polling for what the other one sends it. Each round it wakes in is counted
-    /// under [`Source::Waker`]. Every handle it gives shares one source, made at the first call,
-    /// which stays in the loop while the compositor lives. It breaks no invariant: a wake only
+    /// under [`Source::Waker`], and under `task`, the name of the thread that holds it, in
+    /// [`RestCounts::wakers`]. Every handle it gives for one task shares one source, made at the
+    /// first call for that task, which stays in the loop while the compositor lives. It breaks no invariant: a wake only
     /// runs a round, as any source does; Yuna's own code holds no handle, so that nothing wakes
     /// it at rest. Fails only if the source cannot be made, out of descriptors.
     #[doc(hidden)]
-    pub fn waker(&mut self) -> Result<Waker, Error> {
-        if let Some(ping) = &self.waker {
+    pub fn waker(&mut self, task: &'static str) -> Result<Waker, Error> {
+        if let Some((_, ping)) = self.wakers.iter().find(|(held_by, _)| *held_by == task) {
             return Ok(Waker(ping.clone()));
         }
         let (ping, source) = make_ping().map_err(|e| Error::EventLoop(e.to_string()))?;
         insert_source(
             &self.event_loop.handle(),
-            Wake::of(Source::Waker),
+            Wake::of_task(Source::Waker, task),
             source,
             |(), &mut (), _| {},
         )
         .map_err(|e| Error::EventLoop(e.error.to_string()))?;
-        self.waker = Some(ping.clone());
+        self.wakers.push((task, ping.clone()));
         Ok(Waker(ping))
     }
 

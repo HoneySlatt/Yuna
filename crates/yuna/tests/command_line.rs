@@ -333,6 +333,15 @@ fn headless_serves_its_globals_and_stops_on_sigterm() {
         "the log does not say whether linux-dmabuf is offered: {log}"
     );
     eprintln!("linux-dmabuf offered on the software device: {dmabuf_offered}");
+    // Read once, when the renderer is made (ADR-0155).
+    let priority = log
+        .lines()
+        .find(|line| line.contains("the renderer's GPU priority"));
+    assert!(
+        priority.is_some(),
+        "the log does not tell the GPU priority granted: {log}"
+    );
+    eprintln!("{}", priority.unwrap_or_default());
     assert_eq!(
         globals.interfaces.contains("zwp_linux_dmabuf_v1"),
         dmabuf_offered,

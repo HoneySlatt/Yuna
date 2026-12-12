@@ -19,17 +19,22 @@
 //!
 //! **Frames.** Arming an output's refresh takes its cause (`DrawCause`); each output keeps the
 //! causes noted since its last refresh (`PendingCauses`), and a frame drawn is counted once
-//! under each: a client's commit, with the client, a layout change, a motion, a capture, the
-//! output's first frame, its change of mode, or a popup or an X11 menu that came, went or moved
-//! without a commit of its own. A refresh that drew nothing counts nothing.
+//! under each: a client's commit that brought something new, a window's first buffer included,
+//! with the client, a layout change, a motion, a capture, the output's first frame, its change of
+//! mode, or a popup or an X11 menu that came, went or moved without a commit of its own. A commit
+//! that brought nothing new, damage alone or a frame callback, arms the refresh that calls its
+//! client back, but is no cause. A window's first buffer is a cause of the output that first
+//! shows it alone, noted by the arrangement that places it. A refresh that drew nothing counts
+//! nothing.
 //!
 //! **Bounds.** Counters only: an array per [`Source`] and per [`Cause`], a map of the clients
-//! connected and one of the seats that exist, each entry dropped when its client leaves or its
-//! seat is removed; a client that leaves is folded into one entry of clients gone, its seat's and
-//! Yuna's. Nothing is allocated at a wake but room for an entry in one of these, bounded by the
-//! clients connected or the seats that exist: the clients' map, the seats', an output's list of
-//! the clients whose commits its next frame shows, and, with the log on, the second's map of its
-//! clients. No text is made unless asked: by the `rest` tool, or by the log of each second,
+//! connected, one of the seats that exist, one of the X11 clients with a window and one of the
+//! tasks that hold a waker, each entry dropped when its client leaves, its seat is removed, its
+//! X11 client's last window or its Xwayland ends; a client that leaves is folded into one entry
+//! of clients gone, its seat's and Yuna's. The tasks are the few that Yuna's code names. Nothing
+//! is allocated at a wake but room for an entry in one of these: the clients' map, the seats',
+//! the X11 clients', an output's list of the clients whose commits its next frame shows, and,
+//! with the log on, the second's map of its clients. No text is made unless asked: by the `rest` tool, or by the log of each second,
 //! `--rest-audit`.
 //!
 //! **The log of each second**, when asked: the first wake after a quiet second opens a second
@@ -281,9 +286,10 @@ const _: () = assert!(Source::SelectionWriteTimeout as usize + 1 == Source::COUN
 /// last refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Cause {
-    /// A client's commit to a surface the output shows: a window's, a popup's, an X11 menu's.
+    /// A client's commit that brought something new, a buffer attached or removed, to a surface
+    /// the output shows: a window's, its first included, a popup's, an X11 menu's.
     Commit,
-    /// The layout changed: a window opened, closed or moved, an output came or went.
+    /// The layout changed: a window closed or moved, an output came or went.
     LayoutChange,
     /// The output's motion runs: each of its frames arms the next.
     Motion,
@@ -337,12 +343,50 @@ impl Cause {
 // As for `Source`, with `Popups` last; a frame's causes are bits of a `u8`.
 const _: () = assert!(Cause::Popups as usize + 1 == Cause::COUNT && Cause::COUNT <= 8);
 
-/// What a source is, given when it is inserted: its kind, and the seat it serves, if any; none
-/// for the auditor's own, which is never counted.
+/// A frame's causes, each once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Causes(u8);
+
+impl Causes {
+    /// Whether `cause` is among them.
+    pub fn contains(self, cause: Cause) -> bool {
+        self.0 & cause.bit() != 0
+    }
+
+    /// Each of them, in the order of [`Cause::ALL`].
+    pub fn iter(self) -> impl Iterator<Item = Cause> {
+        Cause::ALL
+            .into_iter()
+            .filter(move |&cause| self.contains(cause))
+    }
+
+    fn insert(&mut self, cause: Cause) {
+        self.0 |= cause.bit();
+    }
+}
+
+impl std::fmt::Display for Causes {
+    /// Their names joined by commas, as a log line gives them; `none` for none.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut causes = self.iter();
+        match causes.next() {
+            None => f.write_str("none"),
+            Some(first) => {
+                f.write_str(first.name())?;
+                causes.try_for_each(|cause| write!(f, ",{}", cause.name()))
+            }
+        }
+    }
+}
+
+/// What a source is, given when it is inserted: its kind, the seat it serves, if any, and the
+/// task that wakes it through a [`Waker`](crate::Waker), if any; no kind for the auditor's own,
+/// which is never counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wake {
     source: Option<Source>,
     seat: Option<SeatId>,
+    task: Option<&'static str>,
 }
 
 impl Wake {
@@ -351,6 +395,7 @@ impl Wake {
         Wake {
             source: Some(source),
             seat: None,
+            task: None,
         }
     }
 
@@ -359,6 +404,17 @@ impl Wake {
         Wake {
             source: Some(source),
             seat: Some(seat),
+            task: None,
+        }
+    }
+
+    /// The source of the [`Waker`](crate::Waker)s that `task` holds, the thread that wakes Yuna
+    /// through them: each wake is counted under its name too.
+    pub(crate) fn of_task(source: Source, task: &'static str) -> Wake {
+        Wake {
+            source: Some(source),
+            seat: None,
+            task: Some(task),
         }
     }
 
@@ -368,6 +424,7 @@ impl Wake {
         Wake {
             source: None,
             seat: None,
+            task: None,
         }
     }
 }
@@ -403,14 +460,14 @@ impl DrawCause {
 /// entry each, so at most the clients connected.
 #[derive(Debug, Default)]
 pub(crate) struct PendingCauses {
-    causes: u8,
+    causes: Causes,
     committers: Vec<u64>,
 }
 
 impl PendingCauses {
     /// Notes `cause`, and its client, once.
     pub(crate) fn note(&mut self, cause: DrawCause) {
-        self.causes |= cause.cause().bit();
+        self.causes.insert(cause.cause());
         if let DrawCause::Commit(Some(client)) = cause
             && !self.committers.contains(&client)
         {
@@ -420,7 +477,7 @@ impl PendingCauses {
 
     /// Forgets the causes noted: the refresh they were for will not run.
     pub(crate) fn clear(&mut self) {
-        self.causes = 0;
+        self.causes = Causes::default();
         self.committers.clear();
     }
 
@@ -439,8 +496,13 @@ impl PendingCauses {
         }
     }
 
+    /// The causes noted, without their clients.
+    pub(crate) fn causes(&self) -> Causes {
+        self.causes
+    }
+
     fn has(&self, cause: Cause) -> bool {
-        self.causes & cause.bit() != 0
+        self.causes.contains(cause)
     }
 }
 
@@ -556,6 +618,21 @@ pub struct ClientCount {
     pub tally: ClientTally,
 }
 
+/// An X11 client with a window, as the auditor knows it: the wakes of its seat's X11 manager in
+/// which it had something, a window of its made, changed or gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct X11ClientCount {
+    /// Its number, given at its first window: never reused, though X11 reuses a client's base.
+    pub number: u64,
+    /// Its seat.
+    pub seat: SeatId,
+    /// Its process, as X11 tells it through XRes when its first window was made: none without
+    /// XRes.
+    pub pid: Option<i32>,
+    /// The rounds in which the manager's events woke Yuna for it.
+    pub wakes: u64,
+}
+
 /// What woke Yuna and what it drew, from `since` to `at`, as
 /// [`Compositor::rest_counts`](crate::Compositor::rest_counts) gives it since Yuna started,
 /// and [`RestCounts::since`] between two of them.
@@ -577,6 +654,12 @@ pub struct RestCounts {
     /// Each client connected, by its number: clients are numbered from 1 as they connect, and a
     /// number is never reused.
     pub clients: BTreeMap<u64, ClientCount>,
+    /// The wakes of [`Source::Waker`], by the task that holds the handle: the thread that woke
+    /// Yuna through it ([`Compositor::waker`](crate::Compositor::waker)).
+    pub wakers: BTreeMap<&'static str, u64>,
+    /// Each X11 client with a window, by its Xwayland's id and its client's base: kept from its
+    /// first window's making to its last one's end, or its Xwayland's.
+    pub x11_clients: BTreeMap<(u64, u32), X11ClientCount>,
 }
 
 impl RestCounts {
@@ -614,6 +697,28 @@ impl RestCounts {
                 })
                 .collect(),
             clients: BTreeMap::new(),
+            wakers: self
+                .wakers
+                .iter()
+                .map(|(task, wakes)| {
+                    let before = earlier.wakers.get(task).copied().unwrap_or(0);
+                    (*task, wakes.saturating_sub(before))
+                })
+                .collect(),
+            x11_clients: self
+                .x11_clients
+                .iter()
+                .map(|(key, client)| {
+                    // A base X11 gave a client that left again is another client.
+                    let before = earlier
+                        .x11_clients
+                        .get(key)
+                        .filter(|earlier| earlier.number == client.number)
+                        .map_or(0, |earlier| earlier.wakes);
+                    let wakes = client.wakes.saturating_sub(before);
+                    (*key, X11ClientCount { wakes, ..*client })
+                })
+                .collect(),
         };
         for (number, client) in &self.clients {
             let mut client = client.clone();
@@ -690,6 +795,10 @@ pub(crate) struct RestAudit {
     second: Option<Second>,
     second_needs_timer: bool,
     ended_second: Option<Second>,
+    /// The round each X11 client was last counted in, so that it counts once a round.
+    x11_rounds: HashMap<(u64, u32), u64>,
+    /// The number the last X11 client counted took.
+    next_x11_client: u64,
 }
 
 impl RestAudit {
@@ -716,6 +825,8 @@ impl RestAudit {
             second: None,
             second_needs_timer: false,
             ended_second: None,
+            x11_rounds: HashMap::new(),
+            next_x11_client: 0,
         }
     }
 
@@ -737,9 +848,12 @@ impl RestAudit {
     }
 
     /// `source` had something, once in a round: from [`insert_source`]'s callbacks.
-    fn source_woke(&mut self, source: Source, seat: Option<SeatId>) {
+    fn source_woke(&mut self, source: Source, wake: Wake) {
         self.round_sources += 1;
-        self.count_wake(source, seat);
+        self.count_wake(source, wake.seat);
+        if let Some(task) = wake.task {
+            *self.counts.wakers.entry(task).or_default() += 1;
+        }
     }
 
     /// The manual clock's advance ran deadlines at a time of their own, as the clock's timer
@@ -747,7 +861,7 @@ impl RestAudit {
     pub(crate) fn clock_woke(&mut self, wake: Wake) {
         self.begin_round();
         if let Some(source) = wake.source {
-            self.source_woke(source, wake.seat);
+            self.source_woke(source, wake);
         }
     }
 
@@ -819,6 +933,44 @@ impl RestAudit {
             }
             Err(error) => tracing::debug!(%error, "a client is not named when it wakes Yuna"),
         }
+    }
+
+    /// X11 client `client` of Xwayland `server`, of `seat`, its process `pid`, had something in
+    /// one of the manager's events this round: counted once a round, from its first window on.
+    pub(crate) fn x11_client_woke(
+        &mut self,
+        server: u64,
+        client: u32,
+        seat: SeatId,
+        pid: Option<i32>,
+    ) {
+        let key = (server, client);
+        if self.x11_rounds.insert(key, self.round) == Some(self.round) {
+            return;
+        }
+        let next = &mut self.next_x11_client;
+        let count = self.counts.x11_clients.entry(key).or_insert_with(|| {
+            *next += 1;
+            X11ClientCount {
+                number: *next,
+                seat,
+                pid,
+                wakes: 0,
+            }
+        });
+        count.wakes += 1;
+    }
+
+    /// X11 client `client` of Xwayland `server` has no window left: it is no longer counted.
+    pub(crate) fn x11_client_gone(&mut self, server: u64, client: u32) {
+        self.counts.x11_clients.remove(&(server, client));
+        self.x11_rounds.remove(&(server, client));
+    }
+
+    /// Xwayland `server` ended: none of its X11 clients is counted any more.
+    pub(crate) fn xwayland_gone(&mut self, server: u64) {
+        self.counts.x11_clients.retain(|&(of, _), _| of != server);
+        self.x11_rounds.retain(|&(of, _), _| of != server);
     }
 
     /// Client `number` left: its descriptor is closed, and what it did folded into the clients
@@ -991,7 +1143,7 @@ where
         {
             counted_in = Some(state.rest.round);
             state.woke = true;
-            state.rest.source_woke(kind, wake.seat);
+            state.rest.source_woke(kind, wake);
         }
         callback(event, metadata, state)
     })
@@ -1183,10 +1335,10 @@ mod tests {
         audit.add_seat(SeatId(2));
         audit.log_each_second();
         audit.begin_round();
-        audit.source_woke(Source::McpInput, None);
+        audit.source_woke(Source::McpInput, Wake::of(Source::McpInput));
         // The second ends inside the round, its timer among its sources.
         audit.end_second();
-        audit.source_woke(Source::Clients, Some(SeatId(2)));
+        audit.source_woke(Source::Clients, Wake::of_seat(Source::Clients, SeatId(2)));
         let ended = audit.take_ended_second().expect("a second ended");
         assert_eq!((ended.woke, ended.wakes[Source::McpInput.index()]), (1, 1));
         audit.end_second();

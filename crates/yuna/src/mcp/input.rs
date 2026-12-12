@@ -33,29 +33,31 @@ impl Server {
             Ok(seat) => seat,
             Err(failed) => return failed,
         };
-        let result = match call {
-            PointerCall::Get { .. } => Ok(self.compositor.pointer(seat)),
+        let (number, result) = self.numbered(|server| match call {
+            PointerCall::Get { .. } => Ok(server.compositor.pointer(seat)),
             PointerCall::Move {
                 x,
                 y,
                 output,
                 capture,
                 ..
-            } => self
+            } => server
                 .place(seat, x, y, output, capture)
-                .and_then(|(output, x, y)| self.compositor.pointer_move(seat, output, x, y)),
-            PointerCall::Press(button) => self.move_first(seat, &button).and_then(|()| {
-                self.compositor
+                .and_then(|(output, x, y)| server.compositor.pointer_move(seat, output, x, y)),
+            PointerCall::Press(button) => server.move_first(seat, &button).and_then(|()| {
+                server
+                    .compositor
                     .pointer_button(seat, button.button.code(), true)
             }),
-            PointerCall::Release(button) => self.move_first(seat, &button).and_then(|()| {
-                self.compositor
+            PointerCall::Release(button) => server.move_first(seat, &button).and_then(|()| {
+                server
+                    .compositor
                     .pointer_button(seat, button.button.code(), false)
             }),
-            PointerCall::Click(button) => self.move_first(seat, &button).and_then(|()| {
+            PointerCall::Click(button) => server.move_first(seat, &button).and_then(|()| {
                 let code = button.button.code();
-                self.compositor.pointer_button(seat, code, true)?;
-                self.compositor.pointer_button(seat, code, false)
+                server.compositor.pointer_button(seat, code, true)?;
+                server.compositor.pointer_button(seat, code, false)
             }),
             PointerCall::Scroll {
                 dx,
@@ -65,14 +67,28 @@ impl Server {
                 output,
                 capture,
                 ..
-            } => self
+            } => server
                 .move_to(seat, x, y, output, capture)
-                .and_then(|()| self.compositor.pointer_scroll(seat, dx, dy)),
-        };
+                .and_then(|()| server.compositor.pointer_scroll(seat, dx, dy)),
+        });
         match result {
-            Ok(pointer) => ToolResult::done(json!({ "pointer": tools::pointer_json(&pointer) })),
-            Err(error) => ToolResult::failed(error.to_string()),
+            Ok(pointer) => ToolResult::done(json!({
+                "pointer": tools::pointer_json(&pointer),
+                "call": number,
+            })),
+            Err(error) => ToolResult::failed(failed_call(&error, number)),
         }
+    }
+
+    /// Runs `act`, the compositor's part of an input call, numbered: the inputs it sends name
+    /// that number, which its result gives as `call` (`frame_record.rs`).
+    fn numbered<T>(&mut self, act: impl FnOnce(&mut Server) -> T) -> (u64, T) {
+        self.input_calls += 1;
+        let number = self.input_calls;
+        self.compositor.set_input_call(Some(number));
+        let result = act(self);
+        self.compositor.set_input_call(None);
+        (number, result)
     }
 
     /// Moves `seat`'s pointer where a button call says, when it says.
@@ -158,13 +174,13 @@ impl Server {
             Ok(seat) => seat,
             Err(failed) => return failed,
         };
-        let result = match call {
+        let (number, result) = self.numbered(|server| match call {
             KeyboardCall::Get { .. } => Ok(()),
-            KeyboardCall::Press { key, .. } => self.compositor.key(seat, &key, true),
-            KeyboardCall::Release { key, .. } => self.compositor.key(seat, &key, false),
-            KeyboardCall::Tap { keys, .. } => self.compositor.tap_keys(seat, &keys),
-            KeyboardCall::Type { text, .. } => self.compositor.type_text(seat, &text),
-            KeyboardCall::Preedit { text, .. } => self.compositor.compose_text(seat, &text),
+            KeyboardCall::Press { key, .. } => server.compositor.key(seat, &key, true),
+            KeyboardCall::Release { key, .. } => server.compositor.key(seat, &key, false),
+            KeyboardCall::Tap { keys, .. } => server.compositor.tap_keys(seat, &keys),
+            KeyboardCall::Type { text, .. } => server.compositor.type_text(seat, &text),
+            KeyboardCall::Preedit { text, .. } => server.compositor.compose_text(seat, &text),
             KeyboardCall::Layout {
                 layout,
                 variant,
@@ -176,13 +192,14 @@ impl Server {
                     variant: variant.unwrap_or_default(),
                     options: options.unwrap_or_default(),
                 };
-                self.compositor.set_keyboard_layout(seat, layout)
+                server.compositor.set_keyboard_layout(seat, layout)
             }
-        };
+        });
         if let Err(error) = result {
-            return ToolResult::failed(error.to_string());
+            return ToolResult::failed(failed_call(&error, number));
         }
         let mut told = json!({
+            "call": number,
             "keyboard_window": self.compositor.keyboard_window(seat).map(|window| window.0),
             "text_field": self.compositor.text_field_enabled(seat),
         });
@@ -193,4 +210,10 @@ impl Server {
         }
         ToolResult::done(told)
     }
+}
+
+/// What an input call that failed tells: why, and its number, which the inputs it sent before it
+/// failed name in `frames`, a click's press before its refused release for one.
+fn failed_call(error: &Error, number: u64) -> String {
+    format!("{error} (call {number})")
 }

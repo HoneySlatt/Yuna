@@ -1034,3 +1034,55 @@ fn a_panic_of_the_manager_ends_its_xwayland_alone() {
     });
     assert_rests_real(&mut seat.compositor);
 }
+
+/// An X11 program's window: the wakes its seat's X11 manager gives for it are named by its
+/// process, as XRes tells it, beside the seat; once its last window is gone, it is no longer
+/// kept (ADR-0155).
+#[test]
+fn an_x11_programs_wakes_are_named_by_its_process() {
+    let mut seat = X11Seat::new("named-wakes", &[at_1_5()], ClockMode::Real, off());
+    let client = seat.client();
+    let pid = i32::try_from(std::process::id()).ok();
+    let ours = |counts: &RestCounts| {
+        counts
+            .x11_clients
+            .values()
+            .filter(|client| client.pid == pid)
+            .map(|client| client.wakes)
+            .sum::<u64>()
+    };
+    let before = seat.compositor.rest_counts();
+    let (client, window, _, _) =
+        open_drawn(&mut seat.compositor, client, &WindowSpec::named("named"));
+    let woke = seat.compositor.rest_counts().since(&before);
+    assert!(ours(&woke) >= 1, "{:?}", woke.x11_clients);
+    assert!(
+        woke.x11_clients
+            .values()
+            .all(|client| client.seat == seat.seat)
+    );
+
+    let (client, ()) = step(&mut seat.compositor, client, move |client| {
+        client
+            .connection
+            .destroy_window(window)
+            .map_err(|e| e.to_string())?;
+        client.connection.flush().map_err(|e| e.to_string())
+    });
+    let deadline = Instant::now() + PATIENCE;
+    let kept = |compositor: &Compositor| {
+        compositor
+            .rest_counts()
+            .x11_clients
+            .values()
+            .any(|client| client.pid == pid)
+    };
+    while Instant::now() < deadline && kept(&seat.compositor) {
+        pump(&mut seat.compositor);
+    }
+    assert!(
+        !kept(&seat.compositor),
+        "an X11 client with no window is still named"
+    );
+    drop(client);
+}

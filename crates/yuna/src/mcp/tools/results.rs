@@ -22,7 +22,7 @@ use crate::mcp::image::base64;
 use crate::mcp::programs::{End, LogRead, Program, ProgramWakes};
 use crate::mcp::protocol::{self, Revision};
 use crate::rest::{Cause, RestCounts, Source};
-use crate::{CaptureMapping, CapturedFrame};
+use crate::{CaptureMapping, CapturedFrame, FramePage, InputDevice, RefreshAt};
 
 /// A tool's result.
 #[derive(Debug, Clone, PartialEq)]
@@ -409,6 +409,12 @@ pub fn rest_json(
             })
         })
         .collect();
+    let x11_clients: Vec<Value> = counts
+        .x11_clients
+        .values()
+        .filter(|client| ours(client.seat) && client.wakes > 0)
+        .map(|client| json!({ "pid": client.pid, "seat": client.seat.0, "wakes": client.wakes }))
+        .collect();
     let programs: Vec<Value> = programs
         .iter()
         .filter(|program| ours(program.seat) && (program.output > 0 || program.pace > 0))
@@ -443,6 +449,7 @@ pub fn rest_json(
             "draws": scope.gone.draws,
         },
         "unnamed_client_wakes": counts.unnamed_client_wakes,
+        "x11_clients": x11_clients,
         "programs": programs,
         "frames": scope.frames,
         "draw_causes": draw_causes,
@@ -461,6 +468,80 @@ pub fn events_json(reading: &Reading<'_>, timed_out: bool) -> Value {
         answer["timed_out"] = json!(true);
     }
     answer
+}
+
+/// What `frames` answers: the frames of the page, the inputs and commits they cover, the cursor
+/// to give next, and what the rings dropped or the limits left out. `program_of` names a
+/// client's program from its number.
+pub fn frames_json(page: &FramePage, program_of: &dyn Fn(u64) -> Option<u64>) -> Value {
+    let refresh = |refresh: &RefreshAt| json!({ "seq": refresh.seq, "time_ns": refresh.at.as_nanos() as u64 });
+    let numbers =
+        |numbers: &std::ops::Range<u64>| json!({ "first": numbers.start, "end": numbers.end });
+    let frames: Vec<Value> = page
+        .frames
+        .iter()
+        .map(|frame| {
+            json!({
+                "seq": frame.number,
+                "id": frame.id.0,
+                "outcome": frame.outcome.name(),
+                "causes": frame.causes.iter().map(Cause::name).collect::<Vec<&str>>(),
+                "armed_ns": frame.armed.as_nanos() as u64,
+                "ran_ns": frame.ran.as_nanos() as u64,
+                "sampled_ns": frame.sampled.as_nanos() as u64,
+                "drawn_ns": frame.drawn.map(|at| at.as_nanos() as u64),
+                "boundary": refresh(&frame.aimed),
+                "presented": frame.presented.as_ref().map(refresh),
+                "late": frame.is_late(),
+                "inputs": numbers(&frame.inputs),
+                "commits": numbers(&frame.commits),
+            })
+        })
+        .collect();
+    let inputs: Vec<Value> = page
+        .inputs
+        .iter()
+        .map(|input| {
+            let device = match input.device {
+                InputDevice::Seat => json!({ "kind": "seat" }),
+                InputDevice::Virtual { client } => {
+                    json!({ "kind": "virtual", "program": program_of(client) })
+                }
+            };
+            json!({
+                "seq": input.number,
+                "time_ns": input.time.as_nanos() as u64,
+                "kind": input.kind.name(),
+                "device": device,
+                "call": input.call,
+            })
+        })
+        .collect();
+    let commits: Vec<Value> = page
+        .commits
+        .iter()
+        .map(|commit| {
+            json!({
+                "seq": commit.number,
+                "time_ns": commit.time.as_nanos() as u64,
+                "program": program_of(commit.client),
+                "window": commit.window.map(|window| window.0),
+                "surface": commit.surface,
+                "content": commit.content,
+            })
+        })
+        .collect();
+    json!({
+        "frames": frames,
+        "inputs": inputs,
+        "commits": commits,
+        "next": page.next,
+        "missed": page.missed,
+        "missed_inputs": page.missed_inputs,
+        "missed_commits": page.missed_commits,
+        "left_out_inputs": page.left_out_inputs,
+        "left_out_commits": page.left_out_commits,
+    })
 }
 
 /// What `clipboard get` read of its selection, as one of its types.

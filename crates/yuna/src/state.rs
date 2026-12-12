@@ -99,9 +99,9 @@ pub(crate) struct State {
     pub toplevels: HashMap<ObjectId, Toplevel>,
     /// The surface of each window the layout holds.
     pub windows: HashMap<WindowId, ObjectId>,
-    /// The windows refused by the layout or a cap that wait for frame callbacks, by when they are
-    /// due (`frames.rs`).
-    pub refused_frames: crate::frames::RefusedFrames,
+    /// The windows no output shows, hidden or refused, that wait for frame callbacks, by when
+    /// they are due (`frames.rs`).
+    pub hidden_frames: crate::frames::HiddenFrames,
     /// How many windows the layout holds of each client, for its cap (`shell.rs`).
     pub window_counts: HashMap<crate::shell::WindowOwner, usize>,
     /// The next window's id: ids increase and are never reused.
@@ -186,6 +186,13 @@ pub(crate) struct State {
     /// The number of the client whose commit is being handled, while it is: a frame it arms
     /// names it (`rest.rs`).
     pub committing_client: Option<u64>,
+    /// The id the next frame takes (`frame_record.rs`): ids increase and are never reused.
+    pub next_frame_id: u64,
+    /// The device whose input is being handled: a virtual device's while its event is, the seat's
+    /// own otherwise (`frame_record.rs`).
+    pub input_device: crate::frame_record::InputDevice,
+    /// The MCP call being answered, while it sends input: its inputs name it.
+    pub input_call: Option<u64>,
     /// What woke Yuna and what made it draw (`rest.rs`).
     pub rest: crate::rest::RestAudit,
     /// `color-management-v1`'s identities and feedback objects (`colour/`).
@@ -233,7 +240,7 @@ impl State {
             retired_globals: Vec::new(),
             toplevels: HashMap::new(),
             windows: HashMap::new(),
-            refused_frames: crate::frames::RefusedFrames::default(),
+            hidden_frames: crate::frames::HiddenFrames::default(),
             window_counts: HashMap::new(),
             next_window_id: 1,
             layout_dirty: false,
@@ -285,6 +292,9 @@ impl State {
             committing: None,
             committed_content: false,
             committing_client: None,
+            next_frame_id: 1,
+            input_device: crate::frame_record::InputDevice::Seat,
+            input_call: None,
             colour: {
                 crate::colour::protocol::manager_global(dh);
                 ColourState::new()
@@ -506,6 +516,17 @@ impl CompositorHandler for State {
             on_commit_buffer_handler::<State>(surface);
         }
         self.committed_content = content;
+        // Once per commit request, at the surface committed, with what its whole tree brought.
+        if !ahead && let (Some(seat), Some(number)) = (seat, number) {
+            // A popup's commit is its window's, as its window's trees hold it.
+            let toplevel = crate::popups::popup_toplevel(&root).unwrap_or_else(|| root.clone());
+            let window = self.toplevels.get(&toplevel.id()).and_then(|t| t.window);
+            let now = self.clock.now();
+            if let Some(seat) = self.seat_mut(seat) {
+                let surface = surface.id().protocol_id();
+                seat.record.commit(now, number, surface, window, content);
+            }
+        }
         self.tell_surface_preferred_scale(&root, surface);
         // Its serial first: it may pair the surface with its X11 window, which then takes this
         // very commit as a window's.
@@ -535,6 +556,14 @@ impl CompositorHandler for State {
             self.xwayland_surface_destroyed(surface);
         }
     }
+}
+
+/// The rest auditor's number of the client of `surface`: none once that client has left.
+pub(crate) fn client_number(surface: &WlSurface) -> Option<u64> {
+    let client = surface.client()?;
+    client
+        .get_data::<ClientState>()
+        .map(|data| data.rest_number)
 }
 
 /// The root of the surface tree `surface` belongs to: itself, or the surface its subsurfaces

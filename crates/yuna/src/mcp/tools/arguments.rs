@@ -308,6 +308,15 @@ pub struct EventsCall {
     pub wait_ms: u64,
 }
 
+/// `frames`' arguments.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FramesCall {
+    pub seat: u64,
+    pub output: u64,
+    pub after: Option<u64>,
+}
+
 /// `windows`' arguments.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

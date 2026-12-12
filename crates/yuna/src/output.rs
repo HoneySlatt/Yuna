@@ -29,6 +29,7 @@ use crate::colour::Record;
 use crate::colour::description::{Monitor, PG32UCDM, sdr_description};
 use crate::command::refusal;
 use crate::compositor::OutputDescription;
+use crate::frame_record::FrameId;
 use crate::frames::{Drawings, FailedDrawings};
 use crate::state::State;
 use crate::vrr::Panel;
@@ -327,6 +328,18 @@ pub(crate) struct VirtualOutput {
     /// Why its next refresh draws, noted since its last: what the rest auditor counts a frame
     /// drawn by (`rest.rs`).
     pub draw_causes: crate::rest::PendingCauses,
+    /// The frame of its armed refresh, or of its last refresh while none is armed: the id taken
+    /// when that refresh was first armed (`frames.rs`).
+    pub frame: FrameId,
+    /// When that refresh was first armed.
+    pub frame_armed_at: Duration,
+    /// How many of its frames its seat recorded: its newest's number (`frame_record.rs`).
+    pub frames_recorded: u64,
+    /// The number of its seat's first input its next frame covers: the seat's next at its last
+    /// frame, or at its creation.
+    pub inputs_from: u64,
+    /// The number of its seat's first commit its next frame covers.
+    pub commits_from: u64,
 }
 
 impl VirtualOutput {
@@ -423,6 +436,10 @@ impl State {
         );
         let created_at = self.clock.now();
         let timing = Timing::new(&mode, created_at, 0);
+        // Its first frame covers what its seat recorded from its creation on.
+        let (inputs_from, commits_from) = self.seat(seat).map_or((1, 1), |data| {
+            (data.record.next_input(), data.record.next_commit())
+        });
         let creation = RefreshAt {
             seq: 0,
             at: created_at,
@@ -457,6 +474,12 @@ impl State {
             told: Vec::new(),
             in_motion: false,
             draw_causes: crate::rest::PendingCauses::default(),
+            // Taken when its first refresh is armed, below.
+            frame: FrameId(0),
+            frame_armed_at: created_at,
+            frames_recorded: 0,
+            inputs_from,
+            commits_from,
         });
         tracing::info!(
             output = id.0,
@@ -705,6 +728,9 @@ impl State {
                     self.events.window_moved(window);
                 }
             }
+            // Hidden until the arrangement places it again, which never comes once no output is
+            // left: it is called back meanwhile as a hidden window.
+            self.hidden_window_may_wait(&root);
         }
         self.clock.disarm(Deadline::Refresh(id));
         self.clock.disarm(Deadline::Presentation(id));
@@ -786,8 +812,10 @@ pub(crate) fn to_i32(value: u32) -> i32 {
 /// A refresh of an output: its number, counting from 0 at the output's creation, and when it
 /// starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RefreshAt {
+pub struct RefreshAt {
+    /// Its number.
     pub seq: u64,
+    /// When it starts, on Yuna's clock.
     pub at: Duration,
 }
 

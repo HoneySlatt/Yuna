@@ -170,9 +170,10 @@ fn at_rest_a_second_names_nothing_woken_and_nothing_drawn() {
     assert!(wakes_of(&started, "mcp_input") >= 4, "{started}");
     assert!(wakes_of(&started, "waiting_call") >= 2, "{started}");
     assert_eq!(frames_of(&started, "first_frame"), 1, "{started}");
-    // The window's first buffer mapped it, a change of the layout, drawn with the output's first
-    // frame when it came before; its second, a commit.
-    assert!(frames_of(&started, "layout_change") >= 1, "{started}");
+    // The output's creation is a change of the layout, drawn with its first frame. The window's
+    // first buffer, which opened it, is its client's commit, never a change of the layout
+    // (ADR-0155): the one change of the layout is the output's.
+    assert_eq!(frames_of(&started, "layout_change"), 1, "{started}");
     assert!(frames_of(&started, "commit") >= 1, "{started}");
     let pid = std::process::id();
     let client = &started["clients"][0];
@@ -371,4 +372,66 @@ fn a_refresh_disarmed_by_a_change_of_rate_takes_its_causes_with_it() {
     );
     let named = window_counts.clients.values().next().expect("the client");
     assert_eq!((named.tally.commits, named.tally.draws), (1, 0));
+}
+
+/// A window's first buffer, which opens it, is its client's commit among the causes of the frame
+/// that first shows it, not a change of the layout; the client is named for that draw
+/// (ADR-0155).
+#[test]
+fn a_windows_first_buffer_is_its_clients_commit() {
+    use yuna::rest::Cause;
+    let mut compositor = crate::manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    let window = client.open_window(&mut compositor);
+    crate::run_armed_deadlines(&mut compositor);
+    let before = compositor.rest_counts();
+
+    client.ack(window);
+    client.attach(window, crate::TILE.0, crate::TILE.1, RED);
+    client.commit(window);
+    client.roundtrip(&mut compositor);
+    crate::run_armed_deadlines(&mut compositor);
+    let counts = compositor.rest_counts().since(&before);
+    assert_eq!(counts.whole.frames_by(Cause::Commit), 1, "{counts:?}");
+    assert_eq!(counts.whole.frames_by(Cause::LayoutChange), 0, "{counts:?}");
+    let named = counts.clients.values().next().expect("the client");
+    assert_eq!((named.tally.commits, named.tally.draws), (1, 1));
+}
+
+/// Two clients' windows side by side: one draws a new buffer, the other asks only for a frame
+/// callback. The frame drawn names the first's commit alone; the second is called back, but its
+/// commit, which brought nothing new, is no cause of what the frame shows (ADR-0155).
+#[test]
+fn a_commit_that_brought_nothing_new_is_no_cause_of_the_frame() {
+    use yuna::rest::Cause;
+    let mut compositor = crate::manual_compositor();
+    let mut drawing = Client::connect(&mut compositor);
+    let mut asking = Client::connect(&mut compositor);
+    let d = crate::open_and_commit(&mut compositor, &mut drawing, RED);
+    let a = crate::open_and_commit(&mut compositor, &mut asking, crate::BLUE);
+    crate::run_armed_deadlines(&mut compositor);
+    drawing.roundtrip(&mut compositor);
+    asking.roundtrip(&mut compositor);
+    assert_eq!(compositor.next_deadline(), None);
+    let before = compositor.rest_counts();
+    let called_back = asking.window(a).frames.len();
+
+    drawing.attach(d, crate::TILE.0, crate::TILE.1, crate::BLUE);
+    drawing.commit(d);
+    drawing.roundtrip(&mut compositor);
+    asking.request_frame(a);
+    asking.commit(a);
+    asking.roundtrip(&mut compositor);
+    crate::run_armed_deadlines(&mut compositor);
+    asking.roundtrip(&mut compositor);
+    assert_eq!(asking.window(a).frames.len(), called_back + 1);
+    let counts = compositor.rest_counts().since(&before);
+    assert_eq!(counts.whole.frames, 1, "{counts:?}");
+    assert_eq!(counts.whole.frames_by(Cause::Commit), 1, "{counts:?}");
+    let tallies: Vec<(u64, u64)> = counts
+        .clients
+        .values()
+        .map(|client| (client.tally.commits, client.tally.draws))
+        .collect();
+    assert_eq!(tallies, vec![(1, 1), (1, 0)], "{counts:?}");
 }

@@ -569,10 +569,12 @@ fn the_layout_changes_through_mcp() {
         json!({"action": "layout", "seat": a, "layout": "us,ru",
             "options": "grp:alt_shift_toggle"}),
     );
+    let call = changed["structuredContent"]["call"].clone();
+    assert!(call.is_u64(), "{changed}");
     assert_eq!(
         changed["structuredContent"],
         json!({"keyboard_window": id, "text_field": false, "layout": "us,ru", "variant": "",
-            "options": "grp:alt_shift_toggle"}),
+            "options": "grp:alt_shift_toggle", "call": call}),
         "{changed}"
     );
     let typed = mcp.call(

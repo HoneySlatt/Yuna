@@ -154,6 +154,48 @@ pub(crate) enum ManagerEvent {
     Stopped(Stop),
 }
 
+impl ManagerEvent {
+    /// The window it is of, for an event of one window: what names the X11 client behind a
+    /// wake (`rest.rs`).
+    pub(crate) fn window(&self) -> Option<Window> {
+        match self {
+            ManagerEvent::Created { window, .. }
+            | ManagerEvent::Properties { window, .. }
+            | ManagerEvent::MapRequest(window)
+            | ManagerEvent::Mapped { window, .. }
+            | ManagerEvent::Configured { window, .. }
+            | ManagerEvent::Restacked { window, .. }
+            | ManagerEvent::Unmapped(window)
+            | ManagerEvent::Destroyed(window)
+            | ManagerEvent::ConfigureRequest { window, .. }
+            | ManagerEvent::SurfaceSerial { window, .. }
+            | ManagerEvent::StateRequest { window, .. }
+            | ManagerEvent::ActivateRequest(window)
+            | ManagerEvent::SyncCounter { window, .. }
+            | ManagerEvent::PingAnswered(window) => Some(*window),
+            // Named in full, so that a new event of a window is not missed.
+            ManagerEvent::Ready
+            | ManagerEvent::SelectionTaken { .. }
+            | ManagerEvent::SelectionDropped(_)
+            | ManagerEvent::ReadWayland { .. }
+            | ManagerEvent::TransferToWaylandEnded
+            | ManagerEvent::X11DragOffered { .. }
+            | ManagerEvent::X11DragEntered { .. }
+            | ManagerEvent::X11DragLeft(_)
+            | ManagerEvent::X11DragDropped(_)
+            | ManagerEvent::X11DragAction { .. }
+            | ManagerEvent::X11DragEnded(_)
+            | ManagerEvent::DragProxyMapped(_)
+            | ManagerEvent::DragProxyUnmapped(_)
+            | ManagerEvent::WaylandDragStatus { .. }
+            | ManagerEvent::ReadWaylandDrag { .. }
+            | ManagerEvent::WaylandDragEnded { .. }
+            | ManagerEvent::NextLimit(_)
+            | ManagerEvent::Stopped(_) => None,
+        }
+    }
+}
+
 /// A change of states a client asks, as Yuna takes it: each state it names, added, removed or
 /// toggled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

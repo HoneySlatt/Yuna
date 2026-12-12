@@ -2586,7 +2586,8 @@ fn at_rest_a_second_of_yuna_mcp_names_nothing() {
     let mut yuna = Yuna::start("rest-quiet");
     settle(&mut yuna);
     let nothing = json!({
-        "wakes": 0, "sources": [], "clients": [], "unnamed_client_wakes": 0, "programs": [],
+        "wakes": 0, "sources": [], "clients": [], "unnamed_client_wakes": 0, "x11_clients": [],
+        "programs": [],
         "clients_gone": {"clients": 0, "wakes": 0, "commits": 0, "draws": 0},
         "frames": 0, "draw_causes": [],
     });
@@ -2619,7 +2620,8 @@ fn at_rest_with_the_rest_audit_on_a_second_names_nothing() {
         rested.as_object_mut().expect("an object").remove(key);
     }
     let nothing = json!({
-        "wakes": 0, "sources": [], "clients": [], "unnamed_client_wakes": 0, "programs": [],
+        "wakes": 0, "sources": [], "clients": [], "unnamed_client_wakes": 0, "x11_clients": [],
+        "programs": [],
         "clients_gone": {"clients": 0, "wakes": 0, "commits": 0, "draws": 0},
         "frames": 0, "draw_causes": [],
     });

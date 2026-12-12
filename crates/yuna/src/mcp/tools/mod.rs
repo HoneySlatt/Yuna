@@ -23,13 +23,14 @@ mod schemas;
 use std::time::Duration;
 
 pub use arguments::{
-    AccessibilityCall, ButtonCall, CaptureCall, ClipboardCall, ClockCall, EventsCall, KeyboardCall,
-    OutputsCall, PointerCall, RestCall, SeatCall, SpawnCall, WindowsCall, WorkspacesCall,
-    advance_length, arguments, clipboard_bytes, first_text_type,
+    AccessibilityCall, ButtonCall, CaptureCall, ClipboardCall, ClockCall, EventsCall, FramesCall,
+    KeyboardCall, OutputsCall, PointerCall, RestCall, SeatCall, SpawnCall, WindowsCall,
+    WorkspacesCall, advance_length, arguments, clipboard_bytes, first_text_type,
 };
 pub use results::{
-    ClipboardData, CopiedCapture, ToolResult, capture_json, clipboard_json, events_json, log_json,
-    output_json, pointer_json, program_json, rest_json, window_json, workspace_json,
+    ClipboardData, CopiedCapture, ToolResult, capture_json, clipboard_json, events_json,
+    frames_json, log_json, output_json, pointer_json, program_json, rest_json, window_json,
+    workspace_json,
 };
 pub use schemas::definitions;
 
@@ -47,6 +48,15 @@ pub const MAX_WAITING_CALLS: usize = 64;
 /// 25,000 of tool output Claude Code takes by default
 /// ([ADR-0153](../../../../../docs/adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)).
 pub const MAX_WINDOWS_PER_PAGE: usize = 128;
+
+/// How many frames a reply of `frames` gives at most: a frame takes about 120 tokens of an
+/// agent's context.
+pub const MAX_FRAMES_PER_REPLY: usize = 32;
+
+/// How many inputs, and commits, a reply of `frames` gives at most each: some 40 tokens each, so
+/// that a reply stays under 25,000 tokens, Claude Code's default for tool output: about 24,000 at
+/// the worst.
+pub const MAX_RECORDS_PER_REPLY: usize = 256;
 
 /// How many bytes of a log `spawn log` gives by default.
 pub const DEFAULT_LOG_READ: u64 = 64 << 10;
@@ -133,6 +143,7 @@ mod tests {
                 "spawn",
                 "windows",
                 "events",
+                "frames",
                 "accessibility",
                 "capture",
                 "pointer",
@@ -537,6 +548,20 @@ mod tests {
                 "max_fall": null,
                 "intent": "perceptual",
             }])
+        );
+    }
+
+    #[test]
+    fn frames_reads_its_seat_output_and_cursor() {
+        let call: FramesCall = arguments(args(json!({"seat": 2, "output": 3, "after": 7})))
+            .expect("frames' arguments");
+        assert_eq!((call.seat, call.output, call.after), (2, 3, Some(7)));
+        let call: FramesCall =
+            arguments(args(json!({"seat": 2, "output": 3}))).expect("frames' arguments");
+        assert_eq!(call.after, None);
+        assert!(arguments::<FramesCall>(args(json!({"seat": 2}))).is_err());
+        assert!(
+            arguments::<FramesCall>(args(json!({"seat": 2, "output": 3, "wait_ms": 5}))).is_err()
         );
     }
 

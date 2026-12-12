@@ -35,7 +35,8 @@
 //!
 //! - `seats.rs`: `seat`, and a seat's closing;
 //! - `outputs.rs`: `outputs` and `workspaces`;
-//! - `input.rs`: `pointer` and `keyboard`;
+//! - `input.rs`: `pointer` and `keyboard`, each call numbered for the inputs it sends;
+//! - `frames.rs`: `frames`;
 //! - `spawn.rs`: `spawn` and `accessibility`, and the programs' throttle and end;
 //! - `waits.rs`: `windows`, `events` and `rest`, the seats' events recorded, and what every call
 //!   that waits shares: its bound, its timer, its time up, its cancellation, its seat closed;
@@ -52,6 +53,7 @@ mod captures;
 mod clipboard;
 mod clock;
 mod events;
+mod frames;
 mod image;
 mod input;
 mod outputs;
@@ -242,6 +244,9 @@ pub struct Server {
     /// of no program has no entry. Bound: the clients connected, each entry dropped when its
     /// client's departure is recorded.
     client_programs: HashMap<u64, u64>,
+    /// How many `pointer` and `keyboard` calls were made: the last one's number, which its inputs
+    /// name (`input.rs`).
+    input_calls: u64,
     /// Whether the timer that ends the programs' throttle is armed.
     throttle_armed: bool,
     /// The seats' accessibility buses and the `accessibility` calls in flight.
@@ -407,6 +412,7 @@ impl Server {
             seat_output: OutputMode::default(),
             programs,
             client_programs: HashMap::new(),
+            input_calls: 0,
             throttle_armed: false,
             accessibility: Accessibility::new(handle.clone()),
             spawn_waits: Vec::new(),
@@ -790,6 +796,7 @@ impl Server {
                         // It waits, and is answered later.
                         None => return,
                     },
+                    "frames" => self.frames(arguments),
                     "rest" => match self.rest(&id, revision, arguments) {
                         Some(result) => result,
                         // It counts until its time is up, and is answered then.

@@ -657,13 +657,15 @@ impl State {
                         self.arm_hidden_frame(last);
                     }
                 }
+                // A commit is a cause of the frame that shows it only when it brought something
+                // new.
                 let content = std::mem::take(&mut self.committed_content);
                 let cause = crate::rest::DrawCause::Commit(self.committing_client);
                 for output in outputs {
                     if content {
                         self.schedule_refresh_for_content(output, cause);
                     } else {
-                        self.schedule_refresh(output, cause);
+                        self.arm_refresh(output);
                     }
                 }
             }

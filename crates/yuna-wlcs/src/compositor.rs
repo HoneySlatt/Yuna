@@ -139,9 +139,10 @@ impl WlcsCompositor {
         &mut self.compositor
     }
 
-    /// A handle that wakes the server's thread from a hook's.
+    /// A handle that wakes the server's thread from a hook's, the rest auditor naming its wakes
+    /// `wlcs-hooks`: WLCS's test threads, which run the hooks.
     pub fn waker(&mut self) -> Result<Waker, Error> {
-        self.compositor.waker()
+        self.compositor.waker("wlcs-hooks")
     }
 
     /// Runs one round of Yuna's loop, waiting for what comes, with no limit: the server's loop.

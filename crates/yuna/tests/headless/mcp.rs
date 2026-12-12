@@ -764,9 +764,12 @@ fn seats_through_mcp_keep_to_their_own() {
     client.enable_text_field(true);
     client.roundtrip(mcp.server.compositor());
     let read = mcp.call("keyboard", json!({"action": "get", "seat": a}));
+    let call = read["structuredContent"]["call"].clone();
+    assert!(call.is_u64(), "{read}");
     assert_eq!(
         read["structuredContent"],
-        json!({"keyboard_window": id, "text_field": true, "layout": "us", "variant": "", "options": ""})
+        json!({"keyboard_window": id, "text_field": true, "layout": "us", "variant": "", "options": "",
+            "call": call})
     );
     let composed = mcp.call(
         "keyboard",
@@ -2096,4 +2099,84 @@ fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
         .join()
         .expect("the writer")
         .expect("every request was written");
+}
+
+/// `frames` reads the frame that followed a pointer call and a client's new buffer: its causes,
+/// the input it covers with the call that sent it, the commit with its window, and the refresh it
+/// was shown at. A cursor past the newest frame, and an output the seat does not have, are
+/// refused (ADR-0155).
+#[test]
+fn frames_tell_a_frames_inputs_commits_causes_and_presentation() {
+    let mut mcp = Mcp::new(ClockMode::Manual);
+    let seat = mcp.seat();
+    let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
+    let window = open_placed_window(&mut mcp, &mut client, "org.example.Frames", "frames");
+    let listed = mcp.call("outputs", json!({"action": "list", "seat": seat}));
+    let output = listed["structuredContent"]["outputs"][0]["id"].clone();
+    let listed = mcp.call("windows", json!({"seat": seat}));
+    let window_id = listed["structuredContent"]["windows"][0]["id"].clone();
+    let now = mcp.call("frames", json!({"seat": seat, "output": output}));
+    assert_eq!(now["structuredContent"]["frames"], json!([]), "{now}");
+    let cursor = now["structuredContent"]["next"].as_u64().expect("a cursor");
+    assert!(cursor >= 1, "{now}");
+
+    // A move refused sends nothing, and records nothing; its call is told all the same.
+    let refused = mcp.call(
+        "pointer",
+        json!({"action": "move", "seat": seat, "x": 100_000, "y": 100}),
+    );
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    let reason = refused["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(reason.contains("(call "), "{reason}");
+    let moved = mcp.call(
+        "pointer",
+        json!({"action": "move", "seat": seat, "x": 100, "y": 100}),
+    );
+    let call = moved["structuredContent"]["call"].clone();
+    assert!(call.is_u64(), "{moved}");
+    client.attach(window, crate::TILE.0, crate::TILE.1, crate::BLUE);
+    client.commit(window);
+    client.roundtrip(mcp.server.compositor());
+    crate::run_armed_deadlines(mcp.server.compositor());
+
+    let read = mcp.call(
+        "frames",
+        json!({"seat": seat, "output": output, "after": cursor}),
+    );
+    assert_eq!(read["isError"], json!(false), "{read}");
+    let read = &read["structuredContent"];
+    let frames = read["frames"].as_array().expect("frames");
+    let drawn: Vec<&Value> = frames
+        .iter()
+        .filter(|frame| frame["outcome"] == json!("drawn"))
+        .collect();
+    let [frame] = drawn.as_slice() else {
+        panic!("one frame drawn: {read}");
+    };
+    assert_eq!(frame["causes"], json!(["commit"]), "{read}");
+    assert_eq!(frame["late"], json!(false));
+    assert_eq!(frame["presented"], frame["boundary"]);
+    assert!(frame["id"].is_u64());
+    assert_eq!(read["missed"], json!(0));
+    assert_eq!(read["next"], frames.last().expect("a frame")["seq"]);
+    let inputs = read["inputs"].as_array().expect("inputs");
+    assert_eq!(inputs.len(), 1, "{read}");
+    assert_eq!(inputs[0]["kind"], json!("motion"));
+    assert_eq!(inputs[0]["call"], call);
+    assert_eq!(inputs[0]["device"], json!({"kind": "seat"}));
+    let commits = read["commits"].as_array().expect("commits");
+    assert_eq!(commits.len(), 1, "{read}");
+    assert_eq!(commits[0]["window"], window_id);
+    assert_eq!(commits[0]["content"], json!(true));
+    assert_eq!(commits[0]["program"], Value::Null);
+
+    let next = read["next"].as_u64().expect("a cursor");
+    let past = mcp.call(
+        "frames",
+        json!({"seat": seat, "output": output, "after": next + 1}),
+    );
+    assert_eq!(past["isError"], json!(true), "{past}");
+    let absent = output.as_u64().expect("an id") + 100;
+    let unknown = mcp.call("frames", json!({"seat": seat, "output": absent}));
+    assert_eq!(unknown["isError"], json!(true), "{unknown}");
 }

@@ -46,6 +46,7 @@ use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DisplayHandle};
 use yuna_types::SeatId;
 
+use crate::frame_record::{InputDevice, InputKind};
 use crate::seats::seat_of_wl_seat;
 use crate::state::{ClientState, OWNER_SEAT, State};
 
@@ -65,10 +66,18 @@ pub(crate) struct VirtualInputState {
     modifiers: HashMap<VirtualKeyboardDevice, (u32, u32, u32)>,
 }
 
-/// A device that acts: its seat and its client.
+/// A device that acts: its seat and its client, by its id and its number in the rest auditor.
 struct Acting {
     seat: SeatId,
     client: ClientId,
+    number: u64,
+}
+
+impl Acting {
+    /// Its seat, and its client's number.
+    fn seat_and_client(&self) -> (SeatId, u64) {
+        (self.seat, self.number)
+    }
 }
 
 impl VirtualInputState {
@@ -94,7 +103,8 @@ impl VirtualInputState {
     /// [`MAX_VIRTUAL_DEVICES_PER_CLIENT`].
     fn acting(&self, client: Option<Client>, wl_seat: Option<&WlSeat>) -> Option<Acting> {
         let client = client?;
-        let seat = client.get_data::<ClientState>()?.seat;
+        let data = client.get_data::<ClientState>()?;
+        let (seat, number) = (data.seat, data.rest_number);
         if seat == OWNER_SEAT {
             return None;
         }
@@ -117,6 +127,7 @@ impl VirtualInputState {
         Some(Acting {
             seat,
             client: client.id(),
+            number,
         })
     }
 }
@@ -143,16 +154,25 @@ impl VirtualKeyboardHandler for State {
                 let acting = self.virtual_input.keyboards.remove(&device);
                 let set = self.virtual_input.modifiers.remove(&device);
                 if let (Some(acting), Some(set)) = (acting, set) {
-                    self.release_modifiers(acting.seat, &device, set);
+                    self.as_virtual_device(acting.number, |state| {
+                        state.release_modifiers(acting.seat, &device, set);
+                    });
                 }
             }
             InputEvent::Keyboard { event } => {
                 let device = event.device();
-                let Some(seat) = self.virtual_input.keyboards.get(&device).map(|a| a.seat) else {
+                let Some((seat, number)) = self
+                    .virtual_input
+                    .keyboards
+                    .get(&device)
+                    .map(Acting::seat_and_client)
+                else {
                     return;
                 };
-                let result = self.use_device_keymap(seat, &device).and_then(|()| {
-                    self.send_key(seat, device.source(), event.key_code(), event.state())
+                let result = self.as_virtual_device(number, |state| {
+                    state.use_device_keymap(seat, &device).and_then(|()| {
+                        state.send_key(seat, device.source(), event.key_code(), event.state())
+                    })
                 });
                 if let Err(error) = result {
                     tracing::debug!(%error, seat = seat.0, "a virtual key was dropped");
@@ -165,7 +185,12 @@ impl VirtualKeyboardHandler for State {
                 mods_locked,
                 group,
             }) => {
-                let Some(seat) = self.virtual_input.keyboards.get(&device).map(|a| a.seat) else {
+                let Some((seat, number)) = self
+                    .virtual_input
+                    .keyboards
+                    .get(&device)
+                    .map(Acting::seat_and_client)
+                else {
                     return;
                 };
                 let set = (mods_depressed, mods_latched, mods_locked);
@@ -174,6 +199,9 @@ impl VirtualKeyboardHandler for State {
                     let keyboard = self.agent_keyboard(seat)?;
                     keyboard.with_xkb_state(self, |mut context| {
                         context.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group);
+                    });
+                    self.as_virtual_device(number, |state| {
+                        state.record_input(seat, InputKind::Modifiers);
                     });
                     Ok(())
                 });
@@ -188,6 +216,15 @@ impl VirtualKeyboardHandler for State {
 }
 
 impl State {
+    /// Runs `act` as the virtual device of the client numbered `client`: the inputs it sends are
+    /// recorded as that device's (`frame_record.rs`).
+    fn as_virtual_device<R>(&mut self, client: u64, act: impl FnOnce(&mut State) -> R) -> R {
+        let seats_own = std::mem::replace(&mut self.input_device, InputDevice::Virtual { client });
+        let result = act(self);
+        self.input_device = seats_own;
+        result
+    }
+
     /// Switches `seat`'s keyboard to the keymap of `device`, or to the seat's own for a device
     /// that sent `no_keymap`, whatever keymap another device left.
     fn use_device_keymap(
@@ -224,6 +261,7 @@ impl State {
                     now.layout_effective,
                 );
             });
+            self.record_input(seat, InputKind::Modifiers);
             Ok(())
         });
         if let Err(error) = result {
@@ -269,7 +307,12 @@ impl VirtualPointerHandler for State {
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 let device = event.device();
-                let Some(seat) = self.virtual_input.pointers.get(&device).map(|a| a.seat) else {
+                let Some((seat, number)) = self
+                    .virtual_input
+                    .pointers
+                    .get(&device)
+                    .map(Acting::seat_and_client)
+                else {
                     return;
                 };
                 let Some((corner, end)) = self.absolute_motion_box(seat, &device) else {
@@ -280,33 +323,54 @@ impl VirtualPointerHandler for State {
                 // next output, or on none.
                 let x = (corner.x + event.x_transformed(1) * width).min(end.x - 1.0);
                 let y = (corner.y + event.y_transformed(1) * height).min(end.y - 1.0);
-                self.pointer_move_to(seat, Point::from((x, y)))
+                self.as_virtual_device(number, |state| {
+                    state.pointer_move_to(seat, Point::from((x, y)))
+                })
             }
             InputEvent::PointerMotion { event } => {
                 let device = event.device();
-                let Some(seat) = self.virtual_input.pointers.get(&device).map(|a| a.seat) else {
+                let Some((seat, number)) = self
+                    .virtual_input
+                    .pointers
+                    .get(&device)
+                    .map(Acting::seat_and_client)
+                else {
                     return;
                 };
                 self.pointer_location(seat).and_then(|location| {
                     let moved = location + Point::from((event.delta_x(), event.delta_y()));
                     match self.closest_on_seat(seat, moved) {
-                        Some(on_seat) => self.pointer_move_to(seat, on_seat),
+                        Some(on_seat) => self.as_virtual_device(number, |state| {
+                            state.pointer_move_to(seat, on_seat)
+                        }),
                         None => Ok(()),
                     }
                 })
             }
             InputEvent::PointerButton { event } => {
                 let device = event.device();
-                let Some(seat) = self.virtual_input.pointers.get(&device).map(|a| a.seat) else {
+                let Some((seat, number)) = self
+                    .virtual_input
+                    .pointers
+                    .get(&device)
+                    .map(Acting::seat_and_client)
+                else {
                     return;
                 };
                 let pressed = event.state() == smithay::backend::input::ButtonState::Pressed;
-                self.pointer_button(seat, event.button_code(), pressed)
-                    .map(|_| ())
+                self.as_virtual_device(number, |state| {
+                    state.pointer_button(seat, event.button_code(), pressed)
+                })
+                .map(|_| ())
             }
             InputEvent::PointerAxis { event } => {
                 let device = event.device();
-                let Some(seat) = self.virtual_input.pointers.get(&device).map(|a| a.seat) else {
+                let Some((seat, number)) = self
+                    .virtual_input
+                    .pointers
+                    .get(&device)
+                    .map(Acting::seat_and_client)
+                else {
                     return;
                 };
                 self.agent_pointer(seat).map(|pointer| {
@@ -323,7 +387,7 @@ impl VirtualPointerHandler for State {
                             frame = frame.v120(axis, v120 as i32);
                         }
                     }
-                    self.send_axis(seat, &pointer, frame);
+                    self.as_virtual_device(number, |state| state.send_axis(seat, &pointer, frame));
                 })
             }
             _ => Ok(()),

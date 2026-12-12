@@ -41,6 +41,7 @@ use yuna_motion::Change;
 use yuna_types::SeatId;
 
 use crate::command::refusal;
+use crate::frame_record::SeatRecord;
 use crate::keymap::{KeyboardLayout, SeatKeymap};
 use crate::popups::ActivePopupGrab;
 use crate::state::{ClientState, OWNER_SEAT, State};
@@ -120,6 +121,8 @@ pub(crate) struct SeatData {
     /// Whether its clients' new xdg-shell windows open floating rather than tiled: a test
     /// seam's, the WLCS shim's (`Compositor::set_seat_opens_floating`).
     pub opens_floating: bool,
+    /// Its record of its frames, and of the inputs and commits between them (`frame_record.rs`).
+    pub record: SeatRecord,
 }
 
 impl SeatData {
@@ -198,6 +201,7 @@ impl SeatData {
             refusals: Refusals::default(),
             commits: 0,
             opens_floating: false,
+            record: SeatRecord::new(),
         }
     }
 }

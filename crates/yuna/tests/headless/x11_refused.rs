@@ -150,7 +150,7 @@ fn fill_the_layout(seat: &mut X11Seat, held: usize) -> Vec<Client> {
 
 /// An X11 program has a window open, and Wayland clients fill the layout to [`MAX_WINDOWS`]; the
 /// program then maps one more window, whose serial comes after its surface's commit: the cap
-/// refuses it then. Yuna counts it among the refused windows waiting for frame callbacks at
+/// refuses it then. Yuna counts it among the hidden windows waiting for frame callbacks at
 /// once (`check_windows`), and sends them: once its program draws into it again, Xwayland
 /// commits its surface. With ten thousand windows, each check of Yuna's state costs a debug
 /// build seconds: the story makes two.

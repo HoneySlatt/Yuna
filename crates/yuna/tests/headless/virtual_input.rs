@@ -388,3 +388,61 @@ fn an_absolute_motion_at_the_extents_end_stays_on_the_output() {
     assert!(at.output.is_some(), "{at:?}");
     assert_eq!((at.x, at.y), (1919.0, 1079.0));
 }
+
+/// A virtual pointer's inputs are recorded as its client's device, and Yuna's own key after
+/// them as the seat's: the seat's device comes back once the virtual device's event is handled
+/// (ADR-0155).
+#[test]
+fn a_virtual_devices_inputs_are_recorded_as_its_own() {
+    use yuna::{InputDevice, InputKind, PageLimits};
+    let (mut compositor, a, _) = two_seats();
+    let mut on_a = InputClient::connect(&mut compositor, a, "agent-2");
+    open(&mut on_a, &mut compositor);
+    settle(&mut compositor);
+    let window_a = windows_of(&compositor, a)[0];
+    let output = compositor
+        .output_descriptions()
+        .into_iter()
+        .find(|description| description.seat == a)
+        .expect("the seat's output")
+        .id;
+    let limits = PageLimits {
+        frames: 64,
+        records: 256,
+    };
+    let before = compositor
+        .frames(a, output, u64::MAX, limits)
+        .expect("the seat's output")
+        .next;
+    let mut driver = VirtualDriver::connect(&mut compositor, a);
+    let pointer = driver.add_pointer(None);
+    driver.move_to(pointer, inside(&compositor, a, window_a), EXTENT);
+    driver.button(pointer, BUTTON_LEFT, true);
+    driver.button(pointer, BUTTON_LEFT, false);
+    driver.roundtrip(&mut compositor);
+    compositor.tap_keys(a, "x").expect("Yuna's own key");
+    // A frame of the output, to cover them.
+    compositor.rearrange();
+    settle(&mut compositor);
+
+    let page = compositor
+        .frames(a, output, before, limits)
+        .expect("the seat's output");
+    let recorded: Vec<(InputKind, bool)> = page
+        .inputs
+        .iter()
+        .map(|input| (input.kind, input.device == InputDevice::Seat))
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![
+            (InputKind::Motion, false),
+            (InputKind::Button, false),
+            (InputKind::Button, false),
+            (InputKind::Key, true),
+            (InputKind::Key, true),
+        ],
+        "{page:?}"
+    );
+    assert!(page.inputs.iter().all(|input| input.call.is_none()));
+}

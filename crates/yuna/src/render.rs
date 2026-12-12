@@ -89,6 +89,10 @@ pub(crate) fn open_renderer(device: Device) -> Result<(GlesRenderer, u32), Error
     // which is not `Send`.
     let mut renderer = unsafe { GlesRenderer::new(context) }
         .map_err(|e| Error::Renderer(format!("cannot start the GLES renderer: {e}")))?;
+    // Yuna asks for none: the driver's default, read so that a frame's log can be weighed
+    // against a game's (ADR-0135, ADR-0155). None when EGL cannot tell.
+    let priority = renderer.egl_context().get_context_priority();
+    tracing::info!(?priority, "the renderer's GPU priority");
     let max_size = max_renderbuffer_size(&mut renderer)?;
     Ok((renderer, max_size))
 }

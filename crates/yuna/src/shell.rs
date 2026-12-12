@@ -49,9 +49,10 @@ use yuna_types::{OutputId, Rect, Size, WindowId, WindowShell};
 use crate::activation::TokenOrigin;
 use crate::command::refusal;
 use crate::compositor::WindowDescription;
-use crate::frames::waits_for_frame;
+use crate::frames::{HiddenWait, waits_for_frame};
+use crate::rest::DrawCause;
 use crate::seats::seat_of_surface;
-use crate::state::{ClientState, State};
+use crate::state::{ClientState, State, client_number};
 use crate::xwayland::{X11Client, X11Toplevel};
 
 /// The `xdg_toplevel` version that has the `suspended` state.
@@ -92,9 +93,13 @@ pub(crate) struct Toplevel {
     pub last_frame_sent: Option<Duration>,
     /// The layout refused to open it: it has a buffer, but no output shows it.
     pub refused: bool,
-    /// While it is refused and waits for frame callbacks, when they are due: the time it counts
-    /// at among the refused windows waiting ([`RefusedFrames`](crate::frames::RefusedFrames)).
-    pub refused_frames_due: Option<Duration>,
+    /// While no output shows it, hidden or refused, and it waits for frame callbacks, where it
+    /// waits among the hidden windows waiting ([`HiddenFrames`](crate::frames::HiddenFrames)).
+    pub hidden_wait: Option<HiddenWait>,
+    /// From its first buffer, which opened it, to the arrangement that places it: its client's
+    /// commit of that buffer, the cause of the frame of the output that first shows it, noted
+    /// there by the arrangement alone (`frames.rs`); dropped if no output shows it then.
+    pub opening: Option<DrawCause>,
     /// A request it made is owed a configure, even if nothing changes (xdg-shell); for an X11
     /// window, its rectangle and its states are set again.
     pub configure_owed: bool,
@@ -153,7 +158,8 @@ impl Toplevel {
             shown_on: None,
             last_frame_sent: None,
             refused: false,
-            refused_frames_due: None,
+            hidden_wait: None,
+            opening: None,
             configure_owed: false,
             urgent: false,
             waiting_activation: None,
@@ -346,7 +352,7 @@ impl State {
                 if let Some(toplevel) = self.toplevels.get_mut(&root.id()) {
                     toplevel.refused = false;
                 }
-                self.refused_window_stops_waiting(root);
+                self.hidden_window_stops_waiting(root);
                 if opening {
                     self.send_opening_configure(root);
                 }
@@ -411,11 +417,11 @@ impl State {
     /// a cap on windows. An X11 window opens here once it is mapped, paired and has a buffer
     /// (`xwayland/windows.rs`), which may be outside any commit. A window refused, by a cap or
     /// by the layout, gets its frame callbacks at the hidden windows' rate
-    /// ([`State::window_refused`]).
+    /// ([`State::hidden_window_may_wait`]).
     pub(crate) fn map(&mut self, root: &WlSurface) {
         if let Some(cap) = self.window_cap_passed(root) {
             self.refuse_over_cap(root, cap);
-            self.window_refused(root);
+            self.hidden_window_may_wait(root);
             return;
         }
         let x11 = self
@@ -445,7 +451,7 @@ impl State {
             {
                 tracing::warn!(error = %refusal(error), "the layout refuses a window; it is not shown");
             }
-            self.window_refused(root);
+            self.hidden_window_may_wait(root);
             return;
         }
         self.next_window_id += 1;
@@ -454,7 +460,7 @@ impl State {
         if let Some(owner) = &owner {
             *self.window_counts.entry(owner.clone()).or_default() += 1;
         }
-        self.refused_window_stops_waiting(root);
+        self.hidden_window_stops_waiting(root);
         let Some(toplevel) = self.toplevels.get_mut(&root.id()) else {
             return;
         };
@@ -469,8 +475,9 @@ impl State {
             tracing::debug!(error = %refusal(error), window = window.0, "full width refused");
         }
         let waiting_activation = toplevel.waiting_activation.take();
+        toplevel.opening = Some(DrawCause::Commit(client_number(root)));
         tracing::debug!(window = window.0, "window opened");
-        self.mark_layout_changed(Change::Animated);
+        self.mark_window_opened(Change::Animated);
         if let Some(token) = waiting_activation {
             self.activate(window, token);
         }
@@ -613,7 +620,10 @@ impl State {
         toplevel.geometry = Rectangle::default();
         toplevel.urgent = false;
         toplevel.size_asked = None;
+        toplevel.opening = None;
         self.windows.remove(&window);
+        // Neither shown nor refused, it gets no callbacks until it opens again.
+        self.hidden_window_stops_waiting(root);
         // Read now, while its toplevel lives, if no build told it opened: the build tells it
         // opened, then closed.
         let facts = self
@@ -638,7 +648,7 @@ impl State {
     /// The toplevel of `root` is gone, or its surface is: its window closes and Yuna forgets it.
     pub(crate) fn toplevel_gone(&mut self, root: &WlSurface) {
         self.close(root);
-        self.refused_window_stops_waiting(root);
+        self.hidden_window_stops_waiting(root);
         self.toplevels.remove(&root.id());
     }
 
@@ -1061,33 +1071,35 @@ impl State {
         let waiting = self
             .toplevels
             .values()
-            .filter_map(|toplevel| Some((toplevel, toplevel.refused_frames_due?)));
-        if let Some((toplevel, _)) = waiting
-            .clone()
-            .find(|(toplevel, _)| toplevel.window.is_some() || !toplevel.refused)
-        {
+            .filter_map(|toplevel| Some((toplevel, toplevel.hidden_wait?)));
+        if let Some((toplevel, _)) = waiting.clone().find(|(toplevel, _)| !toplevel.is_unseen()) {
             return Err(format!(
-                "{} counts among the refused windows waiting, but its window is {:?}, refused: {}",
+                "{} counts among the hidden windows waiting, but it is shown on {:?}, its window \
+                 is {:?}, refused: {}",
                 toplevel.wl_surface().id(),
+                toplevel.shown_on,
                 toplevel.window,
                 toplevel.refused
             ));
         }
-        if !self.refused_frames.counts(waiting.map(|(_, due)| due)) {
+        if !self.hidden_frames.holds(waiting.map(|(_, wait)| wait)) {
             return Err(
-                "the refused windows counted waiting are not the toplevels that hold a time"
+                "the hidden windows counted waiting are not the toplevels that hold a wait"
                     .to_owned(),
             );
         }
-        // Nothing else sends a refused window's frame callbacks: one not counted waits for ever.
+        // Nothing else sends a hidden window's frame callbacks: one not counted waits for ever. A
+        // mapped window's commit while an arrangement waits leaves it to the arrangement, which
+        // comes while an output is left.
+        let arrangement_comes = self.layout_dirty && !self.outputs.is_empty();
         if let Some(toplevel) = self.toplevels.values().find(|toplevel| {
-            toplevel.window.is_none()
-                && toplevel.refused
-                && toplevel.refused_frames_due.is_none()
+            toplevel.is_unseen()
+                && (toplevel.refused || !arrangement_comes)
+                && toplevel.hidden_wait.is_none()
                 && waits_for_frame(&self.window_trees(toplevel.wl_surface()))
         }) {
             return Err(format!(
-                "{} is refused and waits for frame callbacks, but is not counted waiting",
+                "{} is hidden and waits for frame callbacks, but is not counted waiting",
                 toplevel.wl_surface().id()
             ));
         }

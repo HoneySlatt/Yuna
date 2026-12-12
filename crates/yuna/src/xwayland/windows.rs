@@ -123,6 +123,9 @@ pub(super) struct X11Server {
     /// XWayland's scale, S, fixed for its life.
     pub(super) scale: f64,
     pub(super) windows: HashMap<Window, X11Window>,
+    /// How many of `windows` each X11 client has, by its base: the rest auditor names a client
+    /// while it has one (`rest.rs`).
+    windows_of_client: HashMap<u32, usize>,
     /// Which surface each of its windows is drawn into.
     pub(super) pairing: Pairing<WlSurface>,
     /// The window last given the X input focus.
@@ -581,6 +584,7 @@ impl State {
                 seat,
                 scale,
                 windows: HashMap::new(),
+                windows_of_client: HashMap::new(),
                 pairing: Pairing::default(),
                 focused: None,
                 stacking: Vec::new(),
@@ -617,6 +621,7 @@ impl State {
         let Some(gone) = self.x11.servers.remove(&server) else {
             return;
         };
+        self.rest.xwayland_gone(server);
         if gone
             .windows
             .values()
@@ -637,11 +642,32 @@ impl State {
         }
     }
 
+    /// Names to the rest auditor the X11 client behind `event`, posted by Xwayland `server`'s
+    /// manager: the client whose window it is of, its process as the manager read it when the
+    /// window was made (ADR-0155). An event of no window Yuna knows stays its seat's alone.
+    fn name_x11_wake(&mut self, server: u64, event: &ManagerEvent) {
+        let Some(record) = self.x11.servers.get(&server) else {
+            return;
+        };
+        let behind = match event {
+            ManagerEvent::Created { client, pid, .. } => Some((*client, *pid)),
+            other => other
+                .window()
+                .and_then(|window| record.windows.get(&window))
+                .map(|x11_window| (x11_window.client, x11_window.pid)),
+        };
+        if let Some((client, pid)) = behind {
+            let seat = record.seat;
+            self.rest.x11_client_woke(server, client, seat, pid);
+        }
+    }
+
     /// What Xwayland `server`'s manager posted of its windows.
     pub(crate) fn x11_event(&mut self, server: u64, event: ManagerEvent) {
         if !self.x11.has_server(server) {
             return;
         }
+        self.name_x11_wake(server, &event);
         match event {
             ManagerEvent::Created {
                 window,
@@ -652,6 +678,7 @@ impl State {
                 properties,
             } => {
                 if let Some(record) = self.x11.servers.get_mut(&server) {
+                    *record.windows_of_client.entry(client).or_default() += 1;
                     record.windows.insert(
                         window,
                         X11Window {
@@ -1212,6 +1239,15 @@ impl State {
             return;
         };
         let removed = record.windows.remove(&window);
+        if let Some(client) = removed.as_ref().map(|x11_window| x11_window.client)
+            && let Some(left) = record.windows_of_client.get_mut(&client)
+        {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                record.windows_of_client.remove(&client);
+                self.rest.x11_client_gone(server, client);
+            }
+        }
         let waited = removed
             .as_ref()
             .is_some_and(|x11_window| x11_window.waits.waiting());

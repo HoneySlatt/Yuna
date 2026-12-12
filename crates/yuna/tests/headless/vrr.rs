@@ -480,3 +480,64 @@ fn an_output_switched_to_vrr_and_back_presents_as_its_new_mode_from_each_change(
     );
     assert_rests(&mut compositor);
 }
+
+/// A refresh armed for a callback asked without a buffer, paced, then aimed again sooner by a
+/// buffer, is one frame: its id, taken when it was first armed, is kept, and its record tells
+/// both times, the commit among its causes and the refresh it was shown at (ADR-0155).
+#[test]
+fn a_refresh_aimed_again_keeps_its_frame_id() {
+    use yuna::rest::Cause;
+    use yuna::{FrameOutcome, OWNER_SEAT, PageLimits};
+    let limits = PageLimits {
+        frames: 64,
+        records: 256,
+    };
+    let output = yuna_types::OutputId(1);
+    let mut compositor = compositor(true);
+    let mut client = Client::connect(&mut compositor);
+    let window = mapped(&mut compositor, &mut client);
+    compositor
+        .advance(Duration::from_secs(1))
+        .expect("the clock moves");
+    answers_to_empty_callbacks(&mut compositor, &mut client, window, 1);
+    let before = compositor
+        .frames(OWNER_SEAT, output, u64::MAX, limits)
+        .expect("the owner's output")
+        .next;
+    let first_armed = compositor.now();
+    client.request_frame(window);
+    client.commit(window);
+    client.roundtrip(&mut compositor);
+    let paced = compositor.next_deadline().expect("a paced refresh");
+    compositor
+        .advance((paced - compositor.now()) / 2)
+        .expect("the clock moves");
+
+    let ready = compositor.now();
+    client.attach(window, 400, 300, BLUE);
+    client.commit(window);
+    client.roundtrip(&mut compositor);
+    run_armed_deadlines(&mut compositor);
+    let page = compositor
+        .frames(OWNER_SEAT, output, before, limits)
+        .expect("the owner's output");
+    let [frame] = page.frames.as_slice() else {
+        panic!("one frame: {page:?}");
+    };
+    assert_eq!(frame.armed, first_armed);
+    assert_eq!(frame.ran, ready);
+    assert!(frame.ran < paced);
+    assert_eq!(frame.outcome, FrameOutcome::Drawn);
+    assert!(frame.causes.contains(Cause::Commit), "{frame:?}");
+    assert_eq!(frame.presented.map(|at| at.at), Some(ready + BLANK));
+    // The two commits it covers: the callback alone, which brought nothing, then the buffer.
+    let content: Vec<bool> = page.commits.iter().map(|commit| commit.content).collect();
+    assert_eq!(content, vec![false, true]);
+    let earlier = compositor
+        .frames(OWNER_SEAT, output, before - 1, limits)
+        .expect("the owner's output");
+    assert_ne!(earlier.frames[0].id, frame.id);
+    // Another seat's read of the owner's output is refused.
+    let agent = compositor.add_seat().expect("an agent's seat");
+    assert!(compositor.frames(agent, output, 0, limits).is_err());
+}

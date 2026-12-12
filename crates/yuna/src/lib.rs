@@ -35,6 +35,7 @@ mod dbus;
 mod dialog;
 mod dmabuf;
 mod events;
+mod frame_record;
 mod frames;
 mod input;
 mod keymap;
@@ -75,13 +76,17 @@ pub use compositor::{
 };
 #[doc(hidden)]
 pub use compositor::{ClientKey, Waker};
+pub use frame_record::{
+    CommitRecord, FrameId, FrameOutcome, FramePage, FrameRecord, InputDevice, InputKind,
+    InputRecord, KEPT_COMMITS, KEPT_FRAMES, KEPT_INPUTS, PageLimits,
+};
 pub use frames::HIDDEN_FRAME_INTERVAL;
 pub use input::{
     BUTTON_BACK, BUTTON_FORWARD, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, MAX_HELD_BUTTONS,
     MAX_HELD_KEYS, MAX_SCROLL_STEPS, MAX_TYPED, PointerDescription,
 };
 pub use keymap::{KeyboardLayout, MAX_LAYOUT_NAME};
-pub use output::{InvalidOutput, MAX_OUTPUTS, OutputMode, RETIRED_GLOBAL_LIFETIME};
+pub use output::{InvalidOutput, MAX_OUTPUTS, OutputMode, RETIRED_GLOBAL_LIFETIME, RefreshAt};
 pub use popups::{MAX_POPUP_DEPTH, MAX_POPUPS_PER_WINDOW};
 pub use process::raise_open_files_limit;
 pub use render::Device;
