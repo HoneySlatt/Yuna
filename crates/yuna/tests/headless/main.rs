@@ -12,6 +12,9 @@
     reason = "a test's threads are not Yuna's tasks (ADR-0152)"
 )]
 
+#[path = "../common/tool_result.rs"]
+mod tool_result;
+
 mod activation;
 mod capture_client;
 mod captures;

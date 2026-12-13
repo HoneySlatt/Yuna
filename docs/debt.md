@@ -437,8 +437,9 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   ring: `spawn log` reads them in order, the file's path does not. `spawn log`'s text is lossy
   UTF-8 cut at byte offsets: a character split at a read's edge shows as replacement
   characters. 1 MiB of control characters, a terminal's colour codes for one, makes a reply of
-  about 13 MiB, each escaped as six bytes and given twice. Paid at Stage 2a, M2.18b (replies
-  bounded, other clients), when replies are bounded in bytes.
+  about 7 MiB, each escaped as six bytes, then seven in the result's text block
+  ([ADR-0178](adr/0178-a-tools-result-given-once-in-content.md)). Paid at Stage 2a, M2.18b
+  (replies bounded, other clients), when replies are bounded in bytes.
 - `events` tells what the compositor builds from marks at its change points
   ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)),
   reading the windows marked alone. What stays:

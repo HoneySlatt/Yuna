@@ -120,7 +120,8 @@ impl Mcp {
     }
 }
 
-/// The structured result of `tool`'s `reply`, or why there is none.
+/// The JSON result of `tool`'s `reply`, or why there is none: its text block, which every build
+/// gives, parsed (ADR-0178 gave it once, as that text alone).
 fn result_of(tool: &str, reply: &Value) -> Result<Value, CallError> {
     if let Some(error) = reply.get("error") {
         return Err(CallError::Failed(format!("{tool}: {error}")));
@@ -139,10 +140,13 @@ fn result_of(tool: &str, reply: &Value) -> Result<Value, CallError> {
             None => CallError::Failed(format!("{tool}: {text}")),
         });
     }
-    result
-        .get("structuredContent")
-        .cloned()
-        .ok_or_else(|| CallError::Failed(format!("{tool}: a result without structuredContent")))
+    let text = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CallError::Failed(format!("{tool}: a result without a text block")))?;
+    serde_json::from_str(text).map_err(|error| {
+        CallError::Failed(format!("{tool}: a result whose text is not JSON: {error}"))
+    })
 }
 
 /// The room in `clock advance`'s refusal: "… it may advance by <n> ns now".
@@ -157,8 +161,13 @@ mod tests {
 
     #[test]
     fn a_result_its_error_and_the_clocks_refusal_are_told_apart() {
-        let done = json!({"id": 1, "result": {"isError": false, "structuredContent": {"a": 1}}});
+        let done = json!({"id": 1, "result": {"isError": false, "content": [{"type": "text",
+            "text": "{\"a\":1}"}]}});
         assert_eq!(result_of("t", &done), Ok(json!({"a": 1})));
+        // A build before ADR-0178 gave the same JSON in `structuredContent` too: the text is read.
+        let both = json!({"id": 1, "result": {"isError": false, "structuredContent": {"a": 1},
+            "content": [{"type": "text", "text": "{\"a\":1}"}]}});
+        assert_eq!(result_of("t", &both), Ok(json!({"a": 1})));
         let refused = json!({"id": 1, "result": {"isError": true, "content": [{"type": "text",
             "text": "the clock never runs ahead of real time: it may advance by 1200 ns now"}]}});
         assert_eq!(result_of("clock", &refused), Err(CallError::TooEarly(1200)));

@@ -27,41 +27,42 @@ use crate::mcp::protocol::{self, Revision};
 use crate::rest::{Cause, RestCounts, Source};
 use crate::{CaptureMapping, CapturedFrame, FramePage, InputDevice, RefreshAt};
 
-/// A tool's result.
+/// A tool's result, given once, in `content`
+/// ([ADR-0178](../../../../../docs/adr/0178-a-tools-result-given-once-in-content.md)).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolResult {
-    /// The result, or none for a failure.
-    structured: Option<Value>,
     /// What the model reads: the result as JSON, or the failure.
     text: String,
     /// A PNG image in base64, given after the text.
     image: Option<String>,
+    /// Whether it tells a failure.
+    failed: bool,
 }
 
 impl ToolResult {
     /// A result.
-    pub fn done(structured: Value) -> ToolResult {
+    pub fn done(json: Value) -> ToolResult {
         ToolResult {
-            text: structured.to_string(),
-            structured: Some(structured),
+            text: json.to_string(),
             image: None,
+            failed: false,
         }
     }
 
     /// A result with a PNG image, in base64.
-    pub fn done_with_image(structured: Value, png_base64: String) -> ToolResult {
+    pub fn done_with_image(json: Value, png_base64: String) -> ToolResult {
         ToolResult {
             image: Some(png_base64),
-            ..ToolResult::done(structured)
+            ..ToolResult::done(json)
         }
     }
 
     /// A failure, with what went wrong.
     pub fn failed(reason: impl Into<String>) -> ToolResult {
         ToolResult {
-            structured: None,
             text: reason.into(),
             image: None,
+            failed: true,
         }
     }
 
@@ -73,10 +74,7 @@ impl ToolResult {
             content.push(json!({ "type": "image", "data": data, "mimeType": "image/png" }));
         }
         body.insert("content".to_owned(), Value::Array(content));
-        body.insert("isError".to_owned(), json!(self.structured.is_none()));
-        if let Some(structured) = self.structured {
-            body.insert("structuredContent".to_owned(), structured);
-        }
+        body.insert("isError".to_owned(), json!(self.failed));
         protocol::result(revision, body)
     }
 }
@@ -451,9 +449,9 @@ pub struct ClipboardData {
 /// data, as text when it is UTF-8 with no control character but tab, newline and carriage
 /// return, else in base64 with `base64` true, and its length in bytes. Data cut inside a
 /// character, by `max_bytes` or the time limit, is text up to that character. JSON writes each
-/// other control character in six bytes, `\u00XX`, and the reply gives the data twice, the
-/// second escaped again: as text, a byte of them would take 13 in the reply, against 8/3 in
-/// base64 ([`MAX_CLIPBOARD_BYTES`](super::MAX_CLIPBOARD_BYTES)).
+/// other control character in six bytes, `\u00XX`, and the reply's text block escapes the
+/// result's JSON again: as text, a byte of them would take 7 in the reply, against 4/3 in base64
+/// ([`MAX_CLIPBOARD_BYTES`](super::MAX_CLIPBOARD_BYTES)).
 pub fn clipboard_json(mime_types: &[String], data: Option<&ClipboardData>) -> Value {
     let Some(data) = data else {
         return json!({

@@ -22,9 +22,7 @@ fn small_seat(mcp: &mut Mcp) -> u64 {
         json!({"action": "create", "width": 640, "height": 480, "rate": 60, "scale": 1}),
     );
     assert_eq!(created["isError"], json!(false), "{created}");
-    created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle")
+    created["json"]["seat"].as_u64().expect("a handle")
 }
 
 /// Runs the loop until nothing is armed: the seat's first frame, and what follows it, drawn.
@@ -153,7 +151,7 @@ fn at_rest_a_second_names_nothing_woken_and_nothing_drawn() {
     let began = Instant::now();
     let rested = mcp.call("rest", json!({"seat": seat, "wait_ms": 1000}));
     assert!(began.elapsed() >= Duration::from_secs(1), "{rested}");
-    let rested = &rested["structuredContent"];
+    let rested = &rested["json"];
     assert_eq!(named(rested), nothing_named(), "{rested}");
     assert_eq!(rested["seat"], json!(seat));
     assert_eq!(rested["wait_ms"], json!(1000));
@@ -161,11 +159,11 @@ fn at_rest_a_second_names_nothing_woken_and_nothing_drawn() {
     let now = rested["now_ns"].as_u64().expect("a time");
     assert!(now >= since + 1_000_000_000, "{rested}");
 
-    let everyone = mcp.call("rest", json!({"wait_ms": 1000}))["structuredContent"].clone();
+    let everyone = mcp.call("rest", json!({"wait_ms": 1000}))["json"].clone();
     assert_eq!(named(&everyone), nothing_named(), "{everyone}");
     assert_eq!(everyone["seat"], Value::Null);
 
-    let started = mcp.call("rest", json!({}))["structuredContent"].clone();
+    let started = mcp.call("rest", json!({}))["json"].clone();
     assert_eq!(started["wait_ms"], Value::Null);
     assert!(wakes_of(&started, "mcp_input") >= 4, "{started}");
     assert!(wakes_of(&started, "waiting_call") >= 2, "{started}");
@@ -216,7 +214,7 @@ fn a_client_that_animates_is_named_with_its_commits_as_the_frames_cause() {
         }
         std::thread::sleep(Duration::from_millis(1));
     };
-    let window_counts = &reply["result"]["structuredContent"];
+    let window_counts = &crate::tool_result::result_json(&reply["result"]).clone();
     let clients = window_counts["clients"].as_array().expect("clients");
     assert_eq!(clients.len(), 1, "{window_counts}");
     let named = &clients[0];
@@ -257,10 +255,10 @@ fn a_waiting_calls_timer_is_named_and_the_rest_calls_own_left_out() {
     send_rest(&mut mcp, 801, json!({"wait_ms": 1000}));
     let timed_out = mcp.reply_to(800);
     assert_eq!(
-        timed_out["result"]["structuredContent"]["timed_out"],
+        crate::tool_result::result_json(&timed_out["result"])["timed_out"],
         json!(true)
     );
-    let window_counts = mcp.reply_to(801)["result"]["structuredContent"].clone();
+    let window_counts = crate::tool_result::result_json(&mcp.reply_to(801)["result"]).clone();
     assert_eq!(
         named(&window_counts),
         json!({

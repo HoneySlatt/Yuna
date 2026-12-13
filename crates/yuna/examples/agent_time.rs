@@ -34,6 +34,8 @@
 )]
 
 mod common;
+#[path = "common/tool_result.rs"]
+mod tool_result;
 #[path = "common/vkcube_environment.rs"]
 mod vkcube_environment;
 
@@ -127,7 +129,7 @@ fn measure(run: &Run, options: &Options) -> Result<(), String> {
         options.output,
         if options.gpu { "--gpu" } else { "llvmpipe" }
     );
-    let seat = yuna.call("seat", json!({"action": "create"}))?["structuredContent"]["seat"]
+    let seat = tool_result::result_json(&yuna.call("seat", json!({"action": "create"}))?)?["seat"]
         .as_u64()
         .ok_or("no seat")?;
 
@@ -164,7 +166,7 @@ fn measure(run: &Run, options: &Options) -> Result<(), String> {
     let deadline = Instant::now() + PATIENCE;
     loop {
         let listed = yuna.call("windows", json!({"seat": seat}))?;
-        let shown = listed["structuredContent"]["windows"]
+        let shown = tool_result::result_json(&listed)?["windows"]
             .as_array()
             .map_or(0, |windows| {
                 windows.iter().filter(|w| !w["rect"].is_null()).count()

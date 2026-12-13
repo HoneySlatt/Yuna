@@ -1009,7 +1009,7 @@ fn windows_calls_that_wait_read_each_window_once_a_round() {
     let mut answered: Vec<u64> = Vec::new();
     for _ in 0..10 {
         for reply in mcp.replies() {
-            let windows = &reply["result"]["structuredContent"]["windows"];
+            let windows = &crate::tool_result::result_json(&reply["result"])["windows"].clone();
             assert_eq!(windows.as_array().map(Vec::len), Some(1), "{reply}");
             assert_eq!(windows[0]["app_id"], json!("org.example.Late"), "{reply}");
             answered.push(reply["id"].as_u64().expect("an id"));

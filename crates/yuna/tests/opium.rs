@@ -50,6 +50,8 @@ mod folders;
 mod mcp_client;
 #[path = "common/rest.rs"]
 mod rest;
+#[path = "common/tool_result.rs"]
+mod tool_result;
 #[path = "common/yuna_run.rs"]
 mod yuna_run;
 
@@ -174,7 +176,7 @@ fn opium_story() -> Result<String, String> {
             }),
         )
         .map_err(failure)?;
-    if clicked["structuredContent"]["pointer"]["window"] != window["id"] {
+    if clicked["json"]["pointer"]["window"] != window["id"] {
         return Err(failure(format!(
             "the click was not on its window: {clicked}"
         )));
@@ -464,7 +466,7 @@ impl Yuna {
     /// Creates an agent's seat with `arguments`, and gives its handle.
     fn create_seat(&self, arguments: Value) -> Result<u64, String> {
         let created = self.call("seat", arguments)?;
-        created["structuredContent"]["seat"]
+        created["json"]["seat"]
             .as_u64()
             .ok_or_else(|| format!("no handle in {created}"))
     }
@@ -492,7 +494,7 @@ impl Yuna {
             "spawn",
             json!({"action": "start", "seat": seat, "command": command, "env": env}),
         )?;
-        let program = &started["structuredContent"]["program"];
+        let program = &started["json"]["program"];
         Ok(Program {
             id: program["id"].as_u64().ok_or("no program id")?,
             log: PathBuf::from(program["log"].as_str().ok_or("no log")?),
@@ -507,7 +509,7 @@ impl Yuna {
             "windows",
             json!({"seat": seat, "app_id": "opium", "wait_ms": wait_ms}),
         )?;
-        let window = found["structuredContent"]["windows"][0].clone();
+        let window = found["json"]["windows"][0].clone();
         if window.is_null() {
             return Err(format!("no window of opium in {wait_ms} ms"));
         }
@@ -529,7 +531,7 @@ impl Yuna {
             .ok_or_else(|| format!("no image in {captured}"))?;
         Ok(Captured {
             png: decode_base64(data)?,
-            id: captured["structuredContent"]["capture"]
+            id: captured["json"]["capture"]
                 .as_u64()
                 .ok_or_else(|| format!("no capture id in {captured}"))?,
         })
@@ -581,7 +583,7 @@ impl Yuna {
     /// Whether `program` of `seat` still runs, as `spawn list` says.
     fn program_runs(&self, seat: u64, program: &Program) -> Result<bool, String> {
         let listed = self.call("spawn", json!({"action": "list", "seat": seat}))?;
-        Ok(listed["structuredContent"]["programs"]
+        Ok(listed["json"]["programs"]
             .as_array()
             .into_iter()
             .flatten()
@@ -594,7 +596,7 @@ impl Yuna {
             "spawn",
             json!({"action": "log", "seat": seat, "program": program.id}),
         )?;
-        read["structuredContent"]["text"]
+        read["json"]["text"]
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| format!("no text in {read}"))
@@ -604,7 +606,7 @@ impl Yuna {
     /// which it ended and which still run.
     fn close_seat(&self, seat: u64) -> Result<Value, String> {
         let closed = self.call("seat", json!({"action": "close", "seat": seat}))?;
-        Ok(closed["structuredContent"].clone())
+        Ok(closed["json"].clone())
     }
 
     /// Opium's home: its settings, caches and data, in this Yuna's folder.

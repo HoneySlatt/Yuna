@@ -2,8 +2,10 @@
 //! ([ADR-0033](../../../../../docs/adr/0033-the-mcp-server.md)). What each does is in the
 //! server's modules (`../mod.rs` names them).
 //!
-//! Each tool that does several things takes an `action`. A result is a JSON object, given both
-//! as `structuredContent` and as text, which MCP asks for clients that read text alone; a failure
+//! Each tool that does several things takes an `action`. A result is a JSON object, given once,
+//! as a text block of `content`, a capture's image after it, never as `structuredContent`, so
+//! that every client gives its model the same
+//! ([ADR-0178](../../../../../docs/adr/0178-a-tools-result-given-once-in-content.md)); a failure
 //! is a text with `isError`, which the model reads and may correct.
 //!
 //! The tools' contract with the client is in three layers, a module each:
@@ -66,12 +68,12 @@ pub const DEFAULT_LOG_READ: u64 = 64 << 10;
 /// How many bytes of a log `spawn log` gives at most.
 pub const MAX_LOG_READ: u64 = 1 << 20;
 
-/// The most bytes of data `clipboard get` gives: 1 MiB. Its reply gives it twice, in its
-/// structured content and in its text, the structured content's JSON escaped again: data in
-/// base64 takes 4/3 of its bytes each time, about 2.7 MiB in all; text holds no control
-/// character JSON writes in six bytes, `\u00XX`, which goes in base64 (`clipboard_json`), so
-/// that a byte takes 6 at most, a quote or a backslash escaped once then twice: 6 MiB, under
-/// the replies that may wait ([`MAX_QUEUED_OUTPUT`](super::MAX_QUEUED_OUTPUT)), 16 MiB.
+/// The most bytes of data `clipboard get` gives: 1 MiB. Its reply gives it once, in its text
+/// block, the result's JSON escaped again as a string: data in base64 takes 4/3 of its bytes;
+/// text holds no control character JSON writes in six bytes, `\u00XX`, which goes in base64
+/// (`clipboard_json`), so that a byte takes 4 at most, a quote or a backslash escaped once then
+/// twice: 4 MiB, under the replies that may wait ([`MAX_QUEUED_OUTPUT`](super::MAX_QUEUED_OUTPUT)),
+/// 16 MiB.
 pub const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
 
 /// The most bytes of text `clipboard set` takes: 256 KiB, a quarter of a request's line
@@ -795,15 +797,24 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_has_no_structured_content() {
+    fn a_result_is_given_once_in_content() {
         let failed = ToolResult::failed("no").into_result(Revision::Legacy);
         assert_eq!(failed["isError"], json!(true));
-        assert!(failed.get("structuredContent").is_none());
+        assert_eq!(failed["content"], json!([{"type": "text", "text": "no"}]));
         let done = ToolResult::done(json!({"a": 1})).into_result(Revision::Modern);
         assert_eq!(done["isError"], json!(false));
-        assert_eq!(done["structuredContent"], json!({"a": 1}));
-        assert_eq!(done["content"][0]["text"], json!("{\"a\":1}"));
+        assert_eq!(
+            done["content"],
+            json!([{"type": "text", "text": "{\"a\":1}"}])
+        );
         assert_eq!(done["resultType"], json!("complete"));
+        let image = ToolResult::done_with_image(json!({"a": 1}), "iVBO".to_owned())
+            .into_result(Revision::Modern);
+        assert_eq!(image["content"][1]["type"], json!("image"));
+        assert_eq!(image["content"][1]["data"], json!("iVBO"));
+        for result in [failed, done, image] {
+            assert!(result.get("structuredContent").is_none(), "{result}");
+        }
     }
 
     #[test]

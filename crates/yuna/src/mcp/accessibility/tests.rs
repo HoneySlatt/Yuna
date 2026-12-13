@@ -549,7 +549,7 @@ fn a_program_on_the_bus_speaks_for_its_own_connection_alone() {
     let found = bus.find("press", &mut [&mut toolkit, &mut rogue]);
     assert_eq!(found["isError"], json!(false), "{found}");
     assert_eq!(
-        found["structuredContent"]["nodes"][0]["name"],
+        text_json(&found)["nodes"][0]["name"],
         json!("Press me"),
         "{found}"
     );
@@ -591,7 +591,7 @@ fn a_node_at_the_buss_reserved_path_costs_that_node_alone() {
 
     let found = bus.find("press", &mut [&mut toolkit]);
     assert_eq!(found["isError"], json!(false), "{found}");
-    let found = &found["structuredContent"];
+    let found = text_json(&found);
     assert_eq!(found["nodes"][0]["name"], json!("Press me"), "{found}");
     assert_eq!(found["apps"][0]["status"], json!("complete"), "{found}");
     assert!(bus.ended.is_empty(), "{:?}", bus.ended);
@@ -628,4 +628,10 @@ fn a_connection_whose_second_source_fails_leaves_yuna_at_rest() {
         );
         assert!(!bus.accessibility.has_work());
     }
+}
+
+/// The JSON of a call's result, given once, as its text block (ADR-0178).
+fn text_json(result: &Value) -> Value {
+    let text = result["content"][0]["text"].as_str().expect("a text block");
+    serde_json::from_str(text).expect("the text is JSON")
 }

@@ -1126,7 +1126,7 @@ impl AnimatedMcp {
                 let line: Vec<u8> = self.read.drain(..=end).collect();
                 let reply: Value = serde_json::from_slice(&line).expect("a reply is one JSON line");
                 if reply["id"] == json!(id) {
-                    return reply["result"].clone();
+                    return crate::tool_result::with_json(reply["result"].clone());
                 }
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -1141,9 +1141,7 @@ impl AnimatedMcp {
 fn mcp_windows_gives_the_drawn_rectangle_the_place_and_the_motions_end() {
     let mut mcp = AnimatedMcp::new();
     let created = mcp.call("seat", json!({"action": "create"}));
-    let seat = created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle");
+    let seat = created["json"]["seat"].as_u64().expect("a handle");
     let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
     for colour in [RED, GREEN, BLUE] {
         open(mcp.server.compositor(), &mut client, colour);
@@ -1151,7 +1149,7 @@ fn mcp_windows_gives_the_drawn_rectangle_the_place_and_the_motions_end() {
     settle_past_the_end(mcp.server.compositor(), |compositor| {
         client.roundtrip(compositor)
     });
-    let second = |result: &Value| result["structuredContent"]["windows"][1].clone();
+    let second = |result: &Value| result["json"]["windows"][1].clone();
     let at_rest = second(&mcp.call("windows", json!({"seat": seat})));
     assert_eq!(at_rest["rect"], at_rest["place"]);
     assert_eq!(at_rest["motion_ends_ns"], Value::Null);

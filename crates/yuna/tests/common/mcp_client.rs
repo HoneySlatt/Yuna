@@ -40,8 +40,8 @@ impl McpClient {
         }
     }
 
-    /// Calls an MCP tool and gives its result, or what it refused, or that it did not reply in
-    /// `patience`.
+    /// Calls an MCP tool and gives its result, its JSON parsed under `json`, or what it refused,
+    /// or that it did not reply in `patience`.
     pub fn call(&self, tool: &str, arguments: Value, patience: Duration) -> Result<Value, String> {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
@@ -68,7 +68,7 @@ impl McpClient {
             if reply["id"] == json!(id) {
                 let result = reply["result"].clone();
                 if result["isError"] == json!(false) {
-                    return Ok(result);
+                    return Ok(crate::tool_result::with_json(result));
                 }
                 return Err(format!("{tool} {arguments} failed: {reply}"));
             }

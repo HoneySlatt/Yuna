@@ -558,7 +558,7 @@ fn the_layout_changes_through_mcp() {
     client.client.commit(window);
     client.roundtrip(mcp.server.compositor());
     let found = mcp.call("windows", json!({"seat": a, "wait_ms": 5_000}));
-    let id = found["structuredContent"]["windows"][0]["id"].clone();
+    let id = found["json"]["windows"][0]["id"].clone();
     mcp.call(
         "pointer",
         json!({"action": "click", "seat": a, "x": 26, "y": 26}),
@@ -569,10 +569,10 @@ fn the_layout_changes_through_mcp() {
         json!({"action": "layout", "seat": a, "layout": "us,ru",
             "options": "grp:alt_shift_toggle"}),
     );
-    let call = changed["structuredContent"]["call"].clone();
+    let call = changed["json"]["call"].clone();
     assert!(call.is_u64(), "{changed}");
     assert_eq!(
-        changed["structuredContent"],
+        changed["json"],
         json!({"keyboard_window": id, "text_field": false, "layout": "us,ru", "variant": "",
             "options": "grp:alt_shift_toggle", "call": call}),
         "{changed}"

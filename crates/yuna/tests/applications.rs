@@ -79,6 +79,8 @@ mod dies_with_test;
 mod mcp_client;
 #[path = "common/rest.rs"]
 mod rest;
+#[path = "common/tool_result.rs"]
+mod tool_result;
 #[path = "common/xauthority.rs"]
 mod xauthority;
 #[path = "common/yuna_run.rs"]
@@ -341,7 +343,7 @@ fn mpv_declares(hdr: bool, options: &[&str], declared: &Value) -> Result<String,
     let listed = yuna
         .call("windows", json!({"seat": seat, "colour": true}))
         .map_err(failure)?;
-    let colours = &listed["structuredContent"]["windows"][0]["colours"];
+    let colours = &listed["json"]["windows"][0]["colours"];
     if colours != declared {
         let log = fs::read_to_string(&mpv.log).unwrap_or_default();
         let wayland: Vec<&str> = log
@@ -737,7 +739,7 @@ fn both_windows(yuna: &Yuna, seat: u64) -> Result<Vec<Value>, String> {
     let deadline = Instant::now() + PATIENCE;
     loop {
         let found = yuna.call("windows", json!({"seat": seat}))?;
-        let windows = found["structuredContent"]["windows"]
+        let windows = found["json"]["windows"]
             .as_array()
             .cloned()
             .unwrap_or_default();
@@ -1261,7 +1263,7 @@ fn interface_story() -> Result<String, String> {
     yuna.wait_for_frames().map_err(failure)?;
     let keyboard = |yuna: &Yuna| {
         yuna.call("keyboard", json!({"action": "get", "seat": seat}))
-            .map(|got| got["structuredContent"]["text_field"] == json!(true))
+            .map(|got| got["json"]["text_field"] == json!(true))
     };
     if keyboard(&yuna).map_err(failure)? {
         return Err(failure("a field was enabled before the click".to_owned()));
@@ -1551,7 +1553,7 @@ impl Yuna {
     /// Creates an agent's seat through MCP with `arguments`, `action` among them.
     fn create_seat_with(&mut self, arguments: Value) -> Result<u64, String> {
         let created = self.call("seat", arguments)?;
-        let seat = &created["structuredContent"];
+        let seat = &created["json"];
         self.socket = PathBuf::from(seat["socket"].as_str().ok_or("no socket")?);
         seat["seat"].as_u64().ok_or_else(|| "no handle".to_owned())
     }
@@ -1577,7 +1579,7 @@ impl Yuna {
             "spawn",
             json!({"action": "start", "seat": seat, "command": command, "env": env}),
         )?;
-        let program = &started["structuredContent"]["program"];
+        let program = &started["json"]["program"];
         Ok(Program {
             id: program["id"].as_u64().ok_or("no program id")?,
             log: PathBuf::from(program["log"].as_str().ok_or("no log")?),
@@ -1590,7 +1592,7 @@ impl Yuna {
             "windows",
             json!({"seat": seat, "wait_ms": PATIENCE.as_millis().min(50_000)}),
         )?;
-        let window = found["structuredContent"]["windows"][0].clone();
+        let window = found["json"]["windows"][0].clone();
         if window.is_null() {
             return Err(format!("no window in {} s", PATIENCE.as_secs()));
         }
@@ -1677,7 +1679,7 @@ impl Yuna {
             .and_then(|image| image["data"].as_str())
             .ok_or_else(|| format!("no image in {captured}"))?;
         let png = decode_base64(data)?;
-        let mapping = &captured["structuredContent"];
+        let mapping = &captured["json"];
         let file = format!("capture-{}-{}.png", arguments["seat"], mapping["capture"]);
         fs::write(self.folder.join(&file), &png).map_err(|error| format!("{file}: {error}"))?;
         let number = |name: &str| {
@@ -1739,7 +1741,7 @@ impl Yuna {
     /// units: `windows` gives rectangles in the space all outputs share.
     fn corner_on_output(&self, seat: u64, window: &Value) -> Result<(f64, f64), String> {
         let listed = self.call("outputs", json!({"action": "list", "seat": seat}))?;
-        let output = listed["structuredContent"]["outputs"]
+        let output = listed["json"]["outputs"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1771,7 +1773,7 @@ impl Yuna {
                 "rate": 60, "scale": scale,
             }),
         )?;
-        let output = &added["structuredContent"]["output"]["id"];
+        let output = &added["json"]["output"]["id"];
         let workspace = "moved";
         self.call(
             "workspaces",
@@ -1790,7 +1792,7 @@ impl Yuna {
         )?;
         self.wait_until_quiet(QUIET, PATIENCE)?;
         let listed = self.call("windows", json!({"seat": seat}))?;
-        let moved = listed["structuredContent"]["windows"][0].clone();
+        let moved = listed["json"]["windows"][0].clone();
         if moved["output"] != *output || moved["rect"].is_null() {
             return Err(format!(
                 "the window was not shown on output {output}: {moved}"
@@ -1823,7 +1825,7 @@ impl Yuna {
     /// Whether `seat`'s first window is still shown, placed on an output.
     fn window_shown(&self, seat: u64) -> Result<bool, String> {
         let listed = self.call("windows", json!({"seat": seat}))?;
-        Ok(!listed["structuredContent"]["windows"][0]["rect"].is_null())
+        Ok(!listed["json"]["windows"][0]["rect"].is_null())
     }
 
     /// Whether `program` of `seat` still runs, as `spawn list` says.
@@ -1835,7 +1837,7 @@ impl Yuna {
     /// them; null when it is not listed.
     fn listed_program(&self, seat: u64, program: &Program) -> Result<Value, String> {
         let listed = self.call("spawn", json!({"action": "list", "seat": seat}))?;
-        Ok(listed["structuredContent"]["programs"]
+        Ok(listed["json"]["programs"]
             .as_array()
             .into_iter()
             .flatten()

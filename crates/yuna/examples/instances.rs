@@ -63,6 +63,8 @@
 mod common;
 #[path = "common/load.rs"]
 mod load;
+#[path = "common/tool_result.rs"]
+mod tool_result;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -450,7 +452,7 @@ impl Started {
         let mut spawns = Vec::with_capacity(n);
         for (index, (yuna, id)) in asked.into_iter().enumerate() {
             let reply = yunas[yuna].wait(id)?;
-            let seat = reply.result["structuredContent"]["seat"]
+            let seat = tool_result::result_json(&reply.result)?["seat"]
                 .as_u64()
                 .ok_or_else(|| format!("seat create gave no seat: {}", reply.result))?;
             let output = output_of(&reply.result)?;
@@ -803,7 +805,7 @@ fn others_on_mesa(proc: &Proc, ours: &[u32], mesa: &str) -> usize {
 
 /// The id of the first output of the seat a `seat create` reply describes.
 fn output_of(result: &Value) -> Result<u64, String> {
-    result["structuredContent"]["outputs"][0]["id"]
+    tool_result::result_json(result)?["outputs"][0]["id"]
         .as_u64()
         .ok_or_else(|| format!("seat create gave no output: {result}"))
 }

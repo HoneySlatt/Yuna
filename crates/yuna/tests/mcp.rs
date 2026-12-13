@@ -18,6 +18,8 @@ mod application_environment;
 mod folders;
 #[path = "common/namespaces.rs"]
 mod namespaces;
+#[path = "common/tool_result.rs"]
+mod tool_result;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -70,11 +72,7 @@ impl Yuna {
     fn start_in(folder: PathBuf) -> Yuna {
         let mut yuna = Yuna::launch_in(folder, None, &[], &[]);
         let created = yuna.call("seat", json!({"action": "create"}));
-        assert_eq!(
-            created["structuredContent"]["seat"],
-            json!(SEAT),
-            "{created}"
-        );
+        assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
         yuna
     }
 
@@ -84,11 +82,7 @@ impl Yuna {
         let folder = test_folder(&format!("{name}-{}", mode.name()));
         let mut yuna = Yuna::launch_in(folder, None, &mode.variables(), &[]);
         let created = yuna.call("seat", json!({"action": "create"}));
-        assert_eq!(
-            created["structuredContent"]["seat"],
-            json!(SEAT),
-            "{created}"
-        );
+        assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
         yuna
     }
 
@@ -278,7 +272,7 @@ impl Yuna {
         }
     }
 
-    /// Calls a tool in 2026-07-28 and returns its result.
+    /// Calls a tool in 2026-07-28 and returns its result, its JSON parsed under `json`.
     fn call(&mut self, tool: &str, arguments: Value) -> Value {
         let id = self.send(tool, arguments);
         let until = Instant::now() + PATIENCE;
@@ -289,7 +283,7 @@ impl Yuna {
                 .recv_timeout(left)
                 .unwrap_or_else(|_| panic!("no reply to {tool}\n{}", self.log()));
             if reply["id"] == json!(id) {
-                return reply["result"].clone();
+                return tool_result::with_json(reply["result"].clone());
             }
         }
     }
@@ -371,10 +365,10 @@ fn a_clean_environment_and_the_whole_tree_ending_with_yuna(mode: Mode) {
         ]}),
     );
     assert_eq!(started["isError"], json!(false), "{started}");
-    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&started["json"]["program"], mode, &yuna.log()) {
         return;
     }
-    let program = &started["structuredContent"]["program"];
+    let program = &started["json"]["program"];
     let shell = program["pid"].as_i64().expect("a pid") as i32;
     let yuna_pid = yuna.child.id() as i32;
     let root = seat_root(yuna_pid, shell);
@@ -441,7 +435,7 @@ fn a_clean_environment_and_the_whole_tree_ending_with_yuna(mode: Mode) {
     kill_process(Pid::from_raw(shell).expect("a pid"), Signal::KILL).expect("SIGKILL is sent");
     let ended = wait_for("the shell's end", || {
         let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
-        let program = listed["structuredContent"]["programs"][0].clone();
+        let program = listed["json"]["programs"][0].clone();
         (program["state"] == json!("killed")).then_some(program)
     });
     assert_eq!(ended["signal"], json!(9));
@@ -458,15 +452,15 @@ fn a_clean_environment_and_the_whole_tree_ending_with_yuna(mode: Mode) {
         json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
     );
     assert_eq!(second["isError"], json!(false), "{second}");
-    let second_id = second["structuredContent"]["program"]["id"].clone();
+    let second_id = second["json"]["program"]["id"].clone();
     let stopped = yuna.call(
         "spawn",
         json!({"action": "stop", "seat": SEAT, "program": second_id}),
     );
-    assert_eq!(stopped["structuredContent"]["signal"], json!("SIGTERM"));
+    assert_eq!(stopped["json"]["signal"], json!("SIGTERM"));
     wait_for("the second program's end", || {
         let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
-        let program = listed["structuredContent"]["programs"][1].clone();
+        let program = listed["json"]["programs"][1].clone();
         (program["signal"] == json!(15)).then_some(())
     });
     let again = yuna.call(
@@ -520,8 +514,8 @@ fn an_agent_starts_alacritty_finds_its_window_and_types_into_it() {
         "windows",
         json!({"seat": SEAT, "app_id": "Alacritty", "wait_ms": 50_000}),
     );
-    let windows = &found["structuredContent"]["windows"];
-    let log = started["structuredContent"]["program"]["log"]
+    let windows = &found["json"]["windows"];
+    let log = started["json"]["program"]["log"]
         .as_str()
         .map(|log| fs::read_to_string(log).unwrap_or_default())
         .unwrap_or_default();
@@ -539,7 +533,7 @@ fn an_agent_starts_alacritty_finds_its_window_and_types_into_it() {
         json!({"action": "click", "seat": SEAT, "x": 400, "y": 300}),
     );
     assert_eq!(
-        clicked["structuredContent"]["pointer"]["window"], windows[0]["id"],
+        clicked["json"]["pointer"]["window"], windows[0]["id"],
         "{clicked}"
     );
     let typed_file = yuna.folder.join("typed");
@@ -549,7 +543,7 @@ fn an_agent_starts_alacritty_finds_its_window_and_types_into_it() {
         json!({"action": "type", "seat": SEAT, "text": command}),
     );
     assert_eq!(
-        typed["structuredContent"]["keyboard_window"], windows[0]["id"],
+        typed["json"]["keyboard_window"], windows[0]["id"],
         "{typed}"
     );
     wait_for("the command typed into Alacritty's shell", || {
@@ -562,7 +556,7 @@ fn an_agent_starts_alacritty_finds_its_window_and_types_into_it() {
 /// The state of program `index`, as `spawn list` gives it.
 fn program(yuna: &mut Yuna, index: usize) -> Value {
     let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
-    listed["structuredContent"]["programs"][index].clone()
+    listed["json"]["programs"][index].clone()
 }
 
 /// A program inherits no descriptor of Yuna's beyond its standard input, output and errors; its
@@ -576,11 +570,7 @@ fn a_program_gets_no_descriptor_of_yunas_a_bounded_log_and_a_group_that_stops() 
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", "ls /proc/$$/fd; true"]}),
     );
-    let log = PathBuf::from(
-        listed["structuredContent"]["program"]["log"]
-            .as_str()
-            .expect("a log"),
-    );
+    let log = PathBuf::from(listed["json"]["program"]["log"].as_str().expect("a log"));
     wait_for("the first program's end", || {
         (program(&mut yuna, 0)["state"] == json!("exited")).then_some(())
     });
@@ -641,11 +631,7 @@ fn programs_running_and_remembered_are_bounded() {
         );
         assert_eq!(started["isError"], json!(false), "{started}");
         first_log.get_or_insert_with(|| {
-            PathBuf::from(
-                started["structuredContent"]["program"]["log"]
-                    .as_str()
-                    .expect("a log"),
-            )
+            PathBuf::from(started["json"]["program"]["log"].as_str().expect("a log"))
         });
     }
     let refused = yuna.call(
@@ -671,15 +657,13 @@ fn programs_running_and_remembered_are_bounded() {
         assert_eq!(started["isError"], json!(false), "{started}");
         wait_for("a program's end", || {
             let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
-            let programs = listed["structuredContent"]["programs"].as_array()?.clone();
+            let programs = listed["json"]["programs"].as_array()?.clone();
             let running = programs.iter().filter(|p| p["state"] == json!("running"));
             (running.count() == 63).then_some(())
         });
     }
     let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
-    let programs = listed["structuredContent"]["programs"]
-        .as_array()
-        .expect("a list");
+    let programs = listed["json"]["programs"].as_array().expect("a list");
     assert_eq!(programs.len(), 128);
     assert_eq!(programs[0]["id"], json!(2));
     assert!(!first_log.exists());
@@ -767,9 +751,9 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats() {
 fn closing_a_seat_ends_its_processes_and_no_other_seats_in(mode: Mode) {
     let mut yuna = Yuna::start_contained("close", mode);
     let other = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(other["structuredContent"]["seat"], json!(3), "{other}");
+    assert_eq!(other["json"]["seat"], json!(3), "{other}");
     let socket_2 = PathBuf::from(
-        yuna.call("seat", json!({"action": "list"}))["structuredContent"]["seats"][0]["socket"]
+        yuna.call("seat", json!({"action": "list"}))["json"]["seats"][0]["socket"]
             .as_str()
             .expect("a socket")
             .to_owned(),
@@ -798,15 +782,15 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats_in(mode: Mode) {
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": ["sh", script]}),
     );
-    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&started["json"]["program"], mode, &yuna.log()) {
         return;
     }
     let log = PathBuf::from(
-        started["structuredContent"]["program"]["log"]
+        started["json"]["program"]["log"]
             .as_str()
             .unwrap_or_else(|| panic!("{started}")),
     );
-    let program = started["structuredContent"]["program"]["pid"]
+    let program = started["json"]["program"]["pid"]
         .as_i64()
         .unwrap_or_else(|| panic!("{started}")) as i32;
     let yuna_pid = yuna.child.id() as i32;
@@ -823,10 +807,8 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats_in(mode: Mode) {
         "spawn",
         json!({"action": "start", "seat": 3, "command": ["sleep", "600"]}),
     );
-    let neighbour_id = neighbour["structuredContent"]["program"]["id"].clone();
-    let neighbour = neighbour["structuredContent"]["program"]["pid"]
-        .as_i64()
-        .expect("a pid") as i32;
+    let neighbour_id = neighbour["json"]["program"]["id"].clone();
+    let neighbour = neighbour["json"]["program"]["pid"].as_i64().expect("a pid") as i32;
     let not_ours = yuna.call(
         "spawn",
         json!({"action": "stop", "seat": SEAT, "program": neighbour_id}),
@@ -841,11 +823,11 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats_in(mode: Mode) {
             "import os, time\ntry:\n    os.setpgid(0, {shell})\n    print('joined=%d' % os.getpid(), flush=True)\nexcept OSError:\n    print('refused=%d' % os.getpid(), flush=True)\ntime.sleep(600)"
         )]}),
     );
-    let joiner_pid = joiner["structuredContent"]["program"]["pid"]
+    let joiner_pid = joiner["json"]["program"]["pid"]
         .as_i64()
         .unwrap_or_else(|| panic!("{joiner}")) as i32;
     let joiner_log = PathBuf::from(
-        joiner["structuredContent"]["program"]["log"]
+        joiner["json"]["program"]["log"]
             .as_str()
             .unwrap_or_else(|| panic!("{joiner}")),
     );
@@ -873,7 +855,7 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats_in(mode: Mode) {
     let began = Instant::now();
     let closed = yuna.call("seat", json!({"action": "close", "seat": SEAT}));
     let took = began.elapsed();
-    let result = &closed["structuredContent"];
+    let result = &closed["json"];
     assert_eq!(result["closed"], json!(SEAT), "{closed}");
     let ended: Vec<i64> = result["ended"]
         .as_array()
@@ -899,11 +881,11 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats_in(mode: Mode) {
     let gone = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
     assert_eq!(gone["isError"], json!(true));
     let seats = yuna.call("seat", json!({"action": "list"}));
-    assert_eq!(seats["structuredContent"]["seats"][0]["seat"], json!(3));
+    assert_eq!(seats["json"]["seats"][0]["seat"], json!(3));
 
     // Seat 3 closed in turn ends the joiner with it.
     let closed = yuna.call("seat", json!({"action": "close", "seat": 3}));
-    let ended = &closed["structuredContent"]["ended"];
+    let ended = &closed["json"]["ended"];
     assert!(
         ended.as_array().is_some_and(|ended| {
             ended.contains(&json!(joiner)) && ended.contains(&json!(neighbour))
@@ -939,7 +921,7 @@ fn running_out_of_descriptors_pauses_a_seats_socket_and_stops_nothing() {
     let mut yuna = Yuna::start_with("descriptors", Some(96));
     let created = yuna.call("seat", json!({"action": "create"}));
     let socket = PathBuf::from(
-        created["structuredContent"]["socket"]
+        created["json"]["socket"]
             .as_str()
             .unwrap_or_else(|| panic!("{created}")),
     );
@@ -951,7 +933,7 @@ fn running_out_of_descriptors_pauses_a_seats_socket_and_stops_nothing() {
         yuna.log().contains("a seat's socket pauses").then_some(())
     });
     let listed = yuna.call("seat", json!({"action": "list"}));
-    assert_eq!(listed["structuredContent"]["seats"][0]["seat"], json!(SEAT));
+    assert_eq!(listed["json"]["seats"][0]["seat"], json!(SEAT));
     drop(flood);
     let mut client = wait_for("a new connection", || {
         std::os::unix::net::UnixStream::connect(&socket).ok()
@@ -997,11 +979,7 @@ fn a_panic_of_the_state_ends_every_program_and_removes_the_folder_in(mode: Mode)
     variables.extend(mode.variables());
     let mut yuna = Yuna::launch(&format!("panic-{}", mode.name()), None, &variables);
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(
-        created["structuredContent"]["seat"],
-        json!(SEAT),
-        "{created}"
-    );
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
     let started = yuna.call(
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": [
@@ -1011,15 +989,11 @@ fn a_panic_of_the_state_ends_every_program_and_removes_the_folder_in(mode: Mode)
         ]}),
     );
     assert_eq!(started["isError"], json!(false), "{started}");
-    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&started["json"]["program"], mode, &yuna.log()) {
         return;
     }
-    let log = PathBuf::from(
-        started["structuredContent"]["program"]["log"]
-            .as_str()
-            .expect("a log"),
-    );
-    let program = started["structuredContent"]["program"]["pid"]
+    let log = PathBuf::from(started["json"]["program"]["log"].as_str().expect("a log"));
+    let program = started["json"]["program"]["pid"]
         .as_i64()
         .unwrap_or_else(|| panic!("{started}")) as i32;
     let yuna_pid = yuna.child.id() as i32;
@@ -1064,7 +1038,7 @@ fn a_panic_with_no_program_stops_yuna_at_once() {
     let mut yuna = Yuna::launch("panic-alone", None, PANIC_ON_CLOCK);
     let created = yuna.call("seat", json!({"action": "create"}));
     let socket = PathBuf::from(
-        created["structuredContent"]["socket"]
+        created["json"]["socket"]
             .as_str()
             .unwrap_or_else(|| panic!("{created}")),
     );
@@ -1088,12 +1062,12 @@ fn a_panic_with_no_program_stops_yuna_at_once() {
 fn events(yuna: &mut Yuna, arguments: Value) -> Value {
     let result = yuna.call("events", arguments);
     assert_eq!(result["isError"], json!(false), "{result}");
-    result["structuredContent"].clone()
+    result["json"].clone()
 }
 
 /// The id of the program a `spawn start` started.
 fn program_id(started: &Value) -> u64 {
-    started["structuredContent"]["program"]["id"]
+    started["json"]["program"]["id"]
         .as_u64()
         .unwrap_or_else(|| panic!("{started}"))
 }
@@ -1159,7 +1133,7 @@ fn a_programs_protocol_error_is_told_and_kept_on_the_program() {
         json!({"action": "start", "seat": SEAT, "command": ["python3", "-I", script]}),
     );
     let id = program_id(&started);
-    let pid = started["structuredContent"]["program"]["pid"].clone();
+    let pid = started["json"]["program"]["pid"].clone();
     let told = events(
         &mut yuna,
         json!({"seat": SEAT, "after": start, "kinds": ["client_left"], "wait_ms": 20_000}),
@@ -1217,7 +1191,7 @@ fn a_programs_log_is_read_by_offsets_and_keeps_its_head_and_tail() {
         }
         let result = yuna.call("spawn", arguments);
         assert_eq!(result["isError"], json!(false), "{result}");
-        result["structuredContent"].clone()
+        result["json"].clone()
     };
     let size = 11 + flood + 11;
     let tail = wait_for("the end of the program's output", || {
@@ -1345,7 +1319,7 @@ impl Yuna {
             "{started}\n{}",
             self.log()
         );
-        started["structuredContent"]["program"].clone()
+        started["json"]["program"].clone()
     }
 
     /// Calls `accessibility` and gives its result, which must not have failed.
@@ -1357,7 +1331,7 @@ impl Yuna {
             "{arguments}: {found}\n{}",
             self.log()
         );
-        found["structuredContent"].clone()
+        found["json"].clone()
     }
 }
 
@@ -1434,18 +1408,14 @@ fn an_agent_finds_a_gtk_button_by_its_name_and_presses_it_at_its_centre() {
     assert!(window.is_u64(), "{found}");
     eprintln!("GTK 4's button: {button}");
 
-    let windows_before =
-        yuna.call("windows", json!({"seat": SEAT}))["structuredContent"]["windows"]
-            .as_array()
-            .map_or(0, Vec::len);
+    let windows_before = yuna.call("windows", json!({"seat": SEAT}))["json"]["windows"]
+        .as_array()
+        .map_or(0, Vec::len);
     let clicked = yuna.call(
         "pointer",
         json!({"action": "click", "seat": SEAT, "x": x, "y": y, "output": button["output"]}),
     );
-    assert_eq!(
-        clicked["structuredContent"]["pointer"]["window"], window,
-        "{clicked}"
-    );
+    assert_eq!(clicked["json"]["pointer"]["window"], window, "{clicked}");
     let dialog = yuna.accessible_nodes(json!({
         "seat": SEAT, "name": "Test message", "wait_ms": 30_000
     }));
@@ -1455,9 +1425,7 @@ fn an_agent_finds_a_gtk_button_by_its_name_and_presses_it_at_its_centre() {
     );
     let windows_after = wait_for("the dialog's window", || {
         let listed = yuna.call("windows", json!({"seat": SEAT}));
-        let count = listed["structuredContent"]["windows"]
-            .as_array()
-            .map_or(0, Vec::len);
+        let count = listed["json"]["windows"].as_array().map_or(0, Vec::len);
         (count > windows_before).then_some(count)
     });
     assert!(windows_after > windows_before);
@@ -1475,14 +1443,12 @@ fn an_agent_finds_a_gtk_button_by_its_name_and_presses_it_at_its_centre() {
         json!({"action": "click", "seat": SEAT, "x": x, "y": y, "output": cancel_button["output"]}),
     );
     assert_eq!(
-        clicked["structuredContent"]["pointer"]["window"], cancel_button["window"],
+        clicked["json"]["pointer"]["window"], cancel_button["window"],
         "{clicked}"
     );
     wait_for("the dialog's end", || {
         let listed = yuna.call("windows", json!({"seat": SEAT}));
-        let count = listed["structuredContent"]["windows"]
-            .as_array()
-            .map_or(0, Vec::len);
+        let count = listed["json"]["windows"].as_array().map_or(0, Vec::len);
         (count == windows_before).then_some(())
     });
 
@@ -1491,10 +1457,7 @@ fn an_agent_finds_a_gtk_button_by_its_name_and_presses_it_at_its_centre() {
     let plain_pid = plain["pid"].clone();
     wait_for("the plain demo's window", || {
         let listed = yuna.call("windows", json!({"seat": SEAT, "pid": plain_pid}));
-        (!listed["structuredContent"]["windows"]
-            .as_array()?
-            .is_empty())
-        .then_some(())
+        (!listed["json"]["windows"].as_array()?.is_empty()).then_some(())
     });
     let refused = yuna.call("accessibility", json!({"seat": SEAT, "pid": plain_pid}));
     assert_eq!(refused["isError"], json!(true), "{refused}");
@@ -1537,9 +1500,7 @@ fn a_frozen_program_stops_and_thaws() {
         ]}),
     );
     let id = program_id(&started);
-    let pid = started["structuredContent"]["program"]["pid"]
-        .as_i64()
-        .expect("a pid") as i32;
+    let pid = started["json"]["program"]["pid"].as_i64().expect("a pid") as i32;
     let written = |yuna: &mut Yuna| program(yuna, 0)["log_bytes"].as_u64().unwrap_or(0);
     wait_for("its first ticks", || (written(&mut yuna) > 0).then_some(()));
     let frozen = yuna.call(
@@ -1547,7 +1508,7 @@ fn a_frozen_program_stops_and_thaws() {
         json!({"action": "freeze", "seat": SEAT, "program": id}),
     );
     assert_eq!(
-        frozen["structuredContent"]["program"]["run_percent"],
+        frozen["json"]["program"]["run_percent"],
         json!(0),
         "{frozen}"
     );
@@ -1561,10 +1522,7 @@ fn a_frozen_program_stops_and_thaws() {
         "spawn",
         json!({"action": "thaw", "seat": SEAT, "program": id}),
     );
-    assert_eq!(
-        thawed["structuredContent"]["program"]["run_percent"],
-        json!(100)
-    );
+    assert_eq!(thawed["json"]["program"]["run_percent"], json!(100));
     wait_for("its ticks again", || {
         (written(&mut yuna) > before).then_some(())
     });
@@ -1591,7 +1549,7 @@ fn press_qt_button(yuna: &mut Yuna, seat: u64, qml: &Value) -> Value {
         json!({"action": "click", "seat": seat, "x": x, "y": y, "output": button["output"]}),
     );
     assert_eq!(
-        clicked["structuredContent"]["pointer"]["window"], button["window"],
+        clicked["json"]["pointer"]["window"], button["window"],
         "{clicked}"
     );
     let pressed = yuna.accessible_nodes(json!({
@@ -1626,7 +1584,7 @@ fn an_agent_finds_and_presses_a_qt_button_on_x11_at_one_and_a_half() {
         "seat",
         json!({"action": "create", "width": 1920, "height": 1080, "scale": 1.5}),
     );
-    let seat = created["structuredContent"]["seat"]
+    let seat = created["json"]["seat"]
         .as_u64()
         .unwrap_or_else(|| panic!("{created}"));
     let env = pinned_environment(&yuna, &qt_variables("xcb"));
@@ -1635,7 +1593,7 @@ fn an_agent_finds_and_presses_a_qt_button_on_x11_at_one_and_a_half() {
     let button = press_qt_button(&mut yuna, seat, &qml);
     let windows = yuna.call("windows", json!({"seat": seat}));
     assert_eq!(
-        windows["structuredContent"]["windows"][0]["shell"],
+        windows["json"]["windows"][0]["shell"],
         json!("x11"),
         "{windows}"
     );
@@ -1671,15 +1629,13 @@ const TICKS_A_SECOND: f64 = 100.0;
 fn a_slowed_program_runs_half_the_time_and_its_stops_wake_nothing() {
     let mut yuna = Yuna::launch("slow", None, &[("YUNA_LOG", "debug")]);
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(created["structuredContent"]["seat"], json!(SEAT));
+    assert_eq!(created["json"]["seat"], json!(SEAT));
     let started = yuna.call(
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", "while :; do :; done"]}),
     );
     let id = program_id(&started);
-    let pid = started["structuredContent"]["program"]["pid"]
-        .as_i64()
-        .expect("a pid") as i32;
+    let pid = started["json"]["program"]["pid"].as_i64().expect("a pid") as i32;
     let slowed = yuna.call(
         "spawn",
         json!({"action": "slow", "seat": SEAT, "program": id, "run_percent": 50}),
@@ -1724,7 +1680,7 @@ fn a_slowed_program_runs_half_the_time_and_its_stops_wake_nothing() {
     );
     wait_for("the busy program's end", || (!alive(pid)).then_some(()));
     assert_eq!(
-        slowed["structuredContent"]["program"]["run_percent"],
+        slowed["json"]["program"]["run_percent"],
         json!(50),
         "{slowed}"
     );
@@ -1736,10 +1692,7 @@ fn a_slowed_program_runs_half_the_time_and_its_stops_wake_nothing() {
         (5.0..=28.0).contains(&per_second),
         "{per_second} wake-ups a second"
     );
-    assert_eq!(
-        thawed["structuredContent"]["program"]["run_percent"],
-        json!(100)
-    );
+    assert_eq!(thawed["json"]["program"]["run_percent"], json!(100));
     assert_eq!(refused, [json!(true), json!(true)]);
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
@@ -1753,7 +1706,7 @@ fn a_frozen_program_ends_at_sigterm() {
     use yuna::mcp::END_GRACE;
     let mut yuna = Yuna::start("frozen-end");
     let other = yuna.call("seat", json!({"action": "create"}));
-    let other = other["structuredContent"]["seat"].clone();
+    let other = other["json"]["seat"].clone();
     let mut frozen = Vec::new();
     for seat in [json!(SEAT), json!(SEAT), other.clone()] {
         let started = yuna.call(
@@ -1761,9 +1714,7 @@ fn a_frozen_program_ends_at_sigterm() {
             json!({"action": "start", "seat": seat, "command": ["sleep", "600"]}),
         );
         let id = program_id(&started);
-        let pid = started["structuredContent"]["program"]["pid"]
-            .as_i64()
-            .expect("a pid") as i32;
+        let pid = started["json"]["program"]["pid"].as_i64().expect("a pid") as i32;
         let call = json!({"action": "freeze", "seat": seat, "program": id});
         assert_eq!(yuna.call("spawn", call)["isError"], json!(false));
         wait_for("its stop", || (state_of(pid) == Some('T')).then_some(()));
@@ -1775,9 +1726,7 @@ fn a_frozen_program_ends_at_sigterm() {
         json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
     );
     let outright_id = program_id(&outright);
-    let outright_pid = outright["structuredContent"]["program"]["pid"]
-        .as_i64()
-        .expect("a pid") as i32;
+    let outright_pid = outright["json"]["program"]["pid"].as_i64().expect("a pid") as i32;
     let call = json!({"action": "freeze", "seat": SEAT, "program": outright_id});
     assert_eq!(yuna.call("spawn", call)["isError"], json!(false));
     wait_for("its stop", || {
@@ -1804,7 +1753,7 @@ fn a_frozen_program_ends_at_sigterm() {
     let closed = yuna.call("seat", json!({"action": "close", "seat": SEAT}));
     let took = began.elapsed();
     assert!(
-        closed["structuredContent"]["ended"]
+        closed["json"]["ended"]
             .as_array()
             .is_some_and(|ended| ended.contains(&json!(frozen[1].1))),
         "{closed}"
@@ -2084,7 +2033,7 @@ fn a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat() {
 
     // Another seat's programs get its own bus, never seat 2's.
     let other = yuna.call("seat", json!({"action": "create"}));
-    let other = other["structuredContent"]["seat"].as_u64().expect("a seat");
+    let other = other["json"]["seat"].as_u64().expect("a seat");
     let neighbour = yuna.start_program(other, &print, &env, true);
     let neighbour_log = PathBuf::from(neighbour["log"].as_str().expect("a log"));
     let neighbour_address = printed_variable(&neighbour_log, "AT_SPI_BUS_ADDRESS").expect("a bus");
@@ -2113,11 +2062,7 @@ fn a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat() {
         (!folder.join("bus").exists()).then_some(())
     });
     let listed = yuna.call("seat", json!({"action": "list"}));
-    assert_eq!(
-        listed["structuredContent"]["seats"][0]["seat"],
-        json!(SEAT),
-        "{listed}"
-    );
+    assert_eq!(listed["json"]["seats"][0]["seat"], json!(SEAT), "{listed}");
     let again = yuna.start_program(SEAT, &print, &env, true);
     let again_log = PathBuf::from(again["log"].as_str().expect("a log"));
     assert_eq!(
@@ -2135,7 +2080,7 @@ fn a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat() {
 
     // The seat closed, its daemon is ended among its processes; the other seat's runs on.
     let closed = yuna.call("seat", json!({"action": "close", "seat": SEAT}));
-    let ended = closed["structuredContent"]["ended"].clone();
+    let ended = closed["json"]["ended"].clone();
     let seat_daemon = second
         .iter()
         .copied()
@@ -2359,11 +2304,7 @@ fn a_bus_that_never_starts_fails_its_program_at_the_limit() {
         "{took:?}"
     );
     let listed = yuna.call("seat", json!({"action": "list"}));
-    assert_eq!(
-        listed["structuredContent"]["seats"][0]["seat"],
-        json!(SEAT),
-        "{listed}"
-    );
+    assert_eq!(listed["json"]["seats"][0]["seat"], json!(SEAT), "{listed}");
     let log = yuna
         .runtime_dir()
         .join(format!("yuna-mcp-{}", yuna.child.id()))
@@ -2402,7 +2343,7 @@ fn a_bus_that_never_starts_fails_its_program_at_the_limit() {
 fn windows_of(yuna: &mut Yuna) -> Vec<Value> {
     let listed = yuna.call("windows", json!({"seat": SEAT}));
     assert_eq!(listed["isError"], json!(false), "{listed}");
-    listed["structuredContent"]["windows"]
+    listed["json"]["windows"]
         .as_array()
         .cloned()
         .unwrap_or_default()
@@ -2447,20 +2388,16 @@ fn an_agent_lives_m1_11s_done_when_through_mcp_alone() {
         "seat",
         json!({"action": "create", "width": 1280, "height": 720, "rate": 60, "scale": 1}),
     );
-    assert_eq!(
-        created["structuredContent"]["seat"],
-        json!(SEAT),
-        "{created}"
-    );
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
     let second = yuna.call(
         "outputs",
         json!({"action": "create", "seat": SEAT, "width": 1280, "height": 720, "rate": 60,
                "scale": 1}),
     );
     assert_eq!(second["isError"], json!(false), "{second}");
-    let second = second["structuredContent"]["output"]["id"].clone();
+    let second = second["json"]["output"]["id"].clone();
     let listed = yuna.call("outputs", json!({"action": "list", "seat": SEAT}));
-    let outputs = listed["structuredContent"]["outputs"].clone();
+    let outputs = listed["json"]["outputs"].clone();
     assert_eq!(outputs.as_array().map(Vec::len), Some(2), "{listed}");
     let first = outputs[0].clone();
     assert_ne!(first["id"], second, "{listed}");
@@ -2506,7 +2443,7 @@ fn an_agent_lives_m1_11s_done_when_through_mcp_alone() {
             json!({"action": "log", "seat": SEAT, "program": broken_id}),
         );
         assert_eq!(read["isError"], json!(false), "{read}");
-        read["structuredContent"]["text"]
+        read["json"]["text"]
             .as_str()
             .filter(|text| text.contains("closed"))
             .map(str::to_owned)
@@ -2529,10 +2466,7 @@ fn an_agent_lives_m1_11s_done_when_through_mcp_alone() {
         "pointer",
         json!({"action": "click", "seat": SEAT, "x": x, "y": y, "output": button["output"]}),
     );
-    assert_eq!(
-        clicked["structuredContent"]["pointer"]["window"], window,
-        "{clicked}"
-    );
+    assert_eq!(clicked["json"]["pointer"]["window"], window, "{clicked}");
     let dialog = yuna.accessible_nodes(json!({
         "seat": SEAT, "name": "Test message", "wait_ms": 30_000
     }));
@@ -2644,22 +2578,14 @@ fn an_agent_lives_m1_11s_done_when_through_mcp_alone() {
     // The seat's closing ends its programs, and lists what it ended.
     let closed = yuna.call("seat", json!({"action": "close", "seat": SEAT}));
     assert_eq!(closed["isError"], json!(false), "{closed}");
-    let ended = closed["structuredContent"]["ended"]
+    let ended = closed["json"]["ended"]
         .as_array()
         .unwrap_or_else(|| panic!("{closed}"));
     // A program that ignores its display's end, and the seat's accessibility bus's daemon.
     assert!(ended.contains(&sleeper["pid"]), "{closed}");
     assert!(ended.len() >= 2, "{closed}");
-    assert_eq!(
-        closed["structuredContent"]["left_running"],
-        json!([]),
-        "{closed}"
-    );
-    assert_eq!(
-        closed["structuredContent"]["closed"],
-        json!(SEAT),
-        "{closed}"
-    );
+    assert_eq!(closed["json"]["left_running"], json!([]), "{closed}");
+    assert_eq!(closed["json"]["closed"], json!(SEAT), "{closed}");
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
@@ -2780,7 +2706,7 @@ while True:
 fn rest(yuna: &mut Yuna, arguments: Value) -> Value {
     let result = yuna.call("rest", arguments);
     assert_eq!(result["isError"], json!(false), "{result}");
-    result["structuredContent"].clone()
+    result["json"].clone()
 }
 
 /// Runs a call that wakes Yuna until nothing is armed: the seat's first frame drawn, and what
@@ -2788,9 +2714,7 @@ fn rest(yuna: &mut Yuna, arguments: Value) -> Value {
 fn settle(yuna: &mut Yuna) {
     wait_for("Yuna's rest", || {
         let clock = yuna.call("clock", json!({"action": "now"}));
-        clock["structuredContent"]["next_deadline_ns"]
-            .is_null()
-            .then_some(())
+        clock["json"]["next_deadline_ns"].is_null().then_some(())
     });
 }
 
@@ -2809,12 +2733,12 @@ fn start_animated(yuna: &mut Yuna, seconds: u32) -> Value {
         "windows",
         json!({"seat": SEAT, "app_id": "yuna.test.animated", "wait_ms": 20_000}),
     );
-    let log = started["structuredContent"]["program"]["log"]
+    let log = started["json"]["program"]["log"]
         .as_str()
         .map(|log| fs::read_to_string(log).unwrap_or_default())
         .unwrap_or_default();
     assert_eq!(
-        found["structuredContent"]["windows"][0]["app_id"],
+        found["json"]["windows"][0]["app_id"],
         json!("yuna.test.animated"),
         "{found}\n{log}\n{}",
         yuna.log()
@@ -2860,7 +2784,7 @@ fn at_rest_a_second_of_yuna_mcp_names_nothing() {
 fn at_rest_with_the_rest_audit_on_a_second_names_nothing() {
     let mut yuna = Yuna::launch_with_options("rest-quiet-audit", None, &[], &["--rest-audit"]);
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(created["structuredContent"]["seat"], json!(SEAT));
+    assert_eq!(created["json"]["seat"], json!(SEAT));
     settle(&mut yuna);
     // Past the second the settling calls opened, so that this call's request opens the next.
     std::thread::sleep(Duration::from_millis(1500));
@@ -2904,10 +2828,7 @@ fn a_program_that_animates_is_named_with_its_commits_as_the_frames_cause() {
     eprintln!("in 2 s: {client}");
     assert_eq!(client["seat"], json!(SEAT));
     assert_eq!(client["xwayland"], json!(false));
-    assert_eq!(
-        client["pid"],
-        started["structuredContent"]["program"]["pid"]
-    );
+    assert_eq!(client["pid"], started["json"]["program"]["pid"]);
     let draws = client["draws"].as_u64().expect("draws");
     let commits = client["commits"].as_u64().expect("commits");
     // Its rate follows the machine's load; each commit is a new buffer, drawn once.
@@ -2981,7 +2902,7 @@ fn a_clients_program_is_named_still_once_the_program_is_forgotten() {
         json!({"seat": SEAT, "app_id": "yuna.test.animated", "wait_ms": 20_000}),
     );
     assert_eq!(
-        found["structuredContent"]["windows"][0]["app_id"],
+        found["json"]["windows"][0]["app_id"],
         json!("yuna.test.animated"),
         "{found}\n{}",
         yuna.log()
@@ -3004,15 +2925,13 @@ fn a_clients_program_is_named_still_once_the_program_is_forgotten() {
         assert_eq!(started["isError"], json!(false), "{started}");
         wait_for("a program's end", || {
             let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
-            let programs = listed["structuredContent"]["programs"].as_array()?.clone();
+            let programs = listed["json"]["programs"].as_array()?.clone();
             let running = programs.iter().filter(|p| p["state"] == json!("running"));
             (running.count() == 0).then_some(())
         });
     }
     let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
-    let programs = listed["structuredContent"]["programs"]
-        .as_array()
-        .expect("a list");
+    let programs = listed["json"]["programs"].as_array().expect("a list");
     assert_eq!(programs.len(), 128);
     assert!(
         programs.iter().all(|program| program["id"] != id),
@@ -3063,7 +2982,7 @@ fn logged_at(line: &str) -> f64 {
 fn the_rest_audit_logs_each_second_that_woke_yuna_and_nothing_at_rest() {
     let mut yuna = Yuna::launch_with_options("rest-audit", None, &[], &["--rest-audit"]);
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(created["structuredContent"]["seat"], json!(SEAT));
+    assert_eq!(created["json"]["seat"], json!(SEAT));
     // 2 s, then still.
     let started = start_animated(&mut yuna, 2);
     let id = program_id(&started);
@@ -3128,10 +3047,10 @@ fn closing_a_seat_ends_its_own_program_whatever_its_environment_names_in(mode: M
             "sh", "-c", "echo shell=$$; export YUNA_SEAT=99; exec sleep 600"
         ]}),
     );
-    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&started["json"]["program"], mode, &yuna.log()) {
         return;
     }
-    let program = &started["structuredContent"]["program"];
+    let program = &started["json"]["program"];
     let pid = program["pid"]
         .as_i64()
         .unwrap_or_else(|| panic!("{started}")) as i32;
@@ -3147,7 +3066,7 @@ fn closing_a_seat_ends_its_own_program_whatever_its_environment_names_in(mode: M
     });
     let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
     assert_eq!(
-        listed["structuredContent"]["programs"][0]["state"],
+        listed["json"]["programs"][0]["state"],
         json!("running"),
         "{listed}"
     );
@@ -3184,11 +3103,11 @@ fn closing_a_seat_ends_an_orphan_whose_environment_names_a_seat_that_never_was_i
             "sh", "-c", "(export YUNA_SEAT=99; exec sleep 600) & echo orphan=$!"
         ]}),
     );
-    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&started["json"]["program"], mode, &yuna.log()) {
         return;
     }
     let log = PathBuf::from(
-        started["structuredContent"]["program"]["log"]
+        started["json"]["program"]["log"]
             .as_str()
             .unwrap_or_else(|| panic!("{started}")),
     );
@@ -3220,7 +3139,7 @@ fn closing_a_seat_ends_an_orphan_whose_environment_names_a_seat_that_never_was_i
         "the orphan outlived its seat's closing: {closed}"
     );
     assert!(
-        closed["structuredContent"]["ended"]
+        closed["json"]["ended"]
             .as_array()
             .is_some_and(|ended| ended.contains(&json!(orphan))),
         "{closed}"
@@ -3254,7 +3173,7 @@ fn closing_a_seat_ends_its_program_and_its_child_whose_environments_name_another
 fn closing_a_seat_ends_its_program_and_its_child_naming_another_seat_in(mode: Mode) {
     let mut yuna = Yuna::start_contained("close-other", mode);
     let other = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(other["structuredContent"]["seat"], json!(3), "{other}");
+    assert_eq!(other["json"]["seat"], json!(3), "{other}");
     let neighbour = yuna.start_program(3, &["sleep", "600"], &BTreeMap::new(), false);
     let neighbour = neighbour["pid"].as_i64().expect("a pid") as i32;
     let program = yuna.start_program(
@@ -3293,7 +3212,7 @@ fn closing_a_seat_ends_its_program_and_its_child_naming_another_seat_in(mode: Mo
         "seat {SEAT}'s program {pid} and its child {child}: {outlived:?} outlived the seat's \
          closing: {closed}"
     );
-    let ended = &closed["structuredContent"]["ended"];
+    let ended = &closed["json"]["ended"];
     assert!(
         ended
             .as_array()
@@ -3573,11 +3492,7 @@ fn a_killed_yuna_leaves_nothing_of_its_seats(mode: Mode, killing: Killing) {
         &mode.variables(),
     );
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(
-        created["structuredContent"]["seat"],
-        json!(SEAT),
-        "{created}"
-    );
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
     let (sh, setsid, sleep) = (in_path("sh"), in_path("setsid"), in_path("sleep"));
     let script = format!(
         "trap '' TERM; {sleep} 600 & (env -i {setsid} {sh} -c 'exec {sleep} 600' &); \
@@ -3596,7 +3511,7 @@ fn a_killed_yuna_leaves_nothing_of_its_seats(mode: Mode, killing: Killing) {
         "{started}\n{}",
         yuna.log()
     );
-    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&started["json"]["program"], mode, &yuna.log()) {
         return;
     }
     let yuna_pid = yuna.child.id() as i32;
@@ -3664,7 +3579,7 @@ fn a_program_that_exits_leaving_a_child_keeps_its_place_among_the_64_in(mode: Mo
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", "sleep 600 & exit 0"]}),
     );
-    if !contained_as(&wrapper["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&wrapper["json"]["program"], mode, &yuna.log()) {
         return;
     }
     let wrapper = program_id(&wrapper);
@@ -3726,11 +3641,11 @@ fn freezing_a_program_stops_a_child_that_left_its_process_group_in(mode: Mode) {
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", script]}),
     );
-    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&started["json"]["program"], mode, &yuna.log()) {
         return;
     }
     let id = program_id(&started);
-    let pid = started["structuredContent"]["program"]["pid"]
+    let pid = started["json"]["program"]["pid"]
         .as_i64()
         .unwrap_or_else(|| panic!("{started}")) as i32;
     let session = |pid: i32| {
@@ -3790,7 +3705,7 @@ fn a_client_is_named_by_the_program_whose_tree_it_is_in_a_setsid_double_fork_too
             "sh", "-c", "python3 -I \"$0\" 120 & wait", script
         ]}),
     );
-    if !contained_as(&child["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&child["json"]["program"], mode, &yuna.log()) {
         return;
     }
     let child = json!(program_id(&child));
@@ -3806,7 +3721,7 @@ fn a_client_is_named_by_the_program_whose_tree_it_is_in_a_setsid_double_fork_too
             "windows",
             json!({"seat": SEAT, "app_id": "yuna.test.animated"}),
         );
-        let windows = found["structuredContent"]["windows"].as_array()?.len();
+        let windows = found["json"]["windows"].as_array()?.len();
         (windows == 2).then_some(())
     });
     let window = rest(&mut yuna, json!({"seat": SEAT, "wait_ms": 1000}));
@@ -3838,7 +3753,7 @@ fn a_seat_whose_init_was_killed_tells_its_programs_ended_and_starts_another_in(m
         json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
     );
     assert_eq!(started["isError"], json!(false), "{started}");
-    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+    if !contained_as(&started["json"]["program"], mode, &yuna.log()) {
         return;
     }
     let inits = seat_inits(yuna.child.id() as i32);
@@ -3887,11 +3802,7 @@ fn a_missing_yuna_init_fails_a_start_with_its_path_and_yuna_runs_on() {
         .expect("yuna alone");
     let mut yuna = Yuna::launch_binary(&binary, test_folder("no-init"), None, &[], &[]);
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(
-        created["structuredContent"]["seat"],
-        json!(SEAT),
-        "{created}"
-    );
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
     let refused = yuna.call(
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
@@ -3906,11 +3817,7 @@ fn a_missing_yuna_init_fails_a_start_with_its_path_and_yuna_runs_on() {
         text.contains(&*missing.to_string_lossy()) && text.contains("cargo build -p yuna-process"),
         "{text}"
     );
-    assert_eq!(
-        listed["structuredContent"]["seats"][0]["seat"],
-        json!(SEAT),
-        "{listed}"
-    );
+    assert_eq!(listed["json"]["seats"][0]["seat"], json!(SEAT), "{listed}");
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
 
@@ -4014,7 +3921,7 @@ fn xwayland_and_a_seats_bus_keep_none_of_yunas_ambient_capabilities() {
     let mut yuna = Yuna::launch_wrapped("capamb", &wrapper);
     let created = yuna.call("seat", json!({"action": "create"}));
     assert_eq!(
-        created["structuredContent"]["seat"],
+        created["json"]["seat"],
         json!(SEAT),
         "{created}\n{}",
         yuna.log()
@@ -4066,7 +3973,7 @@ fn a_process_under_no_program_gets_its_seats_grace_in(mode: Mode, by_closing: bo
             "sh", "-c", script, "sh", ended
         ]}),
     );
-    let spawned = &started["structuredContent"]["program"];
+    let spawned = &started["json"]["program"];
     if !contained_as(spawned, mode, &yuna.log()) {
         return;
     }
@@ -4118,11 +4025,7 @@ fn an_init_whose_pid_one_ended_first_does_not_wake_yuna_at_each_round() {
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
     );
-    if !contained_as(
-        &started["structuredContent"]["program"],
-        Mode::Namespace,
-        &yuna.log(),
-    ) {
+    if !contained_as(&started["json"]["program"], Mode::Namespace, &yuna.log()) {
         return;
     }
     let inits = seat_inits(yuna.child.id() as i32);
@@ -4179,7 +4082,7 @@ fn a_seat_names_its_containment_from_its_first_program_on_in(mode: Mode) {
     let mut yuna = Yuna::launch_in(folder, None, &mode.variables(), &[]);
     let created = yuna.call("seat", json!({"action": "create"}));
     assert_eq!(
-        created["structuredContent"].get("containment"),
+        created["json"].get("containment"),
         Some(&json!(null)),
         "{created}"
     );
@@ -4187,13 +4090,13 @@ fn a_seat_names_its_containment_from_its_first_program_on_in(mode: Mode) {
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
     );
-    let spawned = &started["structuredContent"]["program"];
+    let spawned = &started["json"]["program"];
     if !contained_as(spawned, mode, &yuna.log()) {
         return;
     }
     let listed = yuna.call("seat", json!({"action": "list"}));
     assert_eq!(
-        listed["structuredContent"]["seats"][0]["containment"], spawned["containment"],
+        listed["json"]["seats"][0]["containment"], spawned["containment"],
         "{listed}"
     );
     let status = yuna.close_and_wait();
@@ -4218,7 +4121,7 @@ fn a_freeze_that_misses_a_process_leaves_the_program_frozen() {
         json!({"action": "start", "seat": SEAT, "command": ["python3", "-I", "-c", script]}),
     );
     let id = program_id(&started);
-    let pid = started["structuredContent"]["program"]["pid"]
+    let pid = started["json"]["program"]["pid"]
         .as_i64()
         .unwrap_or_else(|| panic!("{started}")) as i32;
     // Held in vfork: its child has stopped itself, and it waits for that child in the kernel. A
@@ -4286,11 +4189,7 @@ fn a_seats_programs_share_a_throwaway_home_that_goes_with_the_seat() {
     let mut yuna = Yuna::launch("home", None, USERS_FOLDERS);
     for seat in [SEAT, 3] {
         let created = yuna.call("seat", json!({"action": "create"}));
-        assert_eq!(
-            created["structuredContent"]["seat"],
-            json!(seat),
-            "{created}"
-        );
+        assert_eq!(created["json"]["seat"], json!(seat), "{created}");
     }
     assert!(
         !yuna.homes_folder().exists(),
@@ -4485,11 +4384,7 @@ fn an_old_yunas_homes_are_removed_at_start_and_a_living_ones_kept() {
 fn a_panic_of_the_state_removes_the_seats_homes() {
     let mut yuna = Yuna::launch("panic-home", None, PANIC_ON_CLOCK);
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(
-        created["structuredContent"]["seat"],
-        json!(SEAT),
-        "{created}"
-    );
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
     let program = yuna.start_program(
         SEAT,
         &["sh", "-c", "env; sleep 600"],
@@ -4523,11 +4418,7 @@ fn a_panic_never_follows_the_homes_link_out_of_yunas_temporary_folder() {
     use yuna::mcp::HOMES_LINK;
     let mut yuna = Yuna::launch("panic-link", None, PANIC_ON_CLOCK);
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(
-        created["structuredContent"]["seat"],
-        json!(SEAT),
-        "{created}"
-    );
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
     let elsewhere = yuna
         .folder
         .join("elsewhere")
@@ -4579,11 +4470,7 @@ fn a_panic_never_follows_a_link_put_at_the_homes_folders_name() {
     use yuna::mcp::HOMES_LINK;
     let mut yuna = Yuna::launch("panic-slash", None, PANIC_ON_CLOCK);
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(
-        created["structuredContent"]["seat"],
-        json!(SEAT),
-        "{created}"
-    );
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
     let elsewhere = yuna.folder.join("elsewhere");
     fs::DirBuilder::new()
         .mode(0o700)
@@ -4817,9 +4704,7 @@ fn a_homes_folder_is_made_whatever_folder_another_user_put_in_its_way() {
         yuna.log()
     );
     let home = printed_home(&PathBuf::from(
-        started["structuredContent"]["program"]["log"]
-            .as_str()
-            .expect("a log"),
+        started["json"]["program"]["log"].as_str().expect("a log"),
     ));
     assert!(home.starts_with(yuna.homes_folder()), "{}", home.display());
     assert!(shut.join("file").exists(), "another's folder was changed");
@@ -4848,11 +4733,7 @@ fn an_encoders_panic_fails_its_capture_alone() {
         ],
     );
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(
-        created["structuredContent"]["seat"],
-        json!(SEAT),
-        "{created}"
-    );
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
     for _ in 0..=MAX_ENCODERS {
         let failed = yuna.call("capture", json!({"seat": SEAT}));
         assert_eq!(failed["isError"], json!(true), "{failed}");
@@ -4886,11 +4767,7 @@ fn an_encoders_panic_fails_its_capture_alone() {
 fn a_panic_leaves_a_folder_put_at_the_homes_folders_name() {
     let mut yuna = Yuna::launch("panic-replaced", None, PANIC_ON_CLOCK);
     let created = yuna.call("seat", json!({"action": "create"}));
-    assert_eq!(
-        created["structuredContent"]["seat"],
-        json!(SEAT),
-        "{created}"
-    );
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
     let home = start_in_home(&mut yuna);
     assert!(home.starts_with(yuna.homes_folder()));
     fs::remove_dir_all(yuna.homes_folder()).expect("removed, as a cleaner does");

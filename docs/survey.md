@@ -307,6 +307,28 @@ Read on 2026-11-13 (modelcontextprotocol.io, the clients' documentation, crates.
   client; GLFW keeps the first seat it sees, SDL2 one input for all seats, vkcube the first
   pointer.
 
+### The clients on the wire
+
+Read again on 2026-12-13, from each client's source at its tag (Codex `rust-v0.174.0`, rmcp 3.6.0;
+OpenCode `v2.5.0`, `@modelcontextprotocol/client` 2.4.0), Claude Code's documentation and
+changelog, and seen on the wire for Codex and Claude Code through a server that logged their
+lines. This supersedes the *Clients* line above where they differ.
+
+| | Claude Code 2.1.337 | Codex 0.174.0 | OpenCode 2.5.0 |
+|---|---|---|---|
+| First request on stdio | `server/discover`, 2026-07-28 (seen) | `server/discover`, 2026-07-28 (seen) | `server/discover`, 2026-07-28 (source) |
+| Falls back to `initialize` | on an error or silence; asks `2025-11-25` (inferred, not public) | on an error or silence; asks `2025-06-18`, accepts any answer | on an error or silence within 5 s; asks `2025-11-25`, disconnects on a revision it does not list |
+| What its model reads of a result | not public; images shown inline | `structuredContent` alone when present, `content` and its images dropped; else `content` | `content`; `structuredContent` only when `content` is empty |
+| Its model's share of a result | 25,000 tokens by default (`MAX_MCP_OUTPUT_TOKENS`); a text over 50,000 characters saved to a file | a per-model limit, 10,000 bytes when the model names none | 2,000 lines or 50 KiB, the rest saved to a file |
+| A line from the server | not documented | 8 MiB at most on the 2026-07-28 path; a longer line closes the connection | 16 MiB at most; a longer line closes the connection |
+| A call's time | `MCP_TOOL_TIMEOUT`, about 28 hours by default | 300 s in the code (60 s in its documentation) | 12 hours |
+
+- Codex 0.174.0 speaks only OpenAI's Responses API (`wire_api = "chat"` is "no longer
+  supported"): it cannot use a model served only through Chat Completions, DeepSeek's among them.
+- OpenCode 2.5.0 is MIT-licensed, packaged in nixpkgs as `opencode`, runs headless with
+  `opencode run`, and lists free models of its own (`opencode/...-free`). Version 2 starts a
+  background service unless given `--standalone`.
+
 ## An own base and Vulkan
 
 Read on 2026-11-13 for the design study of [ADR-0039](adr/0039-leaving-smithay-step-by-step.md)

@@ -58,9 +58,7 @@ fn seat_with_a_window(colour: u32) -> (Mcp, u64, Client, u64) {
         "seat",
         json!({"action": "create", "width": 960, "height": 540, "scale": 1.5}),
     );
-    let seat = created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle");
+    let seat = created["json"]["seat"].as_u64().expect("a handle");
     let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
     let window = client.create_window();
     client.commit(window);
@@ -78,7 +76,7 @@ fn seat_with_a_window(colour: u32) -> (Mcp, u64, Client, u64) {
     client.roundtrip(mcp.server.compositor());
     settle(&mut mcp);
     let windows = mcp.call("windows", json!({"seat": seat}));
-    let id = windows["structuredContent"]["windows"][0]["id"]
+    let id = windows["json"]["windows"][0]["id"]
         .as_u64()
         .expect("a window");
     (mcp, seat, client, id)
@@ -102,7 +100,7 @@ fn wait_for(mcp: &mut Mcp, id: u64, time: Duration) -> Option<Value> {
     let until = Instant::now() + time;
     while Instant::now() < until {
         if let Some(reply) = mcp.replies().into_iter().find(|r| r["id"] == json!(id)) {
-            return Some(reply["result"].clone());
+            return Some(crate::tool_result::with_json(reply["result"].clone()));
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -116,7 +114,7 @@ fn image_of(result: &Value) -> (u32, u32, Vec<u8>) {
     assert_eq!(content["type"], json!("image"));
     assert_eq!(content["mimeType"], json!("image/png"));
     let png = decode_base64(content["data"].as_str().expect("base64")).expect("base64");
-    assert_eq!(result["structuredContent"]["png_bytes"], json!(png.len()));
+    assert_eq!(result["json"]["png_bytes"], json!(png.len()));
     let mut reader = png::Decoder::new(std::io::Cursor::new(png))
         .read_info()
         .expect("a PNG");
@@ -146,7 +144,7 @@ fn an_outputs_capture_is_its_logical_image() {
     let result = capture_reply(&mut mcp, 900, json!({"seat": seat}));
     let (width, height, pixels) = image_of(&result);
     assert_eq!((width, height), (640, 360));
-    let structured = &result["structuredContent"];
+    let structured = &result["json"];
     assert_eq!(structured["capture"], json!(1));
     assert_eq!(structured["output"], json!(1));
     assert_eq!(structured["window"], Value::Null);
@@ -223,7 +221,7 @@ fn a_capture_shows_the_frame_on_its_way_and_comes_at_its_boundary() {
     let (width, _, pixels) = image_of(&result);
     assert_eq!(at(&pixels, width, 100, 100), BLUE_RGB);
     assert_eq!(
-        result["structuredContent"]["presented_ns"].as_u64(),
+        result["json"]["presented_ns"].as_u64(),
         Some((refresh + LEAD).as_nanos() as u64)
     );
 }
@@ -237,7 +235,7 @@ fn pointer_aims_through_a_windows_a_regions_and_a_physical_capture() {
     let logical = capture_reply(&mut mcp, 910, json!({"seat": seat, "window": window}));
     let (width, height, pixels) = image_of(&logical);
     assert_eq!((width, height), (296, 328));
-    let structured = &logical["structuredContent"];
+    let structured = &logical["json"];
     assert_eq!(structured["window"], json!(window));
     assert_eq!(
         (structured["x"].clone(), structured["y"].clone()),
@@ -249,7 +247,7 @@ fn pointer_aims_through_a_windows_a_regions_and_a_physical_capture() {
         "pointer",
         json!({"action": "move", "seat": seat, "capture": id, "x": 10, "y": 20}),
     );
-    let pointer = &moved["structuredContent"]["pointer"];
+    let pointer = &moved["json"]["pointer"];
     assert_eq!(
         (pointer["x"].clone(), pointer["y"].clone()),
         (json!(26.0), json!(36.0))
@@ -264,7 +262,7 @@ fn pointer_aims_through_a_windows_a_regions_and_a_physical_capture() {
     );
     let (width, height, _) = image_of(&physical);
     assert_eq!((width, height), (444, 492));
-    let structured = &physical["structuredContent"];
+    let structured = &physical["json"];
     assert_eq!(
         (structured["x"].clone(), structured["y"].clone()),
         (json!(16.0), json!(16.0))
@@ -275,7 +273,7 @@ fn pointer_aims_through_a_windows_a_regions_and_a_physical_capture() {
         "pointer",
         json!({"action": "click", "seat": seat, "capture": id, "x": 15, "y": 30}),
     );
-    let pointer = &clicked["structuredContent"]["pointer"];
+    let pointer = &clicked["json"]["pointer"];
     assert!(
         (pointer["x"].as_f64().expect("x") - 26.0).abs() < 1e-9,
         "{pointer}"
@@ -294,9 +292,7 @@ fn pointer_aims_through_a_windows_a_regions_and_a_physical_capture() {
     assert_eq!((width, height), (20, 10));
     assert_eq!(at(&pixels, width, 5, 5), background);
     assert_eq!(at(&pixels, width, 6, 6), RED_RGB);
-    let id = region["structuredContent"]["capture"]
-        .as_u64()
-        .expect("an id");
+    let id = region["json"]["capture"].as_u64().expect("an id");
 
     // A point off the image, a capture and an output together, and an unknown capture fail.
     for arguments in [
@@ -343,7 +339,7 @@ fn another_seats_window_and_output_are_unknown() {
     client.commit(window);
     client.roundtrip(mcp.server.compositor());
     let windows = mcp.call("windows", json!({"seat": seat, "wait_ms": 5_000}));
-    let id = windows["structuredContent"]["windows"][0]["id"]
+    let id = windows["json"]["windows"][0]["id"]
         .as_u64()
         .expect("a window");
     assert!(refused(&mut mcp, json!({"seat": other, "window": id})).contains("no window"));
@@ -415,9 +411,7 @@ fn captures_that_cannot_be_are_refused_and_one_of_a_seat_is_in_flight() {
 fn a_seat_closed_fails_its_capture_in_flight() {
     let (mut mcp, seat, mut client, _) = seat_with_a_window(RED);
     let first = capture_reply(&mut mcp, 930, json!({"seat": seat}));
-    let id = first["structuredContent"]["capture"]
-        .as_u64()
-        .expect("an id");
+    let id = first["json"]["capture"].as_u64().expect("an id");
     let configure = client
         .window(0)
         .configures
@@ -438,7 +432,7 @@ fn a_seat_closed_fails_its_capture_in_flight() {
         replies
             .iter()
             .find(|r| r["id"] == json!(id))
-            .map(|r| r["result"].clone())
+            .map(|r| crate::tool_result::with_json(r["result"].clone()))
     };
     assert_eq!(reply(932).expect("closed")["isError"], json!(false));
     let failed = reply(931).expect("answered");
@@ -467,11 +461,7 @@ fn pointer_takes_a_seats_last_16_captures() {
             940 + request,
             json!({"seat": seat, "region": {"x": 0, "y": 0, "width": 8, "height": 8}}),
         );
-        ids.push(
-            result["structuredContent"]["capture"]
-                .as_u64()
-                .expect("an id"),
-        );
+        ids.push(result["json"]["capture"].as_u64().expect("an id"));
     }
     assert_eq!(ids, (1..=RECENT_CAPTURES as u64 + 1).collect::<Vec<u64>>());
     let oldest = mcp.call(
@@ -501,9 +491,7 @@ fn an_image_too_large_for_a_model_is_refused() {
         "seat",
         json!({"action": "create", "width": 8192, "height": 64, "scale": 1}),
     );
-    let wide = wide["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle");
+    let wide = wide["json"]["seat"].as_u64().expect("a handle");
     // A new output is not idle: its first frame is drawn at its first boundary.
     settle(&mut mcp);
     let result = capture_reply(&mut mcp, 950, json!({"seat": wide, "size": "physical"}));
@@ -520,9 +508,7 @@ fn an_image_too_large_for_a_model_is_refused() {
         "seat",
         json!({"action": "create", "width": 2048, "height": 2048, "scale": 1}),
     );
-    let seat = created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle");
+    let seat = created["json"]["seat"].as_u64().expect("a handle");
     let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
     let window = client.create_window();
     client.commit(window);
@@ -546,16 +532,11 @@ fn an_image_too_large_for_a_model_is_refused() {
     client.roundtrip(mcp.server.compositor());
     settle(&mut mcp);
     let windows = mcp.call("windows", json!({"seat": seat}));
-    let id = windows["structuredContent"]["windows"][0]["id"]
+    let id = windows["json"]["windows"][0]["id"]
         .as_u64()
         .expect("a window");
     let result = capture_reply(&mut mcp, 951, json!({"seat": seat, "window": id}));
-    assert_eq!(
-        result["isError"],
-        json!(true),
-        "{}",
-        result["structuredContent"]
-    );
+    assert_eq!(result["isError"], json!(true), "{}", result["json"]);
     let reason = result["content"][0]["text"].as_str().expect("a reason");
     assert!(reason.contains("5000000"), "{reason}");
 }
@@ -569,9 +550,7 @@ fn an_output_that_does_not_divide_by_its_scale_keeps_its_last_unit() {
         "seat",
         json!({"action": "create", "width": mode.width(), "height": mode.height(), "rate": 60, "scale": 1.5}),
     );
-    let seat = created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle");
+    let seat = created["json"]["seat"].as_u64().expect("a handle");
     settle(&mut mcp);
     let result = capture_reply(&mut mcp, 960, json!({"seat": seat}));
     let (width, height, _) = image_of(&result);
@@ -631,9 +610,7 @@ fn a_window_shown_by_an_arrangement_to_come_is_captured_there() {
 fn the_point_past_a_captures_last_pixel_is_off_it() {
     let (mut mcp, seat, _client, window) = seat_with_a_window(RED);
     let logical = capture_reply(&mut mcp, 980, json!({"seat": seat, "window": window}));
-    let id = logical["structuredContent"]["capture"]
-        .as_u64()
-        .expect("an id");
+    let id = logical["json"]["capture"].as_u64().expect("an id");
     for (x, y, refused) in [(295.5, 0.0, false), (296.0, 0.0, true), (0.0, 328.0, true)] {
         let moved = mcp.call(
             "pointer",
@@ -651,9 +628,7 @@ fn a_capture_waiting_on_a_removed_output_fails() {
         "outputs",
         json!({"action": "create", "seat": seat, "width": 640, "height": 360, "scale": 1}),
     );
-    let output = created["structuredContent"]["output"]["id"]
-        .as_u64()
-        .expect("an output");
+    let output = created["json"]["output"]["id"].as_u64().expect("an output");
     // A new output's first frame waits for its first boundary.
     mcp.send(&capture_request(
         995,
@@ -667,7 +642,7 @@ fn a_capture_waiting_on_a_removed_output_fails() {
     let failed = replies
         .iter()
         .find(|r| r["id"] == json!(995))
-        .map(|r| r["result"].clone())
+        .map(|r| crate::tool_result::with_json(r["result"].clone()))
         .expect("answered with the removal");
     assert_eq!(failed["isError"], json!(true));
     let reason = failed["content"][0]["text"].as_str().expect("a reason");
@@ -701,7 +676,13 @@ fn serve(mcp: &mut Mcp, answers: &mut HashMap<u64, (Instant, Value)>, id: u64, u
             let Some(request) = reply["id"].as_u64() else {
                 continue;
             };
-            let first = answers.insert(request, (Instant::now(), reply["result"].clone()));
+            let first = answers.insert(
+                request,
+                (
+                    Instant::now(),
+                    crate::tool_result::with_json(reply["result"].clone()),
+                ),
+            );
             assert!(
                 first.is_none(),
                 "request {request} was answered twice: {reply}"
@@ -799,7 +780,6 @@ fn a_capture_whose_frame_never_comes_fails_after_50_s() {
         failed["content"],
         json!([{"type": "text", "text": NO_FRAME}])
     );
-    assert_eq!(failed.get("structuredContent"), None, "{failed}");
     // The limit ran on real time: the clock has not moved, and the frame is still on its way.
     assert_eq!(mcp.server.compositor().now(), clock);
     assert_eq!(mcp.server.compositor().next_deadline(), Some(refresh));
@@ -858,7 +838,7 @@ fn captures_copied_in_one_round_encode_the_limit_at_a_time() {
                 "seat",
                 json!({"action": "create", "width": 640, "height": 360, "scale": 1}),
             );
-            created["structuredContent"]["seat"]
+            created["json"]["seat"]
                 .as_u64()
                 .unwrap_or_else(|| panic!("{created}"))
         })
@@ -883,7 +863,7 @@ fn captures_copied_in_one_round_encode_the_limit_at_a_time() {
         assert!(Instant::now() < until, "answered: {answers:?}");
         for reply in mcp.replies() {
             if let Some(id) = reply["id"].as_u64() {
-                answers.insert(id, reply["result"].clone());
+                answers.insert(id, crate::tool_result::with_json(reply["result"].clone()));
             }
         }
         most = most.max(mcp.server.encoders_running());

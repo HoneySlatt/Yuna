@@ -55,9 +55,7 @@ fn light_seat(mcp: &mut Mcp) -> u64 {
         json!({"action": "create", "width": 1920, "height": 1080, "rate": 60, "scale": 1}),
     );
     assert_eq!(created["isError"], json!(false), "{created}");
-    created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle")
+    created["json"]["seat"].as_u64().expect("a handle")
 }
 
 /// A Wayland program of `seat` whose window has the seat's keyboard, its client told so.
@@ -102,7 +100,7 @@ fn answer_while(
     let deadline = Instant::now() + PATIENCE;
     loop {
         if let Some(reply) = mcp.replies().into_iter().find(|r| r["id"] == json!(id)) {
-            return reply["result"].clone();
+            return crate::tool_result::with_json(reply["result"].clone());
         }
         wl.read_events();
         for pipe in wl.take_sent(source) {
@@ -122,7 +120,7 @@ fn set_long_text(mcp: &mut Mcp, seat: u64, text: &str) -> Value {
                                 "arguments": {"action": "set", "seat": seat, "text": text}}))}));
     let reply = mcp.reply_to(id);
     sending.join().expect("the request is sent");
-    reply["result"].clone()
+    crate::tool_result::with_json(reply["result"].clone())
 }
 
 /// Writes `data` into `pipe` on a thread of its own, then closes it, as a program that copied
@@ -253,7 +251,7 @@ fn a_wayland_copy_is_read_and_an_agents_text_pasted_exactly() {
     let mut mcp = Mcp::new(ClockMode::Real);
     let seat = light_seat(&mut mcp);
     assert_eq!(
-        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["structuredContent"],
+        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["json"],
         empty()
     );
     let mut wl = focused_client(&mut mcp, seat);
@@ -269,7 +267,7 @@ fn a_wayland_copy_is_read_and_an_agents_text_pasted_exactly() {
         copied.as_bytes(),
         json!({"action": "get", "seat": seat}),
     );
-    assert_eq!(got["structuredContent"], text_read(&types, TEXT, copied));
+    assert_eq!(got["json"], text_read(&types, TEXT, copied));
     let html = get_while_writing(
         &mut mcp,
         &mut wl,
@@ -277,10 +275,7 @@ fn a_wayland_copy_is_read_and_an_agents_text_pasted_exactly() {
         b"<b>Yuna</b>",
         json!({"action": "get", "seat": seat, "mime": "text/html"}),
     );
-    assert_eq!(
-        html["structuredContent"],
-        text_read(&types, "text/html", "<b>Yuna</b>")
-    );
+    assert_eq!(html["json"], text_read(&types, "text/html", "<b>Yuna</b>"));
     assert_eq!(wl.source(source).asked, [TEXT, "text/html"]);
     let refused = mcp.call(
         "clipboard",
@@ -292,7 +287,7 @@ fn a_wayland_copy_is_read_and_an_agents_text_pasted_exactly() {
     let since = wl.state.events.len();
     let set = set_long_text(&mut mcp, seat, &text);
     assert_eq!(
-        set["structuredContent"],
+        set["json"],
         json!({"mime_types": AGENT_TYPES, "bytes": text.len()})
     );
     let offer = new_offer(&mut mcp, &mut wl, since, false);
@@ -305,7 +300,7 @@ fn a_wayland_copy_is_read_and_an_agents_text_pasted_exactly() {
         "the text comes whole and in order"
     );
     assert_eq!(
-        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["structuredContent"],
+        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["json"],
         json!({"mime_types": AGENT_TYPES, "mime": TEXT,
                "data": &text[..DEFAULT_CLIPBOARD_BYTES], "base64": false,
                "bytes": DEFAULT_CLIPBOARD_BYTES, "truncated": true, "timed_out": false}),
@@ -322,10 +317,7 @@ fn a_wayland_copy_is_read_and_an_agents_text_pasted_exactly() {
         b"mine again",
         json!({"action": "get", "seat": seat}),
     );
-    assert_eq!(
-        got["structuredContent"],
-        text_read(&[TEXT], TEXT, "mine again")
-    );
+    assert_eq!(got["json"], text_read(&[TEXT], TEXT, "mine again"));
     assert_quiet(&mut mcp);
 }
 
@@ -346,12 +338,9 @@ fn the_primary_selection_is_read_and_set_apart_from_the_clipboard() {
         b"selected",
         json!({"action": "get", "seat": seat, "selection": "primary"}),
     );
-    assert_eq!(
-        selected["structuredContent"],
-        text_read(&[TEXT], TEXT, "selected")
-    );
+    assert_eq!(selected["json"], text_read(&[TEXT], TEXT, "selected"));
     let clipboard = mcp.call("clipboard", json!({"action": "get", "seat": seat}));
-    assert_eq!(clipboard["structuredContent"], empty());
+    assert_eq!(clipboard["json"], empty());
 
     let since = wl.state.events.len();
     mcp.call(
@@ -363,7 +352,7 @@ fn the_primary_selection_is_read_and_set_apart_from_the_clipboard() {
     wl.client.send();
     assert_eq!(read_to_end(&mut mcp, pipe), b"chosen");
     let clipboard = mcp.call("clipboard", json!({"action": "get", "seat": seat}));
-    assert_eq!(clipboard["structuredContent"], empty());
+    assert_eq!(clipboard["json"], empty());
 }
 
 /// A program that writes a little, then never closes its pipe: `get` answers with what came and
@@ -387,7 +376,7 @@ fn a_program_that_never_finishes_writing_times_the_read_out() {
     let took = asked.elapsed();
     assert_eq!(held.len(), 1, "the program was asked, and holds its pipe");
     assert_eq!(
-        got["structuredContent"],
+        got["json"],
         json!({"mime_types": [TEXT], "mime": TEXT, "data": "partial", "base64": false,
                "bytes": 7, "truncated": false, "timed_out": true})
     );
@@ -425,7 +414,7 @@ fn a_large_copy_is_read_to_max_bytes_and_said_truncated() {
         ),
     ] {
         let got = get_while_writing(&mut mcp, &mut wl, source, &data, arguments);
-        let read = &got["structuredContent"];
+        let read = &got["json"];
         assert_eq!(read["bytes"], json!(length));
         assert_eq!(read["truncated"], json!(true));
         assert_eq!(read["timed_out"], json!(false));
@@ -454,7 +443,7 @@ fn data_that_is_not_text_comes_in_base64() {
     wl.roundtrip(mcp.server.compositor());
     let types = mcp.call("clipboard", json!({"action": "get", "seat": seat}));
     assert_eq!(
-        types["structuredContent"],
+        types["json"],
         json!({"mime_types": ["image/png"], "mime": null, "data": null, "base64": false,
                "bytes": 0, "truncated": false, "timed_out": false})
     );
@@ -466,7 +455,7 @@ fn data_that_is_not_text_comes_in_base64() {
         json!({"action": "get", "seat": seat, "mime": "image/png"}),
     );
     assert_eq!(
-        got["structuredContent"],
+        got["json"],
         json!({"mime_types": ["image/png"], "mime": "image/png", "data": "iVBORw0KGgoA/w==",
                "base64": true, "bytes": 10, "truncated": false, "timed_out": false})
     );
@@ -480,8 +469,8 @@ fn data_that_is_not_text_comes_in_base64() {
         &[b'Y', 0xC3, b'('],
         json!({"action": "get", "seat": seat}),
     );
-    assert_eq!(got["structuredContent"]["data"], json!("WcMo"));
-    assert_eq!(got["structuredContent"]["base64"], json!(true));
+    assert_eq!(got["json"]["data"], json!("WcMo"));
+    assert_eq!(got["json"]["base64"], json!(true));
 }
 
 /// Text cut by `max_bytes` inside a character is given as text up to that character.
@@ -498,7 +487,7 @@ fn text_cut_inside_a_character_stays_text() {
         json!({"action": "get", "seat": seat, "max_bytes": 4}),
     );
     assert_eq!(
-        got["structuredContent"],
+        got["json"],
         json!({"mime_types": AGENT_TYPES, "mime": TEXT, "data": "ユ", "base64": false,
                "bytes": 3, "truncated": true, "timed_out": false})
     );
@@ -518,7 +507,7 @@ fn clear_empties_the_agents_selection_and_a_clients() {
     );
     new_offer(&mut mcp, &mut wl, since, false);
     let cleared = mcp.call("clipboard", json!({"action": "clear", "seat": seat}));
-    assert_eq!(cleared["structuredContent"], json!({"mime_types": []}));
+    assert_eq!(cleared["json"], json!({"mime_types": []}));
     mcp.replies();
     wl.roundtrip(mcp.server.compositor());
     assert_eq!(
@@ -526,7 +515,7 @@ fn clear_empties_the_agents_selection_and_a_clients() {
         Some(&SelectionEvent::Clipboard(None))
     );
     assert_eq!(
-        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["structuredContent"],
+        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["json"],
         empty()
     );
 
@@ -537,7 +526,7 @@ fn clear_empties_the_agents_selection_and_a_clients() {
     wl.roundtrip(mcp.server.compositor());
     assert!(wl.source(source).cancelled);
     assert_eq!(
-        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["structuredContent"],
+        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["json"],
         empty()
     );
 }
@@ -587,7 +576,10 @@ fn closing_the_seat_fails_a_waiting_get() {
         .iter()
         .find(|r| r["id"] == json!(close))
         .expect("the close");
-    assert_eq!(closed["result"]["structuredContent"]["closed"], json!(seat));
+    assert_eq!(
+        crate::tool_result::result_json(&closed["result"])["closed"],
+        json!(seat)
+    );
 }
 
 /// A `get` that waits counts among the 64 calls that may wait: with 63 `windows` calls, the
@@ -733,7 +725,7 @@ fn a_text_past_sets_bound_is_refused_and_the_server_answers_on() {
     let listed = mcp.call("seat", json!({"action": "list"}));
     assert_eq!(listed["isError"], json!(false), "{listed}");
     assert_eq!(
-        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["structuredContent"],
+        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["json"],
         empty()
     );
 }
@@ -749,12 +741,9 @@ fn an_empty_text_is_offered_and_pasted_empty() {
         "clipboard",
         json!({"action": "set", "seat": seat, "text": ""}),
     );
+    assert_eq!(set["json"], json!({"mime_types": AGENT_TYPES, "bytes": 0}));
     assert_eq!(
-        set["structuredContent"],
-        json!({"mime_types": AGENT_TYPES, "bytes": 0})
-    );
-    assert_eq!(
-        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["structuredContent"],
+        mcp.call("clipboard", json!({"action": "get", "seat": seat}))["json"],
         text_read(&AGENT_TYPES, TEXT, "")
     );
     let offer = new_offer(&mut mcp, &mut wl, since, false);
@@ -948,7 +937,7 @@ fn an_x11_copy_is_read_through_the_bridge_and_cleared_on_waylands_side_alone() {
         let got = x
             .mcp
             .call("clipboard", json!({"action": "get", "seat": seat}));
-        if got["structuredContent"]["mime_types"] != json!([]) {
+        if got["json"]["mime_types"] != json!([]) {
             break got;
         }
         assert!(
@@ -957,7 +946,7 @@ fn an_x11_copy_is_read_through_the_bridge_and_cleared_on_waylands_side_alone() {
         );
         thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(got["structuredContent"], text_read(&[TEXT], TEXT, text));
+    assert_eq!(got["json"], text_read(&[TEXT], TEXT, text));
     let (client, owner) = owner
         .join()
         .expect("the X11 owner ends")
@@ -970,7 +959,7 @@ fn an_x11_copy_is_read_through_the_bridge_and_cleared_on_waylands_side_alone() {
     pump_until(&mut x.mcp, Instant::now() + Duration::from_millis(300));
     assert_eq!(
         x.mcp
-            .call("clipboard", json!({"action": "get", "seat": seat}))["structuredContent"],
+            .call("clipboard", json!({"action": "get", "seat": seat}))["json"],
         empty()
     );
     let (_client, still) = x.step(client, |client| {

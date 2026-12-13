@@ -132,18 +132,16 @@ impl Mcp {
     pub fn seat(&mut self) -> u64 {
         let created = self.call("seat", json!({"action": "create"}));
         assert_eq!(created["isError"], json!(false), "{created}");
-        created["structuredContent"]["seat"]
-            .as_u64()
-            .expect("a handle")
+        created["json"]["seat"].as_u64().expect("a handle")
     }
 
-    /// Calls a tool in 2026-07-28 and returns its result.
+    /// Calls a tool in 2026-07-28 and returns its result, its JSON parsed under `json`.
     pub fn call(&mut self, tool: &str, arguments: Value) -> Value {
         let reply = self.request(
             "tools/call",
             modern(json!({"name": tool, "arguments": arguments})),
         );
-        reply["result"].clone()
+        crate::tool_result::with_json(reply["result"].clone())
     }
 }
 
@@ -236,7 +234,7 @@ fn outputs_are_created_listed_and_removed() {
                "scale": 1}),
     );
     assert_eq!(created["isError"], json!(false));
-    let output = &created["structuredContent"]["output"];
+    let output = &created["json"]["output"];
     assert_eq!(output["id"], json!(2));
     assert_eq!(output["seat"], json!(2));
     assert_eq!(output["name"], json!("HEADLESS-2"));
@@ -246,7 +244,7 @@ fn outputs_are_created_listed_and_removed() {
         json!({"x": 2560.0, "y": 0.0, "width": 1920.0, "height": 1080.0})
     );
     let listed = mcp.call("outputs", json!({"action": "list", "seat": seat}));
-    let ids: Vec<&Value> = listed["structuredContent"]["outputs"]
+    let ids: Vec<&Value> = listed["json"]["outputs"]
         .as_array()
         .expect("a list")
         .iter()
@@ -269,7 +267,7 @@ fn outputs_are_created_listed_and_removed() {
         "outputs",
         json!({"action": "remove", "seat": seat, "output": 1}),
     );
-    assert_eq!(removed["structuredContent"], json!({"removed": 1}));
+    assert_eq!(removed["json"], json!({"removed": 1}));
     let last = mcp.call(
         "outputs",
         json!({"action": "remove", "seat": seat, "output": 2}),
@@ -298,11 +296,9 @@ fn vrr_and_hdr_outputs_are_listed_and_declared_colours_given_when_asked() {
                "vrr_min": 48, "hdr": true}),
     );
     assert_eq!(created["isError"], json!(false), "{created}");
-    let seat = created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle");
+    let seat = created["json"]["seat"].as_u64().expect("a handle");
     let listed = mcp.call("outputs", json!({"action": "list", "seat": seat}));
-    let output = &listed["structuredContent"]["outputs"][0];
+    let output = &listed["json"]["outputs"][0];
     assert_eq!(output["refresh_mhz"], json!(240_000));
     assert_eq!(output["vrr"], json!({"min": 48.0, "max": 240.0}));
     assert_eq!(output["hdr"], json!("PG32UCDM"));
@@ -319,8 +315,8 @@ fn vrr_and_hdr_outputs_are_listed_and_declared_colours_given_when_asked() {
         json!({"action": "create", "seat": seat, "width": 640, "height": 480, "rate": 60,
                "scale": 1}),
     );
-    assert_eq!(plain["structuredContent"]["output"]["vrr"], Value::Null);
-    assert_eq!(plain["structuredContent"]["output"]["hdr"], Value::Null);
+    assert_eq!(plain["json"]["output"]["vrr"], Value::Null);
+    assert_eq!(plain["json"]["output"]["hdr"], Value::Null);
 
     // A call that waits for the window, asking for its colours.
     mcp.send(&json!({"jsonrpc": "2.0", "id": 300, "method": "tools/call",
@@ -368,19 +364,19 @@ fn vrr_and_hdr_outputs_are_listed_and_declared_colours_given_when_asked() {
         "intent": "perceptual",
     }]);
     let waited = mcp.reply_to(300);
-    let windows = &waited["result"]["structuredContent"]["windows"];
+    let windows = &crate::tool_result::result_json(&waited["result"])["windows"].clone();
     assert_eq!(windows[0]["app_id"], json!("org.example.Hdr"));
     assert_eq!(windows[0]["colours"], declared);
 
     let asked = mcp.call("windows", json!({"seat": seat, "colour": true}));
-    let with_colours = &asked["structuredContent"]["windows"][0];
+    let with_colours = &asked["json"]["windows"][0];
     assert_eq!(with_colours["colours"], declared);
     for arguments in [
         json!({"seat": seat}),
         json!({"seat": seat, "colour": false}),
     ] {
         let listed = mcp.call("windows", arguments);
-        let window = &listed["structuredContent"]["windows"][0];
+        let window = &listed["json"]["windows"][0];
         assert_eq!(window.get("colours"), None, "{listed}");
         // Nothing else differs.
         let mut without = with_colours.clone();
@@ -399,7 +395,7 @@ fn vrr_and_hdr_outputs_are_listed_and_declared_colours_given_when_asked() {
     other.roundtrip(mcp.server.compositor());
     crate::run_armed_deadlines(mcp.server.compositor());
     let asked = mcp.call("windows", json!({"seat": seat, "colour": true}));
-    let windows = &asked["structuredContent"]["windows"];
+    let windows = &asked["json"]["windows"];
     assert_eq!(windows[0]["colours"], declared);
     assert_eq!(windows[1]["colours"], json!([]));
 }
@@ -416,7 +412,7 @@ fn the_seats_default_output_gives_its_vrr_range_and_hdr_monitor() {
     mcp.server.set_seat_output(default);
     let seat = mcp.seat();
     let listed = mcp.call("outputs", json!({"action": "list", "seat": seat}));
-    let output = &listed["structuredContent"]["outputs"][0];
+    let output = &listed["json"]["outputs"][0];
     assert_eq!(output["width"], json!(1920));
     assert_eq!(output["vrr"], json!({"min": 48.0, "max": 240.0}));
     assert_eq!(output["hdr"], json!("PG32UCDM"));
@@ -425,7 +421,7 @@ fn the_seats_default_output_gives_its_vrr_range_and_hdr_monitor() {
         "outputs",
         json!({"action": "create", "seat": seat, "vrr_min": 60, "hdr": false}),
     );
-    let output = &own["structuredContent"]["output"];
+    let output = &own["json"]["output"];
     assert_eq!(output["vrr"], json!({"min": 60.0, "max": 240.0}), "{own}");
     assert_eq!(output["hdr"], Value::Null);
     // A call that names its own rate gets no default range: a fixed 60 Hz, though 48 Hz is
@@ -434,7 +430,7 @@ fn the_seats_default_output_gives_its_vrr_range_and_hdr_monitor() {
         "outputs",
         json!({"action": "create", "seat": seat, "rate": 60}),
     );
-    let output = &slow["structuredContent"]["output"];
+    let output = &slow["json"]["output"];
     assert_eq!(output["vrr"], Value::Null, "{slow}");
     assert_eq!(output["refresh_mhz"], json!(60_000));
 }
@@ -446,7 +442,7 @@ fn windows_waits_for_a_window_until_it_maps_its_time_is_up_or_it_is_cancelled() 
     let mut mcp = Mcp::new(ClockMode::Manual);
     let seat = mcp.seat();
     let empty = mcp.call("windows", json!({"seat": seat}));
-    assert_eq!(empty["structuredContent"], json!({"windows": []}));
+    assert_eq!(empty["json"], json!({"windows": []}));
     let waits = [
         (
             100,
@@ -470,7 +466,7 @@ fn windows_waits_for_a_window_until_it_maps_its_time_is_up_or_it_is_cancelled() 
 
     let timed_out = mcp.reply_to(102);
     assert_eq!(
-        timed_out["result"]["structuredContent"],
+        crate::tool_result::result_json(&timed_out["result"]),
         json!({"windows": [], "timed_out": true})
     );
 
@@ -488,7 +484,7 @@ fn windows_waits_for_a_window_until_it_maps_its_time_is_up_or_it_is_cancelled() 
     assert_eq!(mcp.replies(), Vec::<Value>::new());
     crate::run_armed_deadlines(mcp.server.compositor());
     let found = mcp.reply_to(100);
-    let windows = &found["result"]["structuredContent"]["windows"];
+    let windows = &crate::tool_result::result_json(&found["result"])["windows"].clone();
     assert_eq!(windows[0]["app_id"], json!("org.example.Test"));
     assert_eq!(windows[0]["seat"], json!(seat));
     assert_eq!(windows[0]["title"], json!("Test"));
@@ -527,7 +523,7 @@ fn at_most_64_calls_wait() {
 #[test]
 fn the_clock_steps_only_a_manual_clock_and_never_past_real_time() {
     let mut mcp = Mcp::new(ClockMode::Manual);
-    let now = mcp.call("clock", json!({"action": "now"}))["structuredContent"].clone();
+    let now = mcp.call("clock", json!({"action": "now"}))["json"].clone();
     assert_eq!(now["mode"], json!("manual"));
     let start = now["now_ns"].as_u64().expect("a time");
     assert!(now["real_now_ns"].as_u64().expect("a time") >= start);
@@ -538,10 +534,7 @@ fn the_clock_steps_only_a_manual_clock_and_never_past_real_time() {
     std::thread::sleep(Duration::from_millis(5));
     let stepped = mcp.call("clock", json!({"action": "advance", "by_ns": 2_000_000}));
     assert_eq!(stepped["isError"], json!(false));
-    assert_eq!(
-        stepped["structuredContent"]["now_ns"].as_u64(),
-        Some(start + 2_000_000)
-    );
+    assert_eq!(stepped["json"]["now_ns"].as_u64(), Some(start + 2_000_000));
     let neither = mcp.call("clock", json!({"action": "advance"}));
     assert_eq!(neither["isError"], json!(true));
 
@@ -549,7 +542,7 @@ fn the_clock_steps_only_a_manual_clock_and_never_past_real_time() {
     let refused = real.call("clock", json!({"action": "advance", "by_ns": 1}));
     assert_eq!(refused["isError"], json!(true));
     assert_eq!(
-        real.call("clock", json!({"action": "now"}))["structuredContent"]["mode"],
+        real.call("clock", json!({"action": "now"}))["json"]["mode"],
         json!("real")
     );
 }
@@ -682,32 +675,23 @@ fn seats_through_mcp_keep_to_their_own() {
         "seat",
         json!({"action": "create", "width": 1280, "height": 720, "rate": 60, "scale": 1}),
     );
-    let b = created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle");
+    let b = created["json"]["seat"].as_u64().expect("a handle");
     assert_eq!((a, b), (2, 3));
     assert_eq!(
-        created["structuredContent"]["socket"],
+        created["json"]["socket"],
         Value::Null,
         "no reaper, no socket"
     );
-    let output_b = created["structuredContent"]["outputs"][0]["id"].clone();
+    let output_b = created["json"]["outputs"][0]["id"].clone();
     assert_eq!(
-        created["structuredContent"]["outputs"][0]["logical"],
+        created["json"]["outputs"][0]["logical"],
         json!({"x": 2560.0, "y": 0.0, "width": 1280.0, "height": 720.0})
     );
     let listed = mcp.call("seat", json!({"action": "list"}));
-    assert_eq!(
-        listed["structuredContent"]["seats"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
-    );
+    assert_eq!(listed["json"]["seats"].as_array().map(Vec::len), Some(2));
     let outputs_a = mcp.call("outputs", json!({"action": "list", "seat": a}));
     assert_eq!(
-        outputs_a["structuredContent"]["outputs"]
-            .as_array()
-            .map(Vec::len),
+        outputs_a["json"]["outputs"].as_array().map(Vec::len),
         Some(1)
     );
     let theirs = mcp.call(
@@ -727,16 +711,16 @@ fn seats_through_mcp_keep_to_their_own() {
     client.client.commit(window);
     client.roundtrip(mcp.server.compositor());
     let found = mcp.call("windows", json!({"seat": a, "wait_ms": 5_000}));
-    let id = found["structuredContent"]["windows"][0]["id"].clone();
-    assert_eq!(found["structuredContent"]["windows"][0]["seat"], json!(a));
+    let id = found["json"]["windows"][0]["id"].clone();
+    assert_eq!(found["json"]["windows"][0]["seat"], json!(a));
     let none = mcp.call("windows", json!({"seat": b}));
-    assert_eq!(none["structuredContent"]["windows"], json!([]));
+    assert_eq!(none["json"]["windows"], json!([]));
 
     let clicked = mcp.call(
         "pointer",
         json!({"action": "click", "seat": a, "x": 26, "y": 26}),
     );
-    let pointer = &clicked["structuredContent"]["pointer"];
+    let pointer = &clicked["json"]["pointer"];
     assert_eq!(pointer["window"], id, "{clicked}");
     assert_eq!(pointer["output"], json!(1));
     assert_eq!(pointer["surface_position"], json!({"x": 10.0, "y": 10.0}));
@@ -747,14 +731,14 @@ fn seats_through_mcp_keep_to_their_own() {
         "keyboard",
         json!({"action": "type", "seat": a, "text": "hé"}),
     );
-    assert_eq!(typed["structuredContent"]["keyboard_window"], id, "{typed}");
+    assert_eq!(typed["json"]["keyboard_window"], id, "{typed}");
     client.roundtrip(mcp.server.compositor());
     assert_eq!(client.state.typed, "hé");
     let on_b = mcp.call("keyboard", json!({"action": "tap", "seat": b, "keys": "a"}));
-    assert_eq!(on_b["structuredContent"]["keyboard_window"], Value::Null);
+    assert_eq!(on_b["json"]["keyboard_window"], Value::Null);
     client.roundtrip(mcp.server.compositor());
     assert_eq!(client.state.typed, "hé");
-    assert_eq!(typed["structuredContent"]["text_field"], json!(false));
+    assert_eq!(typed["json"]["text_field"], json!(false));
     let refused = mcp.call(
         "keyboard",
         json!({"action": "preedit", "seat": a, "text": "にほ"}),
@@ -765,10 +749,10 @@ fn seats_through_mcp_keep_to_their_own() {
     client.enable_text_field(true);
     client.roundtrip(mcp.server.compositor());
     let read = mcp.call("keyboard", json!({"action": "get", "seat": a}));
-    let call = read["structuredContent"]["call"].clone();
+    let call = read["json"]["call"].clone();
     assert!(call.is_u64(), "{read}");
     assert_eq!(
-        read["structuredContent"],
+        read["json"],
         json!({"keyboard_window": id, "text_field": true, "layout": "us", "variant": "", "options": "",
             "call": call})
     );
@@ -791,7 +775,7 @@ fn seats_through_mcp_keep_to_their_own() {
         "workspaces",
         json!({"action": "move_window", "seat": a, "window": id, "workspace": "web"}),
     );
-    let workspaces = &moved["structuredContent"]["outputs"][0]["workspaces"];
+    let workspaces = &moved["json"]["outputs"][0]["workspaces"];
     let web = workspaces
         .as_array()
         .expect("a list")
@@ -822,13 +806,13 @@ fn seats_through_mcp_keep_to_their_own() {
         replies
             .iter()
             .find(|reply| reply["id"] == json!(id))
-            .map(|reply| reply["result"].clone())
+            .map(|reply| crate::tool_result::with_json(reply["result"].clone()))
             .expect("a reply")
     };
     let closed = reply(901);
     assert_eq!(reply(900)["isError"], json!(true), "{replies:?}");
     assert_eq!(
-        closed["structuredContent"],
+        closed["json"],
         json!({"closed": a, "ended": [], "left_running": []})
     );
     let stale = mcp.call("keyboard", json!({"action": "tap", "seat": a, "keys": "a"}));
@@ -850,18 +834,13 @@ fn outputs_are_configured_whole_or_not_at_all() {
         "seat",
         json!({"action": "create", "width": 1920, "height": 1080, "rate": 60, "scale": 1}),
     );
-    let seat = created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle");
+    let seat = created["json"]["seat"].as_u64().expect("a handle");
     let side = mcp.call(
         "outputs",
         json!({"action": "create", "seat": seat, "width": 640, "height": 480, "rate": 60,
                "scale": 1}),
     );
-    assert_eq!(
-        side["structuredContent"]["output"]["logical"]["x"],
-        json!(1920.0)
-    );
+    assert_eq!(side["json"]["output"]["logical"]["x"], json!(1920.0));
     let configure = |mcp: &mut Mcp, values: Value| {
         let mut arguments = json!({"action": "configure", "seat": seat, "output": 1});
         for (key, value) in values.as_object().expect("an object") {
@@ -871,14 +850,14 @@ fn outputs_are_configured_whole_or_not_at_all() {
     };
     let side_x = |mcp: &mut Mcp| {
         let listed = mcp.call("outputs", json!({"action": "list", "seat": seat}));
-        listed["structuredContent"]["outputs"][1]["logical"]["x"].clone()
+        listed["json"]["outputs"][1]["logical"]["x"].clone()
     };
 
     let larger = configure(&mut mcp, json!({"width": 2560, "height": 1440}));
     assert_eq!(larger["isError"], json!(false), "{larger}");
-    let output = &larger["structuredContent"]["output"];
+    let output = &larger["json"]["output"];
     let listed = mcp.call("outputs", json!({"action": "list", "seat": seat}));
-    assert_eq!(output, &listed["structuredContent"]["outputs"][0]);
+    assert_eq!(output, &listed["json"]["outputs"][0]);
     assert_eq!(
         (
             &output["width"],
@@ -895,17 +874,17 @@ fn outputs_are_configured_whole_or_not_at_all() {
     assert_eq!(side_x(&mut mcp), json!(2560.0));
 
     let scaled = configure(&mut mcp, json!({"scale": 2}));
-    let output = &scaled["structuredContent"]["output"];
+    let output = &scaled["json"]["output"];
     assert_eq!(output["width"], json!(2560));
     assert_eq!(output["logical"]["width"], json!(1280.0));
     assert_eq!(side_x(&mut mcp), json!(1280.0));
 
     let vrr = configure(&mut mcp, json!({"rate": 120, "vrr_min": 48, "hdr": true}));
-    let output = &vrr["structuredContent"]["output"];
+    let output = &vrr["json"]["output"];
     assert_eq!(output["vrr"], json!({"min": 48.0, "max": 120.0}), "{vrr}");
     assert_eq!(output["hdr"], json!("PG32UCDM"));
     let faster = configure(&mut mcp, json!({"rate": 144}));
-    let output = &faster["structuredContent"]["output"];
+    let output = &faster["json"]["output"];
     assert_eq!(
         output["vrr"],
         json!({"min": 48.0, "max": 144.0}),
@@ -932,7 +911,7 @@ fn outputs_are_configured_whole_or_not_at_all() {
     );
     assert_eq!(without_output["isError"], json!(true));
     let after = mcp.call("outputs", json!({"action": "list", "seat": seat}));
-    assert_eq!(after["structuredContent"], before["structuredContent"]);
+    assert_eq!(after["json"], before["json"]);
 }
 
 /// An output configured while a `windows` call waits leaves the call waiting, unanswered until
@@ -953,7 +932,7 @@ fn a_waiting_windows_call_outlives_its_outputs_new_mode() {
     );
     assert_eq!(configured["isError"], json!(false), "{configured}");
     assert_eq!(
-        configured["structuredContent"]["output"]["logical"]["width"],
+        configured["json"]["output"]["logical"]["width"],
         json!(1920.0)
     );
     crate::run_armed_deadlines(mcp.server.compositor());
@@ -977,7 +956,7 @@ fn a_waiting_windows_call_outlives_its_outputs_new_mode() {
     client.roundtrip(mcp.server.compositor());
     crate::run_armed_deadlines(mcp.server.compositor());
     let found = mcp.reply_to(400);
-    let windows = &found["result"]["structuredContent"]["windows"];
+    let windows = &crate::tool_result::result_json(&found["result"])["windows"].clone();
     assert_eq!(windows[0]["app_id"], json!("org.example.Late"));
     assert_eq!(
         windows[0]["rect"],
@@ -995,9 +974,7 @@ fn vrr_min_0_turns_vrr_off_in_configure_alone() {
         json!({"action": "create", "width": 1920, "height": 1080, "rate": 144, "scale": 1,
                "vrr_min": 48}),
     );
-    let seat = created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a handle");
+    let seat = created["json"]["seat"].as_u64().expect("a handle");
     let low = mcp.call(
         "outputs",
         json!({"action": "configure", "seat": seat, "output": 1, "rate": 60}),
@@ -1008,14 +985,14 @@ fn vrr_min_0_turns_vrr_off_in_configure_alone() {
         "outputs",
         json!({"action": "configure", "seat": seat, "output": 1, "vrr_min": 0}),
     );
-    let output = &off["structuredContent"]["output"];
+    let output = &off["json"]["output"];
     assert_eq!(output["vrr"], Value::Null, "{off}");
     assert_eq!(output["refresh_mhz"], json!(144_000));
     let low = mcp.call(
         "outputs",
         json!({"action": "configure", "seat": seat, "output": 1, "rate": 60}),
     );
-    let output = &low["structuredContent"]["output"];
+    let output = &low["json"]["output"];
     assert_eq!(output["refresh_mhz"], json!(60_000), "{low}");
     assert_eq!(output["vrr"], Value::Null);
     let on = mcp.call(
@@ -1023,7 +1000,7 @@ fn vrr_min_0_turns_vrr_off_in_configure_alone() {
         json!({"action": "configure", "seat": seat, "output": 1, "vrr_min": 24}),
     );
     assert_eq!(
-        on["structuredContent"]["output"]["vrr"],
+        on["json"]["output"]["vrr"],
         json!({"min": 24.0, "max": 60.0}),
         "{on}"
     );
@@ -1065,7 +1042,7 @@ fn a_waiting_windows_call_on_a_mapped_window_gets_its_place_in_the_new_mode() {
     assert_eq!(mcp.replies(), Vec::<Value>::new());
     crate::run_armed_deadlines(mcp.server.compositor());
     let found = mcp.reply_to(410);
-    let windows = &found["result"]["structuredContent"]["windows"];
+    let windows = &crate::tool_result::result_json(&found["result"])["windows"].clone();
     assert_eq!(windows[0]["app_id"], json!("org.example.Mapped"));
     assert_eq!(
         windows[0]["place"],
@@ -1111,7 +1088,7 @@ fn windows_pages_by_id() {
     let page = |mcp: &mut Mcp, arguments: Value| -> Value {
         let result = mcp.call("windows", arguments);
         assert_eq!(result["isError"], json!(false), "{result}");
-        result["structuredContent"].clone()
+        result["json"].clone()
     };
 
     let all = page(&mut mcp, json!({"seat": seat}));
@@ -1140,7 +1117,7 @@ fn windows_pages_by_id() {
                           "arguments": {"seat": seat, "after": 6, "wait_ms": 10_000}}))}));
     assert_eq!(mcp.replies(), Vec::<Value>::new());
     open_placed_window(&mut mcp, &mut client, "org.example.Pages", "6");
-    let waited = mcp.reply_to(200)["result"]["structuredContent"].clone();
+    let waited = crate::tool_result::result_json(&mcp.reply_to(200)["result"]).clone();
     assert_eq!(
         (ids(&waited), waited["next"].clone()),
         (vec![7], Value::Null)
@@ -1163,7 +1140,7 @@ fn windows_pages_by_id() {
 fn events(mcp: &mut Mcp, arguments: Value) -> Value {
     let result = mcp.call("events", arguments);
     assert_eq!(result["isError"], json!(false), "{result}");
-    result["structuredContent"].clone()
+    result["json"].clone()
 }
 
 /// The kinds of an answer's events, in order.
@@ -1299,11 +1276,11 @@ fn events_tell_a_windows_state_and_its_workspace_by_id_as_windows_gives_them() {
     let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
     open_placed_window(&mut mcp, &mut client, "org.example.State", "State");
     let listed = mcp.call("windows", json!({"seat": seat}));
-    let window = listed["structuredContent"]["windows"][0].clone();
+    let window = listed["json"]["windows"][0].clone();
     let workspace_id = window["workspace_id"].clone();
     assert!(workspace_id.is_u64(), "{listed}");
     let workspaces = mcp.call("workspaces", json!({"action": "list", "seat": seat}));
-    let shown = workspaces["structuredContent"]["outputs"][0]["workspaces"]
+    let shown = workspaces["json"]["outputs"][0]["workspaces"]
         .as_array()
         .expect("a list")
         .iter()
@@ -1352,7 +1329,7 @@ fn events_tell_a_windows_state_and_its_workspace_by_id_as_windows_gives_them() {
         "{told}"
     );
     let listed = mcp.call("windows", json!({"seat": seat}));
-    let now = &listed["structuredContent"]["windows"][0];
+    let now = &listed["json"]["windows"][0];
     assert_eq!(
         (&now["floating"], &now["fullscreen"], &now["minimised"]),
         (&json!(true), &json!(false), &json!(false)),
@@ -1415,7 +1392,7 @@ fn events_wait_from_now_and_kinds_filter_them() {
 
     let mut second = Client::connect_to(mcp.server.compositor(), SeatId(seat));
     open_placed_window(&mut mcp, &mut second, "org.example.Second", "Second");
-    let waited = mcp.reply_to(700)["result"]["structuredContent"].clone();
+    let waited = crate::tool_result::result_json(&mcp.reply_to(700)["result"]).clone();
     assert_eq!(kinds(&waited)[0], "window_opened", "{waited}");
     assert_eq!(waited["events"][0]["app_id"], json!("org.example.Second"));
     assert!(
@@ -1499,7 +1476,7 @@ fn a_cursor_older_than_the_log_is_told_what_it_missed() {
             json!({"action": "create", "seat": seat, "width": 64, "height": 64, "rate": 60,
                    "scale": 1}),
         );
-        let output = created["structuredContent"]["output"]["id"].clone();
+        let output = created["json"]["output"]["id"].clone();
         let removed = mcp.call(
             "outputs",
             json!({"action": "remove", "seat": seat, "output": output}),
@@ -1559,7 +1536,7 @@ fn a_waiting_events_call_fails_with_its_seat_and_is_dropped_when_cancelled() {
         .find(|reply| reply["id"] == json!(800))
         .expect("800's reply");
     assert_eq!(
-        kinds(&answered["result"]["structuredContent"])[0],
+        kinds(&crate::tool_result::result_json(&answered["result"]))[0],
         "window_opened"
     );
     assert!(
@@ -1604,15 +1581,12 @@ fn an_output_removed_is_told_with_each_window_it_moved() {
         json!({"action": "create", "seat": seat, "width": 1280, "height": 720, "rate": 60,
                "scale": 1}),
     );
-    let other = created["structuredContent"]["output"]["id"].clone();
+    let other = created["json"]["output"]["id"].clone();
     let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
     open_placed_window(&mut mcp, &mut client, "org.example.A", "A");
     open_placed_window(&mut mcp, &mut client, "org.example.B", "B");
     let listed = mcp.call("windows", json!({"seat": seat}));
-    for window in listed["structuredContent"]["windows"]
-        .as_array()
-        .expect("a list")
-    {
+    for window in listed["json"]["windows"].as_array().expect("a list") {
         assert_eq!(window["output"], json!(1), "{listed}");
     }
     let start = cursor(&mut mcp, seat);
@@ -1640,7 +1614,7 @@ fn an_output_removed_is_told_with_each_window_it_moved() {
         "{told}"
     );
     let workspaces = mcp.call("workspaces", json!({"action": "list", "seat": seat}));
-    let outputs = &workspaces["structuredContent"]["outputs"];
+    let outputs = &workspaces["json"]["outputs"];
     assert_eq!(outputs[0]["output"], other, "{workspaces}");
     let held: Vec<u64> = outputs[0]["workspaces"]
         .as_array()
@@ -1868,7 +1842,7 @@ fn a_wait_whose_cursor_missed_events_is_answered_at_once() {
             json!({"action": "create", "seat": seat, "width": 64, "height": 64, "rate": 60,
                    "scale": 1}),
         );
-        let output = created["structuredContent"]["output"]["id"].clone();
+        let output = created["json"]["output"]["id"].clone();
         mcp.call(
             "outputs",
             json!({"action": "remove", "seat": seat, "output": output}),
@@ -1880,7 +1854,7 @@ fn a_wait_whose_cursor_missed_events_is_answered_at_once() {
                            "wait_ms": 40_000}}))}));
     let answered = mcp.replies();
     assert_eq!(answered.len(), 1, "it waits");
-    let answer = &answered[0]["result"]["structuredContent"];
+    let answer = &crate::tool_result::result_json(&answered[0]["result"]).clone();
     assert_eq!(answer["events"], json!([]), "{answer}");
     assert!(answer["missed"].as_u64() > Some(0), "{answer}");
     assert_eq!(answer.get("timed_out"), None);
@@ -1993,7 +1967,7 @@ fn a_workspaces_name_past_its_bound_is_refused_wherever_it_is_named() {
     let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
     open_placed_window(&mut mcp, &mut client, "org.example.Named", "Named");
     let listed = mcp.call("windows", json!({"seat": seat}));
-    let window = listed["structuredContent"]["windows"][0]["id"].clone();
+    let window = listed["json"]["windows"][0]["id"].clone();
     assert!(window.is_u64(), "{listed}");
     let past = "p".repeat(MAX_WORKSPACE_NAME + 1);
     // Within the schema's `maxLength`, which counts characters, but past the bound in bytes.
@@ -2050,10 +2024,8 @@ fn an_output_past_its_side_or_the_pixels_of_16_4k_outputs_is_refused() {
         json!({"action": "create", "width": side, "height": side, "rate": 60, "scale": 1}),
     );
     assert_eq!(created["isError"], json!(false), "{created}");
-    let seat = created["structuredContent"]["seat"]
-        .as_u64()
-        .expect("a seat");
-    let first = created["structuredContent"]["outputs"][0]["id"]
+    let seat = created["json"]["seat"].as_u64().expect("a seat");
+    let first = created["json"]["outputs"][0]["id"]
         .as_u64()
         .expect("its output");
     let tall = mcp.call(
@@ -2079,9 +2051,7 @@ fn an_output_past_its_side_or_the_pixels_of_16_4k_outputs_is_refused() {
         json!({"action": "create", "seat": seat, "width": 1, "height": 1}),
     );
     assert_eq!(small["isError"], json!(false), "{small}");
-    let second = small["structuredContent"]["output"]["id"]
-        .as_u64()
-        .expect("an id");
+    let second = small["json"]["output"]["id"].as_u64().expect("an id");
     let grown = mcp.call(
         "outputs",
         json!({"action": "configure", "seat": seat, "output": second, "width": side,
@@ -2089,7 +2059,7 @@ fn an_output_past_its_side_or_the_pixels_of_16_4k_outputs_is_refused() {
     );
     refused_for(&grown, MAX_OUTPUT_PIXELS);
     let listed = mcp.call("outputs", json!({"action": "list", "seat": seat}));
-    let sizes: Vec<(Value, Value)> = listed["structuredContent"]["outputs"]
+    let sizes: Vec<(Value, Value)> = listed["json"]["outputs"]
         .as_array()
         .expect("outputs")
         .iter()
@@ -2171,7 +2141,7 @@ fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
                 listed += 1;
                 continue;
             }
-            let windows = &reply["result"]["structuredContent"]["windows"];
+            let windows = &crate::tool_result::result_json(&reply["result"])["windows"].clone();
             assert_eq!(windows[0]["app_id"], json!("org.example.Held"), "{reply}");
             answered.push(id);
         }
@@ -2195,12 +2165,12 @@ fn frames_tell_a_frames_inputs_commits_causes_and_presentation() {
     let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
     let window = open_placed_window(&mut mcp, &mut client, "org.example.Frames", "frames");
     let listed = mcp.call("outputs", json!({"action": "list", "seat": seat}));
-    let output = listed["structuredContent"]["outputs"][0]["id"].clone();
+    let output = listed["json"]["outputs"][0]["id"].clone();
     let listed = mcp.call("windows", json!({"seat": seat}));
-    let window_id = listed["structuredContent"]["windows"][0]["id"].clone();
+    let window_id = listed["json"]["windows"][0]["id"].clone();
     let now = mcp.call("frames", json!({"seat": seat, "output": output}));
-    assert_eq!(now["structuredContent"]["frames"], json!([]), "{now}");
-    let cursor = now["structuredContent"]["next"].as_u64().expect("a cursor");
+    assert_eq!(now["json"]["frames"], json!([]), "{now}");
+    let cursor = now["json"]["next"].as_u64().expect("a cursor");
     assert!(cursor >= 1, "{now}");
 
     // A move refused sends nothing, and records nothing; its call is told all the same.
@@ -2215,7 +2185,7 @@ fn frames_tell_a_frames_inputs_commits_causes_and_presentation() {
         "pointer",
         json!({"action": "move", "seat": seat, "x": 100, "y": 100}),
     );
-    let call = moved["structuredContent"]["call"].clone();
+    let call = moved["json"]["call"].clone();
     assert!(call.is_u64(), "{moved}");
     client.attach(window, crate::TILE.0, crate::TILE.1, crate::BLUE);
     client.commit(window);
@@ -2227,7 +2197,7 @@ fn frames_tell_a_frames_inputs_commits_causes_and_presentation() {
         json!({"seat": seat, "output": output, "after": cursor}),
     );
     assert_eq!(read["isError"], json!(false), "{read}");
-    let read = &read["structuredContent"];
+    let read = &read["json"];
     let frames = read["frames"].as_array().expect("frames");
     let drawn: Vec<&Value> = frames
         .iter()
