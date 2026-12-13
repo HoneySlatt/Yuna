@@ -255,8 +255,8 @@ fn end_json(end: End) -> (Option<i32>, Option<i32>) {
     }
 }
 
-/// How a seat's programs are contained, as the tools name it.
-fn containment_name(containment: Containment) -> &'static str {
+/// How a seat's programs are contained, as the tools name it: a program's, and a seat's.
+pub fn containment_name(containment: Containment) -> &'static str {
     match containment {
         Containment::Namespace => "namespace",
         Containment::Tree => "tree",

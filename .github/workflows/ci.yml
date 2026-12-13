@@ -131,3 +131,23 @@ jobs:
           grep '^DISPLAY=' "$runtime/out"
           kill -TERM "$pid"
           wait "$pid"
+      # The installed `yuna mcp` starts an agent's program, from an empty environment: the wrapped
+      # Yuna finds `yuna-init` beside its own executable (ADR-0175). Its input stays open until
+      # the program's answer comes, then closes, which stops it.
+      - run: |
+          runtime=$(mktemp -d)
+          mkfifo "$runtime/in"
+          env -i XDG_RUNTIME_DIR="$runtime" result/bin/yuna mcp --output 1280x720@60,1 \
+            < "$runtime/in" > "$runtime/out" &
+          pid=$!
+          exec 3> "$runtime/in"
+          meta='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
+          call() { echo "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"tools/call\",\"params\":{$meta,$2}}" >&3; }
+          call 1 '"name":"seat","arguments":{"action":"create"}'
+          call 2 '"name":"spawn","arguments":{"action":"start","seat":2,"command":["/bin/sh","-c","exit 0"]}'
+          for _ in $(seq 300); do grep -q '"id":2,' "$runtime/out" && break; sleep 0.1; done
+          exec 3>&-
+          wait "$pid"
+          cat "$runtime/out"
+          grep '"id":2,' "$runtime/out" > "$runtime/started"
+          grep -q '"isError":false' "$runtime/started"

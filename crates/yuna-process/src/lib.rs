@@ -12,10 +12,12 @@
 //!
 //! # The parts
 //!
-//! - **Starting a program** (`process.rs`): [`keep_descriptors_from_the_program`] and
-//!   [`give_descriptors`] set up a [`Command`](std::process::Command) before its spawn;
-//!   [`raise_open_files_limit`] raises Yuna's own limit, which each program gets back;
-//!   [`find_program`] finds an executable on a search path.
+//! - **Starting Yuna's own processes** (`child.rs`): [`spawn_own_process`] starts Xwayland or a
+//!   seat's dbus-daemon, an [`OwnProcess`], as everything Yuna starts leaves it, the seats' inits
+//!   included: one function between a fork and its exec, which gives a process its descriptors
+//!   and no other, its session, its parent-death signal, and clears its ambient capabilities.
+//!   [`raise_open_files_limit`] raises Yuna's own limit of open files, which each process gets
+//!   back; [`find_program`] finds an executable on a search path (`process.rs`).
 //! - **A seat's programs** (`seat.rs`): a [`Seat`] starts `yuna-init`, the seat's init, and asks
 //!   it for programs ([`Seat::spawn`]) and signals ([`Seat::signal_program`],
 //!   [`Seat::signal_seat`]); it reads the init's [`Report`]s, and tells which part of the seat a
@@ -23,8 +25,9 @@
 //!   (`init.rs`, `guardian.rs`); the two speak a private protocol (`protocol.rs`).
 //! - **Reading a process** (`process.rs`, `tree.rs`): [`peer_pidfd`] and [`has_exited`], who is
 //!   at the other end of a Unix socket; [`pid_of_pidfd`], the pid a pidfd names;
-//!   [`lineage_under_yuna`], the processes above one; [`read_process`] and [`living_under`],
-//!   what `/proc` says of a process and of those under one, a [`Process`] each.
+//!   [`lineage_under_yuna`], the processes above one; [`read_process`], [`living_under`] and
+//!   [`living_under_confirmed`], what `/proc` says of a process and of those under one, a
+//!   [`Process`] each.
 //! - **Ending a process** (`process.rs`): [`kill`], [`reap`] and [`kill_and_reap`], through its
 //!   pidfd, and how it ended, an [`End`].
 //! - **The environment** (`environment.rs`): [`SHARED_VARIABLES`] and [`SHARED_PREFIXES`], the
@@ -56,9 +59,12 @@
 //!
 //! # What it promises
 //!
-//! - A program set up by [`keep_descriptors_from_the_program`] inherits none of Yuna's
-//!   descriptors above 2 but those [`give_descriptors`] names, and starts with the limit of open
-//!   files Yuna started with.
+//! - Everything Yuna starts, its own processes and its seats' inits, inherits none of Yuna's
+//!   descriptors above 2 but those it is given, starts with the limit of open files Yuna started
+//!   with, in a session of its own, and keeps none of Yuna's ambient capabilities.
+//! - A process of [`spawn_own_process`] ends with Yuna, however Yuna ends: SIGKILL is its
+//!   parent-death signal, set between its fork and its exec, and it reads its parent's pid again
+//!   once the signal is set, so that a Yuna that ended before is caught too.
 //! - A process is signalled and reaped through its pidfd alone, which names one process: never
 //!   another that took its pid.
 //! - A seat ends with Yuna, however Yuna ends, by SIGKILL and with its process group included,
@@ -67,8 +73,7 @@
 //!   of a Yuna that ended before. Each process of the init is in a session of its own, outside
 //!   Yuna's process group, and ignores every catchable signal it does not need, so that a
 //!   program's `kill -1` ends none of them; a guardian acts on its parent-death signal only once
-//!   its init's pidfd shows the init ended. Nothing Yuna starts through a seat keeps Yuna's
-//!   ambient capabilities.
+//!   its init's pidfd shows the init ended.
 //! - A program runs with exactly the environment it is given, every signal at its default,
 //!   standard input on `/dev/null`, in a process group of its own. [`Seat::spawn`] gives its pid
 //!   as Yuna sees it, never the namespace's, or none for a program that ended at once and was
@@ -84,9 +89,10 @@
 //!
 //! # The thread contract
 //!
-//! A parent-death signal follows the *thread* that forked, not the process: a [`Seat`] is started
-//! from a thread that lives as long as it, Yuna's state thread, and is not `Send`. A seat started
-//! from a thread that then ends is ended with it.
+//! A parent-death signal follows the *thread* that forked, not the process: a [`Seat`] and a
+//! process of [`spawn_own_process`] are started from a thread that lives as long as them, Yuna's
+//! state thread; a seat is not `Send`. Either, started from a thread that then ends, is ended with
+//! it.
 //!
 //! # Its bounds
 //!
@@ -106,7 +112,9 @@
 //! - [`lineage_under_yuna`] reads at most 64 processes in `/proc`, [`Seat::member`] at most 256.
 //!   [`living_under`] and [`Seat::processes`] read `/proc` once, without waiting: the tree
 //!   alone, through each process's `children` files, or the whole of it on a kernel without
-//!   them.
+//!   them. A `children` file may skip a process as its siblings end: [`living_under_confirmed`]
+//!   reads the whole of `/proc` when the files show none, and the walks of a signal end with a
+//!   reading of the whole of it, a slowed program's steps apart.
 //! - [`fill_random`] waits only while the kernel's random pool is not yet initialised, early in the
 //!   machine's boot.
 //! - `SO_PEERPIDFD`'s value and `struct sigaction`'s layout are x86_64's and aarch64's: the crate
@@ -159,12 +167,12 @@ mod seat;
 mod signals;
 mod tree;
 
+pub use child::{OwnProcess, spawn_own_process};
 pub use environment::{SHARED_PREFIXES, SHARED_VARIABLES, is_kept};
 pub use init::run_yuna_init;
 pub use process::{
-    End, REAP_BOUND, find_program, give_descriptors, has_exited, keep_descriptors_from_the_program,
-    kill, kill_and_reap, lineage_under_yuna, peer_pidfd, pid_of_pidfd, raise_open_files_limit,
-    reap,
+    End, REAP_BOUND, find_program, has_exited, kill, kill_and_reap, lineage_under_yuna, peer_pidfd,
+    pid_of_pidfd, raise_open_files_limit, reap,
 };
 pub use random::fill_random;
 pub use seat::{
@@ -172,4 +180,4 @@ pub use seat::{
     START_BOUND, Seat, SeatSignal, Started, init_beside_current_exe,
 };
 pub use signals::{Interruption, drain, wake_on};
-pub use tree::{Process, living_under, read_process};
+pub use tree::{Process, living_under, living_under_confirmed, read_process};

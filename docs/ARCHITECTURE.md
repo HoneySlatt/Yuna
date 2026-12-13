@@ -682,8 +682,9 @@ started by the seat's first X11 connection, ended when idle, behind a cookie of 
 [ADR-0067](adr/0067-one-xwayland-per-seat-on-demand-behind-a-cookie.md)). It is on in
 `yuna --headless` and `yuna mcp`, and off in tests unless one asks (`Config::xwayland`).
 [`xwayland/mod.rs`](../crates/yuna/src/xwayland/mod.rs) gives the whole; `display.rs` the
-display's files; `server.rs` the process, whose environment holds only the variables Yuna keeps
-for it; `manager/` the X11 window manager.
+display's files; `server.rs` the process, started as each of Yuna's own processes is
+(`yuna_process::spawn_own_process`), whose environment holds only the variables Yuna keeps for
+it; `manager/` the X11 window manager.
 
 - **A seat's display** comes with its Wayland socket: a number, an abstract and a file socket, a
   lock in `/tmp`, and a cookie in an Xauthority file in a folder of the seat's own. At rest it
@@ -859,8 +860,9 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   (`homes.rs`, [ADR-0105](adr/0105-an-agents-programs-on-a-throwaway-home.md)) and a log of its
   output (`log.rs`). Their folder, `yuna-mcp-<pid>` in `XDG_RUNTIME_DIR`, holds the seats'
   sockets, the logs and the programs' runtime folders; the homes' folder is in `TMPDIR`. Each is
-  locked while Yuna lives (`folder.rs`). `MAX_RUNNING` programs' trees run at once, and
-  `MAX_KEPT` programs are remembered.
+  locked from its `mkdir` until Yuna ends, the folder itself and a lock file in it (`folder.rs`);
+  the next `yuna mcp` sweeps every folder of theirs that no living Yuna holds.
+  `MAX_RUNNING` programs' trees run at once, and `MAX_KEPT` programs are remembered.
 - **A seat's init** (`inits.rs`,
   [ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md),
   [ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)). A seat's first
@@ -877,9 +879,14 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   three wait for its answer; a slowed program's stops and continues are sent at the round's end
   without one, so that each wakes Yuna once, by its timer. An init that ends by itself is
   forgotten, its programs told ended; the seat's next `spawn` starts another. A client's program
-  is the one whose tree its process is in, as the init tells it in the round that accepted the
-  client. Yuna, subreaper, adopts what Xwayland and the buses' daemons leave
-  (`processes.rs`).
+  is the one whose tree its process is in, a namespace nested in the seat's included, as the
+  init tells it in the round that accepted the client. Yuna, subreaper, adopts what Xwayland and
+  the buses' daemons leave (`processes.rs`).
+- **Yuna's own processes**, Xwayland and the seats' dbus-daemons, start outside the seats' inits
+  through `yuna_process::spawn_own_process`, from the state thread, as the inits do: in a session
+  of their own, with SIGKILL as their parent-death signal, so that they end with Yuna however
+  Yuna ends, and with none of Yuna's ambient capabilities
+  ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
 - **Events** ([`mcp/events.rs`](../crates/yuna/src/mcp/events.rs),
   [ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)). Each
   agent seat keeps a log of its last `MAX_EVENTS` events, numbered per seat, so that `missed` is
@@ -897,9 +904,9 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   on it fail. Then every process of the seat's init gets SIGTERM and SIGCONT through it (in
   namespace mode `kill(-1)` from the namespace's pid 1), and the seat's accessibility daemon
   through its pidfd; `END_GRACE` later, the init is killed, which in namespace mode ends the
-  whole namespace, and the daemon too. The call is answered once the programs' trees and the
-  daemon have ended, `KILL_WAIT` after SIGKILL at most, with the processes it found, as Yuna
-  sees them; the seat's home goes. A process belongs to a seat by its init alone: `YUNA_SEAT`
+  whole namespace, and the daemon too. The call is answered once the programs' trees, the
+  processes left under no program, and the daemon have ended, `KILL_WAIT` after SIGKILL at most,
+  with the processes it found, as Yuna sees them; the seat's home goes. A process belongs to a seat by its init alone: `YUNA_SEAT`
   is given to each program and never read back.
 - **Bounds.** A line over `MAX_LINE` ends the connection. While `MAX_QUEUED_OUTPUT` of replies
   wait, no further request is read, and a waiting call's answer is held until the client reads.
@@ -909,9 +916,11 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
 - **Stopping.** When its input closes, or at SIGTERM or SIGINT, Yuna ends every process under it
   while it still serves their clients: each seat's programs through their init, SIGTERM then the
   init's end `END_GRACE` later; Xwayland, the buses' daemons and what they started through
-  pidfds checked against `/proc`. It then removes its folder and the seats' homes. A Yuna killed
-  by SIGKILL, or by its process group, takes its seats' inits with it, and their programs; the
-  folders it left are removed by the next `yuna mcp` that finds them, once their lock is free.
+  pidfds checked against `/proc`, read again from the whole of `/proc` before it decides that
+  none is left. It then removes its folder and the seats' homes. A Yuna killed by SIGKILL, or by
+  its process group, takes its seats' inits with it, and their programs, its Xwayland and its
+  buses' daemons; the folders it left are removed by the next `yuna mcp` that finds them, once
+  their locks are free.
 - **How it fails.** A panic of the server's thread, the state thread, is fatal
   ([The program](#the-program)).
 

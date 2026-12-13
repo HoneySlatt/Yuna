@@ -155,7 +155,9 @@ impl Server {
     }
 
     /// A seat, as the tools give it: its handle, its outputs, its socket, its windows' and
-    /// running programs' counts.
+    /// running programs' counts, and how its programs are contained once its first program has
+    /// started its init, null before
+    /// ([ADR-0174](../../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
     fn seat_json(&self, seat: SeatId) -> Value {
         let outputs: Vec<Value> = self
             .compositor
@@ -170,7 +172,7 @@ impl Server {
             .iter()
             .filter(|window| window.seat == seat)
             .count();
-        let (socket, running) = match &self.programs {
+        let (socket, running, containment) = match &self.programs {
             Some((programs, _)) => (
                 Some(programs.socket_path(seat)),
                 programs
@@ -178,8 +180,9 @@ impl Server {
                     .iter()
                     .filter(|program| program.end.is_none())
                     .count(),
+                programs.seat_containment(seat),
             ),
-            None => (None, 0),
+            None => (None, 0, None),
         };
         json!({
             "seat": seat.0,
@@ -187,6 +190,7 @@ impl Server {
             "socket": socket,
             "windows": windows,
             "programs_running": running,
+            "containment": containment.map(tools::containment_name),
         })
     }
 
@@ -308,14 +312,16 @@ impl Server {
         }
     }
 
-    /// Whether every process `closing` waits for has ended: its seat's programs' trees, as the
-    /// seat's init told, and its daemon.
+    /// Whether every process `closing` waits for has ended: its daemon, its seat's programs'
+    /// trees, as the seat's init told, and the processes left under no program, read in `/proc`
+    /// only once the others have ended, since this runs at each round's end while the seat
+    /// closes.
     fn closing_done(&self, closing: &SeatClosing) -> bool {
-        let seat_runs = self
-            .programs
-            .as_ref()
-            .is_some_and(|(programs, _)| programs.seat_runs(closing.seat));
-        !seat_runs && closing.daemon_ended()
+        closing.daemon_ended()
+            && !self
+                .programs
+                .as_ref()
+                .is_some_and(|(programs, _)| programs.seat_runs(closing.seat))
     }
 
     /// Answers each closing whose processes have all ended.

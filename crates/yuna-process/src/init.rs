@@ -71,7 +71,7 @@ use crate::protocol::{
 };
 use crate::seat::Containment;
 use crate::signals::{self, PARENT_DEATH_SIGNAL};
-use crate::tree::{TREE_SIGNAL_BOUND, signal_tree, signal_tree_then_continue};
+use crate::tree::{Finish, TREE_SIGNAL_BOUND, signal_tree, signal_tree_then_continue};
 
 /// The most programs a seat runs at once: guardians whose tree has not ended. Yuna's MCP server
 /// runs fewer (`MAX_RUNNING`, 64, in `yuna`'s `mcp/programs/mod.rs`); this bound keeps the init's
@@ -490,6 +490,7 @@ impl Init {
                 getpid().as_raw_nonzero().get(),
                 Signal::KILL,
                 Instant::now() + TREE_SIGNAL_BOUND,
+                Finish::Confirmed,
             );
         }
         Ok(ending)
@@ -721,6 +722,7 @@ impl Init {
             Containment::Tree => Ok(signal_tree_then_continue(
                 getpid().as_raw_nonzero().get(),
                 signal,
+                Finish::Confirmed,
             )),
         }
     }

@@ -28,9 +28,9 @@ pub use arguments::{
     WorkspacesCall, advance_length, arguments, clipboard_bytes, first_text_type,
 };
 pub use results::{
-    ClipboardData, CopiedCapture, ToolResult, capture_json, clipboard_json, events_json,
-    frames_json, log_json, output_json, pointer_json, program_json, rest_json, window_json,
-    workspace_json,
+    ClipboardData, CopiedCapture, ToolResult, capture_json, clipboard_json, containment_name,
+    events_json, frames_json, log_json, output_json, pointer_json, program_json, rest_json,
+    window_json, workspace_json,
 };
 pub use schemas::definitions;
 

@@ -67,7 +67,8 @@ pub(super) type PaceSteps = Rc<RefCell<Vec<PaceStep>>>;
 impl Programs {
     /// Stops program `id` of `seat`, its whole tree, until it is thawed: SIGSTOP, answered once
     /// every process is stopped. Refused as [`Programs::stop`] is, and when some process could
-    /// not be stopped within 2 s.
+    /// not be stopped within 2 s: the others are stopped all the same, so the program is frozen
+    /// as far as it could be, and its pace says so until `thaw` continues them.
     pub fn freeze(
         &mut self,
         handle: &LoopHandle<'static, State>,
@@ -76,9 +77,21 @@ impl Programs {
     ) -> Result<(), String> {
         let program = self.program_mut(seat, id)?;
         unpace(handle, program);
-        self.signal_tree(handle, seat, id, Signal::STOP)?;
-        self.program_mut(seat, id)?.pace.set(Pace::Frozen);
-        Ok(())
+        let stopped = self.signal_tree(handle, seat, id, Signal::STOP);
+        // Frozen when every process stopped, or when the guardian stopped all it could and says
+        // how many it missed; never when the request did not reach the tree (a guardian that
+        // took no request, a seat's init that failed, a tree that has ended).
+        let frozen = match &stopped {
+            Ok(()) => true,
+            Err(error) => error.contains("missed"),
+        };
+        if frozen
+            && let Ok(program) = self.program_mut(seat, id)
+            && program.tree_runs
+        {
+            program.pace.set(Pace::Frozen);
+        }
+        stopped
     }
 
     /// Lets program `id` of `seat` run as it likes again: its pace ends, and its whole tree gets

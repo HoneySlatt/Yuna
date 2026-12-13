@@ -15,7 +15,9 @@
 //! Yuna lives, and swept as the programs' folder is (`folder.rs`). A cleaner of the temporary
 //! folder, such as systemd-tmpfiles' age rule, may remove it while Yuna runs: it is made again,
 //! under the same rules, at the next home; a folder another process put at its name is never
-//! taken for Yuna's own. A seat's home goes when the seat closes; the folder when Yuna stops,
+//! taken for Yuna's own. One that a program made again at its name, its `mkdir -p
+//! "$HOME/.cache"` say, holds no lock: the next `yuna mcp` to start sweeps it. A seat's home
+//! goes when the seat closes; the folder when Yuna stops,
 //! and on the fatal path, which knows the programs' folder alone: a link there, [`HOMES_LINK`],
 //! names the homes' folder, and is followed only to a folder of that name in the temporary
 //! folder.
@@ -25,16 +27,15 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustix::fs::{Mode, OFlags};
 use yuna_types::SeatId;
 
-use super::folder::{HOMES_FOLDER, remove_quietly};
+use super::folder::{FolderLocks, HOMES_FOLDER, is_at, remove_quietly};
 
 /// The variable that names a program's home.
 pub(super) const HOME_VARIABLE: &str = "HOME";
@@ -70,32 +71,23 @@ static MADE_INODE: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug)]
 struct HomesFolder {
     path: PathBuf,
-    /// The folder itself, held open: its inode stays its own while Yuna lives, even once the
-    /// folder is removed, so that a folder another process puts at its path is never taken for it.
-    held: File,
-    /// Its lock file, locked while Yuna lives (`folder.rs`).
-    _lock: File,
+    /// The folder itself, held open and locked, and its lock file, while Yuna lives
+    /// (`folder.rs`): the folder's inode stays its own even once the folder is removed, so that a
+    /// folder another process puts at its path is never taken for it.
+    locks: FolderLocks,
 }
 
 impl HomesFolder {
     /// Makes the homes' folder in `temp_dir`, and points `programs_folder`'s [`HOMES_LINK`] at
     /// it; nothing is left of it when a step fails.
     fn make(temp_dir: &Path, programs_folder: &Path) -> io::Result<HomesFolder> {
-        let (path, lock) = HOMES_FOLDER.make(temp_dir)?;
-        let held = open_folder(&path).and_then(|held| {
-            link_homes(&path, programs_folder)?;
-            Ok(held)
-        });
-        match held {
-            Ok(held) => {
-                let made = held.metadata()?;
+        let (path, locks) = HOMES_FOLDER.make(temp_dir)?;
+        let made = link_homes(&path, programs_folder).and_then(|()| locks.folder.metadata());
+        match made {
+            Ok(made) => {
                 MADE_DEVICE.store(made.dev(), Ordering::Relaxed);
                 MADE_INODE.store(made.ino(), Ordering::Relaxed);
-                Ok(HomesFolder {
-                    path,
-                    held,
-                    _lock: lock,
-                })
+                Ok(HomesFolder { path, locks })
             }
             Err(error) => {
                 remove_quietly(&path);
@@ -107,18 +99,13 @@ impl HomesFolder {
     /// Whether the folder at its path is still the one Yuna made: not once it was removed, or
     /// another put in its place.
     fn in_place(&self) -> io::Result<bool> {
-        let held = self.held.metadata()?;
-        match fs::symlink_metadata(&self.path) {
-            Ok(found) => Ok(found.dev() == held.dev() && found.ino() == held.ino()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
+        is_at(&self.locks.folder, &self.path)
     }
 }
 
 impl Homes {
     /// The homes of a `yuna mcp` whose temporary folder is `temp_dir`; first sweeps the homes'
-    /// folders that Yunas gone left there.
+    /// folders there that no living Yuna holds.
     pub(super) fn new(temp_dir: PathBuf) -> Homes {
         HOMES_FOLDER.remove_stale(&temp_dir);
         Homes {
@@ -207,13 +194,6 @@ impl Homes {
             remove_quietly(folder);
         }
     }
-}
-
-/// Opens `folder`, which a link at its path is not.
-fn open_folder(folder: &Path) -> io::Result<File> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let opened = rustix::fs::open(folder, flags, Mode::empty())?;
-    Ok(File::from(opened))
 }
 
 /// Points `programs_folder`'s [`HOMES_LINK`] at the homes' `folder`, in place of the link to a

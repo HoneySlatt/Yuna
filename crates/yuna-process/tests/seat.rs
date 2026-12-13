@@ -22,6 +22,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -710,6 +711,73 @@ fn terminating_a_seat_ends_its_programs_but_not_their_guardians_and_killing_it_e
             "{wanted:?}: {reports:?}"
         );
         assert_eq!(seat.programs_alive(), 0);
+    }
+}
+
+/// A process in a PID namespace nested in the seat's, as bwrap, Flatpak, Chromium's sandbox and
+/// Steam's pressure-vessel make, is still its program's: the walk up its parents finds its
+/// guardian. The program runs `unshare --user --pid --fork sleep`, whose sleep is the pid 1 of a
+/// namespace of its own. In both modes.
+#[test]
+fn a_process_in_a_namespace_nested_in_its_seats_is_its_programs() {
+    for wanted in BOTH_MODES {
+        let Some(mut seat) = start(wanted) else {
+            continue;
+        };
+        let (write, _read) = output();
+        let script = format!(
+            "exec {} --user --pid --fork {} 1000",
+            unshare().display(),
+            absolute("sleep").display()
+        );
+        let started = spawn(&mut seat, &script, write.as_fd());
+        let program = started.program;
+        let unshare_pid = started.pid.expect("its pid");
+        let deadline = Instant::now() + BOUND;
+        let nested = loop {
+            let sleeper = all_pids().into_iter().find(|&pid| {
+                fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                    let fields: Vec<&str> = stat[stat.rfind(')').unwrap_or(0) + 1..]
+                        .split_whitespace()
+                        .collect();
+                    fields.get(1) == Some(&unshare_pid.to_string().as_str())
+                })
+            });
+            if let Some(sleeper) = sleeper.filter(|&pid| command_name(pid) == "sleep") {
+                break Some(sleeper);
+            }
+            if Instant::now() >= deadline || seat.programs_alive() == 0 {
+                break None;
+            }
+            let _ = seat.read_reports();
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let Some(nested) = nested else {
+            // The kernel refused a user namespace inside the seat's.
+            seat.kill();
+            skip_namespaces(&format!("{wanted:?}: unshare --user --pid ran no sleep"));
+            continue;
+        };
+        let namespace_of = |pid: i32| {
+            fs::metadata(format!("/proc/{pid}/ns/pid"))
+                .map(|metadata| (metadata.dev(), metadata.ino()))
+                .expect("its PID namespace")
+        };
+        let nested_apart = namespace_of(nested) != namespace_of(unshare_pid);
+        let members = (seat.member(unshare_pid), seat.member(nested));
+        seat.kill();
+        assert!(
+            nested_apart,
+            "{wanted:?}: the sleep shares its program's namespace"
+        );
+        assert_eq!(
+            members,
+            (
+                Some(Member::Program(program)),
+                Some(Member::Program(program))
+            ),
+            "{wanted:?}"
+        );
     }
 }
 

@@ -53,7 +53,10 @@ pub fn definitions() -> Value {
                 or clipboard of one seat reaches another. Create one first: every other tool but clock takes its \
                 handle, rest when it is to name only that seat's. Closing it releases what it holds, disconnects its windows, ends its \
                 programs and every process they started (SIGTERM and SIGCONT, then SIGKILL 2 s later) and removes its outputs; it answers \
-                once they are gone, in 3 s at most. A Yuna on a manual clock holds one seat.",
+                once they are gone, in 3 s at most. A Yuna on a manual clock holds one seat. \
+                A seat, as create and list give it, names its containment from its first \
+                program on, while its programs' init runs: namespace or tree, as spawn's \
+                programs say; null before.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

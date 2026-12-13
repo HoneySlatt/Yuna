@@ -386,14 +386,27 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   each client speaks, Claude Code's included, is not recorded. Paid at Stage 2a, M2.18b (replies
   bounded, other clients).
 - A `yuna mcp` killed by SIGKILL leaves its folder of sockets and logs, up to 160 MiB, in
-  `XDG_RUNTIME_DIR` until the next `yuna mcp` starts there and removes it, its lock free; its
-  seats' homes, bounded by the disk alone, stay in `TMPDIR` until a `yuna mcp` starts with the
-  same `TMPDIR`. So does one that aborts, overflows its stack or panics inside its panic hook: no
-  hook runs then, or it cannot finish. Its programs end with it, by their seats' inits
+  `XDG_RUNTIME_DIR` until the next `yuna mcp` starts there and sweeps it; its seats' homes,
+  bounded by the disk alone, stay in `TMPDIR` until a `yuna mcp` starts with the same `TMPDIR`.
+  So does one that aborts, overflows its stack or panics inside its panic hook: no hook runs
+  then, or it cannot finish. Its programs, its Xwayland and its buses' daemons end with it, by
+  their seats' inits and their parent-death signals
   ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)); a panic
   of its state ends them and removes the folders
-  ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)). Paid at Stage 2a,
-  M2.18a (the programs contained), when the folders are swept.
+  ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)). Kept: no process is
+  left to remove a folder once Yuna is killed, and the next start sweeps every folder that no
+  living Yuna holds, one a crash cut as it was made included (`mcp/programs/folder.rs`).
+- A Yuna started with one of its standard streams closed (`2>&-`) may give that number to a
+  socket: Xwayland and a seat's dbus-daemon, which take their descriptors above 2, are then
+  refused their start with `InvalidInput`, where before they got the wrong descriptor silently.
+  Kept: an MCP client gives its server all three; a program started without them fails loudly.
+- The sweep removes a folder of a `yuna mcp`'s name that holds neither lock, its own nor its
+  lock file's: a Yuna older than the lock files that still runs, from before M1.11, would lose
+  its folder; so would a Yuna of the build before M2.18a, caught in the instant between its
+  half-made folder's `mkdir` and its lock file's creation, which then fails to start. Kept: such
+  builds are not run beside today's for long, and without it a folder that no lock holds would
+  never be removed. On NFS, a directory's `flock` may be refused: the lock file alone decides
+  there, so that a half-made folder whose lock file was never made is not swept.
 - Stopping waits for each seat in turn: its init's answer to the ending signal, up to 5 s, then
   its end, up to 2 s in namespace mode and 6 s in tree mode, before the programs' 2 s of grace
   and 1 s of SIGKILL; a seat's `close` answers within 3 s only while its init answers at once.
@@ -405,15 +418,6 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   Yuna leaves its programs running, unless their guardians live to end them; the programs see the
   machine's `/proc`, and a setuid program elevates. Kept: ADR-0174 states it; namespace mode
   closes it, and each program's `containment` says which applies.
-- A folder with no lock file, a `yuna mcp`'s older than its lock, is never swept: nothing tells
-  whether its Yuna lives. It is removed by hand. So is a folder whose making a crash interrupted,
-  between its `mkdir` and its rename: `.yuna-mcp-<pid>-<n>-starting` or
-  `.yuna-mcp-homes-<pid>-<n>-starting`, `n` random, is never swept. Paid at Stage 2a, M2.18a (the
-  programs contained).
-- A homes' folder a program made again, its `mkdir -p "$HOME/.cache"` after a cleaner of the
-  temporary folder removed Yuna's, is left behind: Yuna makes its own under another name, and
-  neither its stop nor the next start removes the other. Paid at Stage 2a, M2.18a (the programs
-  contained).
 - `windows` pages by window id, 128 windows a page at most, but a call that gives neither
   `after` nor `limit` lists every window of its seat, as before: past a few hundred, its reply
   passes Claude Code's 25,000 tokens of tool output. Each page describes every window to choose
@@ -500,10 +504,12 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   `slow`'s first continue, a seat's closing and Yuna's stop, `ANSWER_BOUND` (5 s) at most each,
   the guardian's walks of a tree 2 s at most; and for the init's start at a seat's first `spawn`,
   5 s at most, twice the first time the kernel refuses the namespaces. A walk reads the tree
-  through each process's `children` files; on a kernel built without them
-  (`CONFIG_PROC_CHILDREN`), it reads the whole of `/proc`, twice at least a signal, and a slowed
-  program's stops come late. Kept: each wait is bounded, and short on a machine at rest; answers
-  read from the loop would free the state thread, which no call needs yet.
+  through each process's `children` files, and a signal's last walk the whole of `/proc`, the
+  machine's in tree mode, since a `children` file may skip a process as its siblings end
+  (`yuna-process`'s `tree.rs`); a slowed program's steps read the `children` files alone. On a
+  kernel built without them (`CONFIG_PROC_CHILDREN`), every walk reads the whole of `/proc`, and
+  a slowed program's stops come late. Kept: each wait is bounded, and short on a machine at rest;
+  answers read from the loop would free the state thread, which no call needs yet.
 - A panic of Yuna's state waits `END_GRACE` before SIGKILL whenever a seat has an init, its
   programs ended or not: the inits and the guardians ignore SIGTERM, and the panic hook, given no
   state, cannot tell them from a program that ignores it. Kept: the fatal path stays within its

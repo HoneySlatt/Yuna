@@ -1,6 +1,6 @@
 # 0174. An agent's programs in a namespace per seat, its init `yuna-init`
 
-- Status: Accepted; supersedes in part [0117](0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md) (which processes a closing seat ends) and [0093](0093-a-call-that-waits-for-the-seats-events.md) (what `spawn freeze`, `thaw` and `slow` stop)
+- Status: Accepted; supersedes in part [0117](0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md) (which processes a closing seat ends) and [0093](0093-a-call-that-waits-for-the-seats-events.md) (what `spawn freeze`, `thaw` and `slow` stop); superseded in part by [0176](0176-a-gone-yunas-folders-swept-whole-a-seats-nested-namespaces-its-own.md) (which processes are a seat's)
 - Date: 2026-12-13
 
 ## Context

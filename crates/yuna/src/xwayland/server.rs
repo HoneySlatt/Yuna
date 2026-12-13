@@ -1,12 +1,15 @@
 //! Xwayland's process: how Yuna starts it for a seat's display, ends it and reaps it.
 //!
-//! Xwayland gets four kinds of descriptors, each cleared of close-on-exec in its own process
-//! alone, after every other descriptor of Yuna's above 2 was marked close-on-exec there
-//! ([`keep_descriptors_from_the_program`]): its Wayland connection (`WAYLAND_SOCKET`), one end of
-//! a socket pair Yuna inserted as a client of the seat; the manager's X11 connection (`-wm`); a
-//! pipe on which it writes its display number once ready (`-displayfd`); and the display's
-//! listening sockets (`-listenfd`), on which it accepts once a client owns `WM_S0`. It reads the
-//! seat's cookie (`-auth`) and listens on no TCP port.
+//! Xwayland starts as everything Yuna starts does ([`yuna_process::spawn_own_process`],
+//! [ADR-0174](../../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)):
+//! in a session of its own, so that a signal to Yuna's process group, a terminal's or an MCP
+//! client's, misses it and Yuna ends it in its order; with SIGKILL as its parent-death signal, so
+//! that it ends with Yuna however Yuna ends; and with none of Yuna's ambient capabilities. It gets
+//! four kinds of descriptors, and no other of Yuna's: its Wayland connection (`WAYLAND_SOCKET`),
+//! one end of a socket pair Yuna inserted as a client of the seat; the manager's X11 connection
+//! (`-wm`); a pipe on which it writes its display number once ready (`-displayfd`); and the
+//! display's listening sockets (`-listenfd`), on which it accepts once a client owns `WM_S0`. It
+//! reads the seat's cookie (`-auth`) and listens on no TCP port.
 //!
 //! Its environment is Yuna's kept variables alone ([`XWAYLAND_VARIABLES`] and those everything
 //! Yuna starts keeps), with Yuna's own values, and `WAYLAND_SOCKET`: nothing else of the program
@@ -27,18 +30,16 @@
 //! ([`Compositor::child_reaped`](crate::Compositor::child_reaped)), and the pidfd finds it
 //! reaped, its end then unknown and come after.
 
-#![expect(unsafe_code, reason = "Xwayland given its sockets and descriptors")]
-
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use rustix::pipe::{PipeFlags, pipe_with};
-use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open};
-use yuna_process::{give_descriptors, keep_descriptors_from_the_program};
+use rustix::process::Pid;
+use yuna_process::{OwnProcess, spawn_own_process};
 
 use super::display::Display;
 
@@ -72,7 +73,9 @@ pub(crate) struct Spawned {
 }
 
 /// Starts `program`, Xwayland, for `display`, rootless, ending `idle_seconds` after its last
-/// client leaves; on the CPU alone, without GLX, when `software`.
+/// client leaves; on the CPU alone, without GLX, when `software`. Called from the state thread
+/// alone, as the seats' inits are started: Xwayland's parent-death signal follows the thread that
+/// starts it.
 pub(crate) fn spawn(
     program: &Path,
     display: &Display,
@@ -111,35 +114,20 @@ pub(crate) fn spawn(
         // Never on Yuna's output, which is MCP's in `yuna mcp`; its errors join Yuna's log.
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
-    keep_descriptors_from_the_program(&mut command);
-    let given: Vec<RawFd> = [
-        wayland_theirs.as_raw_fd(),
-        wm_theirs.as_raw_fd(),
-        displayfd_theirs.as_raw_fd(),
+    let given: Vec<BorrowedFd<'_>> = [
+        wayland_theirs.as_fd(),
+        wm_theirs.as_fd(),
+        displayfd_theirs.as_fd(),
     ]
     .into_iter()
-    .chain(sockets.iter().map(|socket| socket.as_raw_fd()))
+    .chain(sockets.iter().map(|socket| socket.as_fd()))
     .collect();
-    // SAFETY: each number is owned by a value above, `wayland_theirs`, `wm_theirs`,
-    // `displayfd_theirs` and `display`'s sockets, none of which is dropped or moved before
-    // `spawn` returns.
-    unsafe { give_descriptors(&mut command, given) };
-    let child = command.spawn()?;
+    // Reaped through its pidfd (`reap`), never through its pid alone.
+    let OwnProcess { pid, pidfd } = spawn_own_process(command, &given)?;
     // Its ends close here: Yuna sees `-displayfd` close, and the manager's connection end, when
     // Xwayland's do.
-    drop((wayland_theirs, wm_theirs, displayfd_theirs, command));
-    let pid = Pid::from_child(&child);
-    // Reaped through its pidfd (`reap`), not through `Child::wait`.
-    drop(child);
-    let pidfd = match pidfd_open(pid, PidfdFlags::empty()) {
-        Ok(pidfd) => pidfd,
-        Err(error) => {
-            // Without a pidfd it would be neither reaped nor ended: it goes at once.
-            let _ = rustix::process::kill_process(pid, Signal::KILL);
-            let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
-            return Err(error.into());
-        }
-    };
+    drop(given);
+    drop((wayland_theirs, wm_theirs, displayfd_theirs));
     Ok(Spawned {
         pid,
         pidfd,

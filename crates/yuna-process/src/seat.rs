@@ -32,7 +32,9 @@ use crate::protocol::{
     self, HELLO, HELLO_PREFIX, Incoming, Message, REPORT_MAX, Received, SpawnRequest,
 };
 use crate::signals::PARENT_DEATH_SIGNAL;
-use crate::tree::{Process, TREE_SIGNAL_BOUND, living_under, signal_tree};
+use crate::tree::{
+    Finish, Process, TREE_SIGNAL_BOUND, living_under, living_under_by_scan, signal_tree,
+};
 
 /// The name of the init's executable, beside Yuna's own.
 pub const INIT_EXECUTABLE: &str = "yuna-init";
@@ -393,7 +395,10 @@ impl Seat {
             )))
             .into());
         };
-        // Its pidfd reaps it from now on, so that no other process is ever reaped by its pid.
+        // Never reaped through `Child`, by its pid alone: from now on by its pidfd
+        // ([`Seat::ended`]), or by the caller's reaping of every child, as `yuna mcp`'s
+        // `waitpid(-1)` on SIGCHLD, which may come first; `Seat::ended` then finds it reaped, its
+        // end unknown.
         if let Some(child) = starting.0.take() {
             drop(child);
         }
@@ -508,9 +513,17 @@ impl Seat {
     }
 
     /// A pidfd of the seat's first process, Yuna's child, which lives as long as the seat's init:
-    /// readable once it has exited, then [`Seat::ended`] reaps it.
+    /// readable once it has exited, then [`Seat::ended`] reaps it, unless the caller's reaping of
+    /// every child took it first.
     pub fn init_pidfd(&self) -> BorrowedFd<'_> {
         self.first.as_fd()
+    }
+
+    /// Whether no report can come any more: the init has closed its socket, or the seat was
+    /// ended. [`Seat::reports`] then reads as its end of file at once, again and again: its caller
+    /// stops watching it, and waits for [`Seat::init_pidfd`].
+    pub fn reports_closed(&self) -> bool {
+        self.ended
     }
 
     /// How many programs the seat runs: those whose tree has not ended, the program's own process
@@ -598,7 +611,9 @@ impl Seat {
     /// Sends `signal` to every process of program `program`'s tree, as
     /// [`Seat::signal_program`] does, but asks for no answer and returns once the request is
     /// sent: what a slowed program's stops and continues use, so that each wakes its caller
-    /// once, by its own timer. Nothing tells whether it reached the tree: a program whose tree
+    /// once, by its own timer. Its walks read the `children` files alone, never confirmed by the
+    /// whole of `/proc`: a process they skip as its siblings end is caught by the program's next
+    /// step. Nothing tells whether it reached the tree: a program whose tree
     /// has ended is passed over. A socket full, its init not reading for a moment, drops the
     /// request with a [`WouldBlock`](io::ErrorKind::WouldBlock) error and leaves the seat
     /// running: a slowed program's next step comes within a period, and ending every program of
@@ -616,23 +631,37 @@ impl Seat {
 
     /// Every process of the seat that lives now, its init and its programs' guardians apart, as
     /// Yuna sees them: the processes of its programs' trees, and those under no program. Read
-    /// in `/proc` once, as [`living_under`](crate::living_under) reads it, without waiting: as
-    /// any reading of it, the answer may be stale by the time it is used, and a process forked
-    /// as it reads may be missed. Empty once the seat has ended.
+    /// in `/proc` without waiting, as [`living_under`](crate::living_under) reads it, then from
+    /// the whole of `/proc` when that shows none, as
+    /// [`living_under_confirmed`](crate::living_under_confirmed) does: an empty answer holds
+    /// every process that lived through the reading. As any reading of it, the answer may be
+    /// stale by the time it is used, and a process forked as it reads may be missed. Empty once
+    /// the seat has ended.
     pub fn processes(&self) -> Vec<Process> {
         if self.ended || has_exited(self.first.as_fd()).unwrap_or(true) {
             return Vec::new();
         }
-        // The init's first process is Yuna's child, unreaped: its pid is its own, and so is its
-        // tree as `/proc` shows it.
+        // The init's first process has not exited, so no reaping took it: its pid is its own, and
+        // so is its tree as `/proc` shows it.
         let guardians: Vec<i32> = self
             .programs
             .iter()
             .filter_map(|program| program.guardian_pid)
             .collect();
-        living_under(self.first_pid, &[])
+        let apart =
+            |process: &Process| process.pid == self.init_pid() || guardians.contains(&process.pid);
+        let found: Vec<Process> = living_under(self.first_pid, &[])
             .into_iter()
-            .filter(|process| process.pid != self.init_pid() && !guardians.contains(&process.pid))
+            .filter(|process| !apart(process))
+            .collect();
+        if !found.is_empty() {
+            return found;
+        }
+        // The init and the guardians alone: a `children` file may have skipped a process as its
+        // siblings ended, and the closing that reads none ends the seat at once.
+        living_under_by_scan(self.first_pid, &[])
+            .into_iter()
+            .filter(|process| !apart(process))
             .collect()
     }
 
@@ -771,30 +800,41 @@ impl Seat {
             self.first_pid,
             Signal::KILL,
             Instant::now() + TREE_SIGNAL_BOUND,
+            Finish::Confirmed,
         );
         if missed > 0 {
             tracing::warn!(missed, "processes of a seat that failed outlived its end");
         }
     }
 
-    /// Which part of the seat process `pid`, as Yuna sees it, is, if it is the seat's: in
-    /// namespace mode, a process of the seat's PID namespace; in tree mode, one under its init.
-    /// A process is a program's when it is under that program's guardian. As any reading of
-    /// `/proc`, the answer may be stale by the time it is used: a process may end, and its pid
-    /// be another's.
+    /// Which part of the seat process `pid`, as Yuna sees it, is, if it is the seat's: one under
+    /// its init, and in namespace mode any process of the seat's PID namespace too. A process is
+    /// a program's when it is under that program's guardian, a namespace nested in the seat's
+    /// included, as bwrap, Flatpak, Chromium's sandbox or Steam's pressure-vessel make. As any
+    /// reading of `/proc`, the answer may be stale by the time it is used: a process may end,
+    /// and its pid be another's.
     pub fn member(&self, pid: i32) -> Option<Member> {
         if pid <= 0 {
             return None;
         }
-        if pid == self.first_pid || pid == self.init_pid() {
+        // The init's pids name it only while it lives: once ended, another process may have
+        // taken either, and would be claimed as the seat's.
+        let first_alive = !has_exited(self.first.as_fd()).unwrap_or(true);
+        let pid_one_alive = match &self.pid_one {
+            Some((pid_one, _, _)) => !has_exited(pid_one.as_fd()).unwrap_or(true),
+            None => first_alive,
+        };
+        if (pid == self.first_pid && first_alive) || (pid == self.init_pid() && pid_one_alive) {
             return Some(Member::Init);
         }
-        if let Some((_, _, namespace)) = &self.pid_one {
-            let metadata = fs::metadata(format!("/proc/{pid}/ns/pid")).ok()?;
-            if (metadata.dev(), metadata.ino()) != *namespace {
-                return None;
-            }
-        }
+        // In the seat's own namespace, the process is the seat's whatever the walk finds. In
+        // another, it may be in one nested in the seat's: the walk up its parents decides, as it
+        // does in tree mode, a seat's processes all being under its init.
+        let in_namespace = self.pid_one.as_ref().is_some_and(|(_, _, namespace)| {
+            fs::metadata(format!("/proc/{pid}/ns/pid"))
+                .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == *namespace)
+        });
+        let yuna = rustix::process::getpid().as_raw_nonzero().get();
         let mut current = pid;
         for _ in 0..MAX_MEMBER_DEPTH {
             if let Some(program) = self.programs.iter().find(|program| {
@@ -807,16 +847,17 @@ impl Seat {
                     Member::Program(program.id)
                 });
             }
-            if current == self.init_pid() {
+            if current == self.init_pid() && pid_one_alive {
                 return Some(Member::NoProgram);
             }
             match stat_of(current) {
-                Some(stat) if stat.parent > 0 => current = stat.parent,
+                // No process above Yuna is a seat's.
+                Some(stat) if stat.parent > 0 && stat.parent != yuna => current = stat.parent,
                 _ => break,
             }
         }
         // In its namespace, under no program the walk could find.
-        self.pid_one.as_ref().map(|_| Member::NoProgram)
+        in_namespace.then_some(Member::NoProgram)
     }
 
     fn check_running(&self) -> io::Result<()> {

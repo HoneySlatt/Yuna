@@ -37,7 +37,7 @@ use crate::init::{Ending, Exit, Parent, send_up};
 use crate::process::keep_descriptors_from_the_program;
 use crate::protocol::{self, Incoming, Message, REQUEST_MAX, SpawnRequest, reason};
 use crate::signals::{self, Disposition, set_all_dispositions_but};
-use crate::tree::{TREE_SIGNAL_BOUND, signal_tree, signal_tree_then_continue};
+use crate::tree::{Finish, TREE_SIGNAL_BOUND, signal_tree, signal_tree_then_continue};
 
 /// How long a guardian waits for its spawn request, which its init sends as soon as it started
 /// it.
@@ -102,6 +102,7 @@ pub(crate) fn run(socket: OwnedFd, init: OwnedFd) -> Result<Ending, Ending> {
             getpid().as_raw_nonzero().get(),
             Signal::KILL,
             Instant::now() + TREE_SIGNAL_BOUND,
+            Finish::Confirmed,
         );
     }
     Ok(ending)
@@ -297,7 +298,11 @@ impl Guardian {
                     },
                     _,
                 )) if program == self.program => {
-                    let missed = signal_tree_then_continue(getpid().as_raw_nonzero().get(), signal);
+                    let missed = signal_tree_then_continue(
+                        getpid().as_raw_nonzero().get(),
+                        signal,
+                        Finish::Confirmed,
+                    );
                     send_up(
                         self.socket.as_fd(),
                         &Message::Signalled { request, missed },
@@ -308,7 +313,11 @@ impl Guardian {
                 Ok(Incoming::Message(Message::SignalProgramUnanswered { program, signal }, _))
                     if program == self.program =>
                 {
-                    signal_tree_then_continue(getpid().as_raw_nonzero().get(), signal);
+                    signal_tree_then_continue(
+                        getpid().as_raw_nonzero().get(),
+                        signal,
+                        Finish::Unconfirmed,
+                    );
                 }
                 Ok(Incoming::Message(message, _)) => {
                     return Err(Ending::new(

@@ -306,7 +306,11 @@ impl Accessibility {
 
     /// Starts `seat`'s bus in `folder`, its daemon with `environment`, its output to what `log`
     /// makes of its log's path; dbus-daemon is the one `crate::dbus::find_daemon` finds.
-    /// Refused, with the reason, when the daemon is not there or cannot start.
+    /// Refused, with the reason, when the daemon is not there or cannot start. On the state
+    /// thread, as every process Yuna starts
+    /// ([ADR-0174](../../../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)):
+    /// the daemon's parent-death signal follows the thread that starts it, which lives as long as
+    /// Yuna.
     pub(super) fn start_bus(
         &mut self,
         seat: SeatId,

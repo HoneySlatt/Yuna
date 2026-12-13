@@ -311,6 +311,34 @@ fn only_yuna_mcps_folders_are_swept() {
     }
 }
 
+/// A folder still being made, which a crash may leave, is swept by its kind's name alone:
+/// `.<prefix><pid>-<n>-starting`, both numbers whole.
+#[test]
+fn a_folder_being_made_is_named_by_its_kind_alone() {
+    assert!(PROGRAMS_FOLDER.names_staging(".yuna-mcp-12-18446744073709551615-starting"));
+    assert!(HOMES_FOLDER.names_staging(".yuna-mcp-homes-12-345-starting"));
+    for other in [
+        ".yuna-mcp-12-starting",
+        ".yuna-mcp-12--starting",
+        ".yuna-mcp--5-starting",
+        ".yuna-mcp-12-5-6-starting",
+        ".yuna-mcp-12-a-starting",
+        ".yuna-mcp-12-5",
+        "yuna-mcp-12-5-starting",
+        "yuna-mcp-12",
+        ".yuna-mcp-homes-12-5-starting",
+    ] {
+        assert!(!PROGRAMS_FOLDER.names_staging(other), "{other}");
+    }
+    for other in [
+        ".yuna-mcp-12-5-starting",
+        ".yuna-mcp-homes-12-starting",
+        "yuna-mcp-homes-12",
+    ] {
+        assert!(!HOMES_FOLDER.names_staging(other), "{other}");
+    }
+}
+
 /// The homes' folders are swept by their own names, never a programs' folder; the fatal path
 /// takes its own process's alone.
 #[test]

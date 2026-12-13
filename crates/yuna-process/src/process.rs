@@ -1,8 +1,8 @@
 //! What every program Yuna starts shares: the descriptors it does not inherit and those it is
 //! given, the limit of open files it is given back once Yuna raised its own, how its program is
-//! found, and how a process Yuna watches through a pidfd is ended and reaped. In `yuna`,
-//! Xwayland (`xwayland/server.rs`) and the accessibility buses' dbus-daemon
-//! (`mcp/accessibility/bus.rs`) start through it, and MCP's programs through their guardians
+//! found, and how a process Yuna watches through a pidfd is ended and reaped. Yuna's own
+//! processes, Xwayland and the accessibility buses' dbus-daemon, and every process of
+//! `yuna-init`'s start through it by `child.rs`, and MCP's programs through their guardians
 //! (`guardian.rs`). And what Yuna reads of a process in `/proc`: its parent, its group, and the
 //! processes above it up to Yuna, which a client's connection records (`yuna`'s
 //! `ClientProcess`, `compositor.rs`).
@@ -77,7 +77,7 @@ pub fn raise_open_files_limit() -> io::Result<Option<u64>> {
 /// [`raise_open_files_limit`] raised Yuna's: a program that still waits with `select` cannot
 /// watch a descriptor past 1,023, and needs the limit that keeps it below, as KWin gives each
 /// of its children.
-pub fn keep_descriptors_from_the_program(command: &mut Command) {
+pub(crate) fn keep_descriptors_from_the_program(command: &mut Command) {
     // SAFETY: the closure runs in the child between fork and exec, where only async-signal-safe
     // calls are sound: it makes one system call, `close_range`, and allocates nothing, an errno
     // turning into an `io::Error` without a box.
@@ -109,7 +109,7 @@ pub fn keep_descriptors_from_the_program(command: &mut Command) {
 /// Each number in `given` must be an open descriptor, owned by a value of the caller's that
 /// stays open, and keeps its number, until `command` has been spawned for the last time: the
 /// child borrows each one by its number between fork and exec.
-pub unsafe fn give_descriptors(command: &mut Command, given: Vec<RawFd>) {
+pub(crate) unsafe fn give_descriptors(command: &mut Command, given: Vec<RawFd>) {
     // SAFETY: the closure runs in the child between fork and exec, after the one that marks
     // every descriptor close-on-exec (`pre_exec` closures run in the order they were added),
     // where only async-signal-safe calls are sound: it makes one `fcntl` system call per

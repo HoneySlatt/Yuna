@@ -480,3 +480,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **XWayland's scale**: S, the largest scale among a seat's outputs when its Xwayland started,
   fixed for that Xwayland's life: how many X11 pixels a logical unit is
   ([ADR-0124](adr/0124-x11-windows-across-outputs-of-different-scales.md)).
+- **Yuna's own processes**: the programs Yuna starts itself, outside every *seat's init*: Xwayland
+  and each seat's dbus-daemon. Each starts through `yuna_process::spawn_own_process`, in a session
+  of its own, ends with Yuna by its parent-death signal, and keeps none of Yuna's ambient
+  capabilities
+  ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).

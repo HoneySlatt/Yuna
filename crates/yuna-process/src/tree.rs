@@ -11,6 +11,14 @@
 //! process shows stopped; for SIGKILL, until none is left. A walk reads the tree alone, through
 //! each process's `children` files, so that it costs a few reads whatever else runs; on a
 //! kernel without them, the whole of `/proc`.
+//!
+//! A `children` file can skip a living child: the kernel lists a parent's children by their
+//! place in its list, and a sibling listed before it that is reaped while the file is read moves
+//! the others up (`get_children_pid`, `fs/proc/array.c`); a process whose parent ends while the
+//! walk reads is moved to a subreaper the walk may have read already. So the reading that decides
+//! that nothing is left reads the whole of `/proc`, where a process that lives through the whole
+//! reading is never missed: the last walk of a signal ([`Finish::Confirmed`]), and
+//! [`living_under_confirmed`] when the `children` files show none.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -28,6 +36,18 @@ pub(crate) const TREE_SIGNAL_BOUND: Duration = Duration::from_secs(2);
 
 /// How long a walk that waits for its processes rests between two readings of `/proc`.
 const WALK_PAUSE: Duration = Duration::from_millis(1);
+
+/// How a tree's signalling decides that it is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Finish {
+    /// Its last walk reads the whole of `/proc`, which a `children` file's skip cannot fool: what
+    /// a request answered, and a tree's ending, use.
+    Confirmed,
+    /// Its walks read the `children` files alone: a slowed program's stops and continues, each
+    /// followed by the next within a period, which catches what one missed. Confirmed, each would
+    /// read the machine's whole `/proc` in tree mode, twice a period.
+    Unconfirmed,
+}
 
 /// A process as `/proc/<pid>/stat` gives it: its pid and its start name it, as no later
 /// process that takes its pid.
@@ -91,13 +111,34 @@ pub fn read_process(pid: i32) -> Option<Process> {
 ///
 /// It reads the tree alone, each process's children as its tasks' `children` files give them,
 /// so that a walk costs a few reads whatever runs on the machine; where the kernel gives no such
-/// file (one built without `CONFIG_PROC_CHILDREN`), it reads the whole of `/proc`.
+/// file (one built without `CONFIG_PROC_CHILDREN`), it reads the whole of `/proc`. A `children`
+/// file may skip a living process while its siblings end as it is read (the module's
+/// documentation): a caller that decides from it that none is left reads
+/// [`living_under_confirmed`] instead.
 pub fn living_under(root: i32, apart: &[i32]) -> Vec<Process> {
-    if fs::metadata("/proc/thread-self/children").is_ok() {
+    if has_children_files() {
         living_under_by_children(root, apart)
     } else {
         living_under_by_scan(root, apart)
     }
+}
+
+/// [`living_under`], read again from the whole of `/proc` when the `children` files show none
+/// left: a process the `children` files skipped as its siblings ended is found then, so that an
+/// empty answer holds every process that lived through the reading. A non-empty one may still
+/// lack such a process: its caller reads again once it has ended those it found.
+pub fn living_under_confirmed(root: i32, apart: &[i32]) -> Vec<Process> {
+    let found = living_under(root, apart);
+    if found.is_empty() && has_children_files() {
+        living_under_by_scan(root, apart)
+    } else {
+        found
+    }
+}
+
+/// Whether the kernel gives each task's `children` file.
+fn has_children_files() -> bool {
+    fs::metadata("/proc/thread-self/children").is_ok()
 }
 
 /// [`living_under`], read through each process's tasks' `children` files. A child whose parent
@@ -144,8 +185,9 @@ fn children_of(pid: i32) -> Vec<i32> {
     children
 }
 
-/// [`living_under`], read from the whole of `/proc` at once.
-fn living_under_by_scan(root: i32, apart: &[i32]) -> Vec<Process> {
+/// [`living_under`], read from the whole of `/proc` at once: a process that lives through the
+/// whole reading is never missed.
+pub(crate) fn living_under_by_scan(root: i32, apart: &[i32]) -> Vec<Process> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -214,14 +256,20 @@ fn send_checked(process: &Process, signal: Signal) -> Delivery {
 /// them, walking `/proc` again until two walks in a row find no process left unsignalled; for
 /// SIGSTOP, until they find every one stopped; for SIGKILL, until they find none. Two, not one: a
 /// process forked as a walk read `/proc`, after its parent's entry, is missed by that walk alone.
-/// Returns how many it missed at `deadline`: those the kernel refused, and for SIGSTOP those not
-/// stopped, for SIGKILL those still alive, for any signal those that kept appearing.
-pub(crate) fn signal_tree(root: i32, signal: Signal, deadline: Instant) -> u32 {
+/// [`Finish::Confirmed`], the second reads the whole of `/proc`, which a `children` file's skip
+/// cannot fool. Returns how many it missed at `deadline`: those the kernel refused, and for
+/// SIGSTOP those not stopped, for SIGKILL those still alive, for any signal those that kept
+/// appearing.
+pub(crate) fn signal_tree(root: i32, signal: Signal, deadline: Instant, finish: Finish) -> u32 {
     let mut signalled: HashSet<(i32, u64)> = HashSet::new();
     let mut refused: HashSet<(i32, u64)> = HashSet::new();
     let mut quiet_walks = 0;
     loop {
-        let living = living_under(root, &[]);
+        let living = if finish == Finish::Confirmed && quiet_walks == 1 {
+            living_under_by_scan(root, &[])
+        } else {
+            living_under(root, &[])
+        };
         let mut new = 0;
         for process in &living {
             let key = (process.pid, process.started);
@@ -267,14 +315,15 @@ pub(crate) fn signal_tree(root: i32, signal: Signal, deadline: Instant) -> u32 {
     }
 }
 
-/// Sends a program's tree, or a seat's, a signal as [`signal_tree`] does, within
-/// [`TREE_SIGNAL_BOUND`] in all: after SIGTERM, SIGCONT too, as systemd does, so that a stopped
-/// process acts on SIGTERM at once rather than at SIGKILL, the two walks sharing the bound.
-pub(crate) fn signal_tree_then_continue(root: i32, signal: Signal) -> u32 {
+/// Sends a program's tree, or a seat's, a signal as [`signal_tree`] does, finished as `finish`
+/// says, within [`TREE_SIGNAL_BOUND`] in all: after SIGTERM, SIGCONT too, as systemd does, so that
+/// a stopped process acts on SIGTERM at once rather than at SIGKILL, the two walks sharing the
+/// bound.
+pub(crate) fn signal_tree_then_continue(root: i32, signal: Signal, finish: Finish) -> u32 {
     let deadline = Instant::now() + TREE_SIGNAL_BOUND;
-    let missed = signal_tree(root, signal, deadline);
+    let missed = signal_tree(root, signal, deadline, finish);
     if signal == Signal::TERM {
-        return missed + signal_tree(root, Signal::CONT, deadline);
+        return missed + signal_tree(root, Signal::CONT, deadline, finish);
     }
     missed
 }

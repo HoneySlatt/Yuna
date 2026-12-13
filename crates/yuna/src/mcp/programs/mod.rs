@@ -28,7 +28,7 @@
 //! - `homes.rs`: the seats' throwaway homes, and their folder in `TMPDIR`;
 //! - `log.rs`: a program's log, and the source that reads its output into it;
 //! - `folder.rs`: the programs' folder and the homes', their locks, and the sweep of the folders
-//!   gone Yunas left;
+//!   no living Yuna holds;
 //! - `processes.rs`: the processes under Yuna outside its seats, found through `/proc`,
 //!   signalled, reaped and ended, and every process under it on the fatal path;
 //! - `tests.rs`: their tests.
@@ -47,7 +47,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -60,7 +60,9 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{Pid, Signal, WaitStatus};
 
 use yuna_ipc::ProtocolError;
-use yuna_process::{Containment, Member, Process, ProgramStart, Report, SeatSignal, Started};
+use yuna_process::{
+    Containment, Member, Process, ProgramStart, Report, SeatSignal, Started, has_exited,
+};
 use yuna_types::SeatId;
 
 use crate::compositor::{ClientProcess, Identity};
@@ -68,7 +70,7 @@ use crate::rest::{Source, Wake};
 use crate::state::State;
 use crate::xwayland::X11Display;
 use environment::{add_accessibility_variables, program_environment};
-use folder::{PROGRAMS_FOLDER, remove_folder};
+use folder::{FolderLocks, PROGRAMS_FOLDER, remove_folder};
 use homes::{Homes, add_home_variables, needs_home};
 use inits::{SeatInit, Woken};
 use log::{ProgramLog, Throttled, watch_output};
@@ -208,8 +210,8 @@ pub struct Start {
 #[derive(Debug)]
 pub struct Programs {
     folder: PathBuf,
-    /// The folder's lock file, locked while this Yuna lives ([`LOCK_FILE`]).
-    _lock: File,
+    /// The folder itself and its [`LOCK_FILE`], locked while this Yuna lives (`folder.rs`).
+    _locks: FolderLocks,
     homes: Homes,
     list: Vec<Program>,
     next_id: u64,
@@ -231,17 +233,17 @@ pub struct Programs {
 
 impl Programs {
     /// Creates the folder of the seats' sockets, the programs' logs and their runtime folders,
-    /// `yuna-mcp-<pid>` in `runtime_dir`, readable by its user alone, and locks its
-    /// [`LOCK_FILE`] for as long as this Yuna lives (`folder.rs`). First removes the folders of
-    /// Yunas that are gone, in `runtime_dir` and in the temporary folder, where the seats'
-    /// homes go (`homes.rs`); those are made at their seats' first programs.
+    /// `yuna-mcp-<pid>` in `runtime_dir`, readable by its user alone, and locks it and its
+    /// [`LOCK_FILE`] for as long as this Yuna lives (`folder.rs`). First removes the folders no
+    /// living Yuna holds, in `runtime_dir` and in the temporary folder, where the seats' homes go
+    /// (`homes.rs`); those are made at their seats' first programs.
     pub fn new(runtime_dir: &Path) -> io::Result<Programs> {
         PROGRAMS_FOLDER.remove_stale(runtime_dir);
         let homes = Homes::new(homes::temp_dir());
-        let (folder, lock) = PROGRAMS_FOLDER.make(runtime_dir)?;
+        let (folder, locks) = PROGRAMS_FOLDER.make(runtime_dir)?;
         Ok(Programs {
             folder,
-            _lock: lock,
+            _locks: locks,
             homes,
             list: Vec::new(),
             next_id: 1,
@@ -661,6 +663,10 @@ impl Programs {
         if ended.is_some() {
             // Its programs told ended: those its failure kept, and those it ended.
             reports.extend(init.seat.read_reports().unwrap_or_default());
+        } else if init.seat.reports_closed() {
+            // Its socket's end of file would wake Yuna at each round until its first process
+            // ends, which that process's pidfd tells.
+            init.stop_reading(handle);
         }
         self.take_reports(handle, seat, reports);
         if let Some(end) = ended {
@@ -756,11 +762,14 @@ impl Programs {
         self.read_init(handle, seat);
     }
 
-    /// Whether a process of a program's tree runs on `seat`, as its init last told.
+    /// Whether a process of `seat` runs, its init and its guardians apart: a process of a
+    /// program's tree, as its init last told, or one under no program, left by a guardian killed
+    /// directly, read in `/proc` ([`yuna_process::Seat::processes`]), so that it gets its
+    /// [`END_GRACE`] after SIGTERM as a program's do.
     pub fn seat_runs(&self, seat: SeatId) -> bool {
         self.inits
             .get(&seat)
-            .is_some_and(|init| init.seat.programs_alive() > 0)
+            .is_some_and(|init| init.seat.programs_alive() > 0 || !init.seat.processes().is_empty())
     }
 
     /// Ends `seat`'s init, and with it every process of the seat, SIGKILL, within its bounds
@@ -778,9 +787,15 @@ impl Programs {
         }
     }
 
-    /// Whether a process of a program's tree runs on any seat, as the inits last told.
+    /// Whether a process runs on any seat, as [`Programs::seat_runs`] reads each.
     pub fn any_seat_runs(&self) -> bool {
-        self.trees_running() > 0
+        self.inits.keys().any(|&seat| self.seat_runs(seat))
+    }
+
+    /// How `seat`'s programs are contained, once its first program has started its init; none
+    /// before, and once its init has ended until its next program starts another.
+    pub fn seat_containment(&self, seat: SeatId) -> Option<Containment> {
+        self.inits.get(&seat).map(|init| init.seat.containment())
     }
 
     /// The seats that have an init: those that started a program, until they close.
@@ -788,11 +803,14 @@ impl Programs {
         self.inits.keys().copied().collect()
     }
 
-    /// The pid of each seat's init's first process, Yuna's child, unreaped while its seat has
-    /// an init: what Yuna's walks of the processes under it leave apart, with their trees.
+    /// The pid of each seat's init's first process, Yuna's child, while it has not exited: what
+    /// Yuna's walks of the processes under it leave apart, with their trees. One that has exited
+    /// is left out: [`Programs::reap`]'s reaping of every child (`waitpid(-1)`) may have taken
+    /// it before its seat is forgotten, at the round's end, and its pid be another's by then.
     pub fn init_roots(&self) -> Vec<i32> {
         self.inits
             .values()
+            .filter(|init| !has_exited(init.seat.init_pidfd()).unwrap_or(true))
             .map(|init| init.seat.first_pid())
             .collect()
     }

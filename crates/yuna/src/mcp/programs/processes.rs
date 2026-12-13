@@ -5,9 +5,12 @@
 //!
 //! A process is signalled through a pidfd checked to name the very process `/proc` showed, never
 //! one that took its pid since; SIGTERM is followed at once by SIGCONT, as systemd does, so that
-//! a stopped process ends at once rather than at SIGKILL. Every child is reaped once SIGCHLD has
-//! come, never polled; the status of one that is not a seat's init, an Xwayland's or a daemon's,
-//! goes back to its owner, whose own wait on it then finds it reaped.
+//! a stopped process ends at once rather than at SIGKILL. The processes are read through their
+//! `children` files, and read again from the whole of `/proc` when those show none
+//! ([`yuna_process::living_under_confirmed`]): a file may skip a process as its siblings end, and
+//! Yuna's stop decides from an empty reading that none is left. Every child is reaped once SIGCHLD
+//! has come, never polled; the status of one that is not a seat's init, an Xwayland's or a
+//! daemon's, goes back to its owner, whose own wait on it then finds it reaped.
 //!
 //! The fatal path ([`end_after_panic`]) has no state: a panic of Yuna's state stops it at once
 //! ([ADR-0080](../../../../../docs/adr/0080-what-survives-a-failure-and-yunas-own-panics.md)),
@@ -19,7 +22,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Signal, WaitOptions, WaitStatus};
-use yuna_process::living_under;
+use yuna_process::living_under_confirmed;
 
 use super::folder::remove_folder;
 use super::homes::remove_linked_homes;
@@ -40,9 +43,10 @@ fn yuna() -> i32 {
 }
 
 /// Sends `signal` to every living process under Yuna but those under `apart`, the seats' inits,
-/// found through `/proc`, as [`send_ending_signal`] does; returns how many there were.
+/// found through `/proc`, as [`send_ending_signal`] does; returns how many there were, none only
+/// once the whole of `/proc` confirms it.
 pub fn signal_all(signal: Signal, apart: &[i32]) -> usize {
-    let living = living_under(yuna(), apart);
+    let living = living_under_confirmed(yuna(), apart);
     if !living.is_empty() {
         tracing::info!(
             processes = living.len(),
@@ -65,9 +69,10 @@ fn send_ending_signal(process: &yuna_process::Process, signal: Signal) {
     }
 }
 
-/// Whether a process still runs under Yuna, those under `apart` left out.
+/// Whether a process still runs under Yuna, those under `apart` left out: none only once the
+/// whole of `/proc` confirms it.
 pub fn any_alive(apart: &[i32]) -> bool {
-    !living_under(yuna(), apart).is_empty()
+    !living_under_confirmed(yuna(), apart).is_empty()
 }
 
 /// Reaps every child of Yuna's that has ended, without waiting, and gives `ended` each one's pid

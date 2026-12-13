@@ -681,7 +681,11 @@ impl Xwayland {
         }
     }
 
-    /// Starts Xwayland for `seat`, whose socket has a connection waiting, if it is watched.
+    /// Starts Xwayland for `seat`, whose socket has a connection waiting, if it is watched. On the
+    /// state thread, as every process Yuna starts
+    /// ([ADR-0174](../../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)):
+    /// Xwayland's parent-death signal follows the thread that starts it, which lives as long as
+    /// Yuna.
     fn start(&mut self, seat: SeatId, state: &mut State, handle: &LoopHandle<'static, State>) {
         let Some(seat_display) = self.seats.get_mut(&seat) else {
             return;

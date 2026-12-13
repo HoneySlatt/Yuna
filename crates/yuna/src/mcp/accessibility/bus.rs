@@ -12,8 +12,10 @@
 //!
 //! 1. **Starting**: `dbus-daemon --nofork --config-file=bus.conf --print-address=<fd>`, the one
 //!    `crate::dbus::find_daemon` finds, with the programs' environment of Yuna's variables (never
-//!    Yuna's own whole, never the user's session bus). Its address comes on the pipe once it
-//!    listens.
+//!    Yuna's own whole, never the user's session bus). It starts as everything Yuna starts does
+//!    ([`yuna_process::spawn_own_process`]): outside the seat's init, in a session of its own, with
+//!    SIGKILL as its parent-death signal, so that it ends with Yuna however Yuna ends, and with
+//!    none of Yuna's ambient capabilities. Its address comes on the pipe once it listens.
 //! 2. **Connecting**: Yuna connects to the address it printed, authenticates, says `Hello`,
 //!    asks for `org.a11y.atspi.Registry` and for the bus's `NameOwnerChanged` signals.
 //! 3. **Ready** once the name is Yuna's: programs may be given the address.
@@ -23,25 +25,19 @@
 //! socket removed, so that a GTK 4 program, which connects without a time limit, never finds a
 //! socket with no daemon behind it.
 
-#![expect(
-    unsafe_code,
-    reason = "the bus's program given the descriptor it writes its address to"
-)]
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use rustix::pipe::{PipeFlags, pipe_with};
-use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open};
-use yuna_process::{give_descriptors, keep_descriptors_from_the_program};
+use rustix::process::Pid;
+use yuna_process::{OwnProcess, spawn_own_process};
 
 use crate::dbus::MAX_MESSAGE;
 
@@ -153,7 +149,9 @@ pub(crate) struct Started {
 
 /// Starts `program`, dbus-daemon, for the bus of `files` listening at `address`, with
 /// `environment` alone: its folder and configuration made, a stale socket removed, its output
-/// written to what `log` makes of its log's path, a pipe's write end.
+/// written to what `log` makes of its log's path, a pipe's write end. Called from the state thread
+/// alone, as the seats' inits are started: the daemon's parent-death signal follows the thread
+/// that starts it.
 pub(crate) fn start(
     program: &Path,
     files: &BusFiles,
@@ -184,27 +182,11 @@ pub(crate) fn start(
         .envs(environment)
         .stdin(Stdio::null())
         .stdout(Stdio::from(output))
-        .stderr(Stdio::from(errors))
-        // Its own group, as each program has, so that a signal to Yuna's group misses it.
-        .process_group(0);
-    keep_descriptors_from_the_program(&mut command);
-    // SAFETY: `address_write` owns the number and is dropped only after `spawn` returns, below.
-    unsafe { give_descriptors(&mut command, vec![address_write.as_raw_fd()]) };
-    let child = command.spawn()?;
-    // Its end closes here: the pipe ends when the daemon's does.
-    drop((address_write, command));
-    let pid = Pid::from_child(&child);
-    // Reaped through its pidfd, or `yuna mcp`'s reaping of every child, not `Child::wait`.
-    drop(child);
-    let pidfd = match pidfd_open(pid, PidfdFlags::empty()) {
-        Ok(pidfd) => pidfd,
-        Err(error) => {
-            // Without a pidfd it would be neither watched nor ended: it goes at once.
-            let _ = rustix::process::kill_process(pid, Signal::KILL);
-            let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
-            return Err(error.into());
-        }
-    };
+        .stderr(Stdio::from(errors));
+    // Reaped through its pidfd, or `yuna mcp`'s reaping of every child, never by its pid alone.
+    let OwnProcess { pid, pidfd } = spawn_own_process(command, &[address_write.as_fd()])?;
+    // Its end closes here, the log's with the command: the pipes end when the daemon's ends do.
+    drop(address_write);
     Ok(Started {
         pid,
         pidfd,

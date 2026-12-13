@@ -12,7 +12,10 @@
 //!
 //! The init's report socket and its first process's pidfd are watched in the loop, each wake
 //! named by its seat ([`Source::SeatInit`]): the sources only note the seat, and the reports
-//! are read at the round's end, never waiting (`Programs::read_inits`). An init that ended
+//! are read at the round's end, never waiting (`Programs::read_init`). Once the socket has
+//! closed, its source goes: watched level-triggered at its end of file, it would wake Yuna at
+//! each round until the first process, which may outlive the namespace's pid 1 for a moment, or
+//! longer when it is stopped, has exited, which its pidfd's source tells. An init that ended
 //! unexpectedly is forgotten, its programs told ended with what is known; the seat's next
 //! `spawn` starts another.
 //!
@@ -60,8 +63,10 @@ pub(super) struct SeatInit {
     /// The id `spawn` gave each program the init runs whose tree has not ended, by the init's own
     /// id for it.
     pub(super) programs: HashMap<u64, u64>,
-    /// Its report socket's source and its first process's pidfd's, in the loop.
-    sources: [RegistrationToken; 2],
+    /// Its report socket's source, until the socket has closed.
+    reports: Option<RegistrationToken>,
+    /// Its first process's pidfd's source.
+    ended: RegistrationToken,
 }
 
 impl SeatInit {
@@ -122,41 +127,57 @@ impl SeatInit {
         Ok(SeatInit {
             seat: started,
             programs: HashMap::new(),
-            sources: [reports, ended],
+            reports: Some(reports),
+            ended,
         })
+    }
+
+    /// Takes its report socket's source out of `handle`'s loop, once no report can come: the
+    /// socket has closed, or the seat was ended. Its first process's pidfd's stays, to tell its
+    /// end.
+    pub(super) fn stop_reading(&mut self, handle: &LoopHandle<'static, State>) {
+        if let Some(reports) = self.reports.take() {
+            handle.remove(reports);
+        }
     }
 
     /// Takes its sources out of `handle`'s loop, and ends it: every process of its seat ends, as
     /// [`Seat::kill`] says, within its bounds.
     pub(super) fn end(mut self, handle: &LoopHandle<'static, State>) {
-        for source in self.sources {
-            handle.remove(source);
-        }
+        self.forget_sources(handle);
         self.seat.kill();
     }
 
     /// Takes its sources out of `handle`'s loop, the init having ended by itself.
-    pub(super) fn forget(self, handle: &LoopHandle<'static, State>) {
-        for source in self.sources {
-            handle.remove(source);
-        }
+    pub(super) fn forget(mut self, handle: &LoopHandle<'static, State>) {
+        self.forget_sources(handle);
+    }
+
+    /// Takes both its sources out of `handle`'s loop.
+    fn forget_sources(&mut self, handle: &LoopHandle<'static, State>) {
+        self.stop_reading(handle);
+        handle.remove(self.ended);
     }
 }
 
-/// Where `yuna-init` is: beside Yuna's executable, or, for a test's binary that cargo built in
-/// `target/<profile>/deps/`, in `target/<profile>/`, where cargo builds it. The error names the
-/// path beside the executable.
+/// Where `yuna-init` is: beside Yuna's executable, or, in a debug build alone, for a test's
+/// binary that cargo built in `target/<profile>/deps/`, in `target/<profile>/`, where cargo builds
+/// it. A release build looks beside its executable alone, as an installed Yuna's must. The error
+/// names the path beside the executable.
 fn init_path() -> io::Result<PathBuf> {
     let beside = init_beside_current_exe();
-    if beside.is_ok() {
-        return beside;
+    #[cfg(debug_assertions)]
+    if beside.is_err() {
+        let executable = std::env::current_exe()?;
+        let built = executable
+            .parent()
+            .filter(|folder| folder.file_name().is_some_and(|name| name == "deps"))
+            .and_then(|deps| deps.parent())
+            .map(|profile| profile.join(INIT_EXECUTABLE))
+            .filter(|path| path.is_file());
+        if let Some(built) = built {
+            return Ok(built);
+        }
     }
-    let executable = std::env::current_exe()?;
-    let built = executable
-        .parent()
-        .filter(|folder| folder.file_name().is_some_and(|name| name == "deps"))
-        .and_then(|deps| deps.parent())
-        .map(|profile| profile.join(INIT_EXECUTABLE))
-        .filter(|path| path.is_file());
-    built.map_or(beside, Ok)
+    beside
 }
