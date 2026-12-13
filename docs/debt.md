@@ -1026,3 +1026,14 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   the layout as it is; between a change and the next arrangement they may differ. Stage 2's core
   gives each fact one owner, at Stage 2a, M2.19's done-when (Smithay removed). Found by the [audit
   of 2026-11-17](audits/2026-11-17-architecture.md).
+
+## Dependencies
+
+- `polling`, under calloop, is held at 3.11.0 below the 3.12.0 that `cargo update` takes. In
+  3.12.0 its epoll backend no longer disarms its timerfd before a wait without a timeout, so a
+  timer a previous wait armed wakes the next wait once for nothing
+  ([smol-rs/polling#284](https://github.com/smol-rs/polling/issues/284)). The X11 tests of
+  `crates/yuna/tests/applications.rs` see it as one context switch at rest: three runs in three
+  with 3.12.0, none in three with 3.11.0, at the field watch of 2026-12-13. Kept until a release
+  fixes it: after `cargo update`, `cargo update -p polling --precise 3.11.0`; looked at again at
+  each field watch ([ADR-0171](adr/0171-the-field-watched-every-six-weeks-the-updates-with-it.md)).

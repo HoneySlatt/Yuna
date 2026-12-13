@@ -906,7 +906,10 @@ lore.kernel.org (refused; the DRM pulls read as merge commits in Linus's tree), 
   fixed in 1.0.157, which `Cargo.lock` holds; `Cargo.toml` asks 1.0.154 or later. zbus 6.6.0
   (2026-11-30) bounds the D-Bus messages a peer sends (header fields over 64 MiB refused, a stack
   overflow fixed) in `zbus::wire`, which Yuna's accessibility buses use; Yuna has 6.3.0.
-  Outcomes: `serde_json`'s floor raised to 1.0.157 and zbus to 6.6.0 at this watch.
+  Outcomes: `serde_json`'s floor raised to 1.0.157 and zbus to 6.6.0 at this watch. `polling`
+  3.12.0 (2026-12-03) wakes an untimed wait once for nothing
+  ([smol-rs/polling#284](https://github.com/smol-rs/polling/issues/284)), which Yuna's rest
+  tests caught: held at 3.11.0 ([debt](debt.md#dependencies)).
 - wayland-rs: no release since 0.31.14; its main branch reshapes `Dispatch`, drops
   `delegate_dispatch!` and `WEnum`, and carries wayland 1.26's `wl_seat`. *Read at M2.13's
   design*: Stage 2's core does not tie itself to 0.31's shapes. calloop, x11rb, drm-rs and

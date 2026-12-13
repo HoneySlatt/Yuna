@@ -36,7 +36,8 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 # The MCP server's messages, JSON-RPC on standard input and output (ADR-0033): `serde_json` reads
 # and writes them, `serde`'s derive reads each tool's arguments.
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# 1.0.157 at least: RUSTSEC-2026-0649, -0650 and -0659 affect the versions before it.
+serde_json = "1.0.157"
 # A capture's image, a compressed PNG, which MCP's clients show to the model (ADR-0034). Its
 # tests decode captures with it too.
 png = "0.18.1"
