@@ -194,6 +194,40 @@ fn a_floating_seats_windows_open_floating_at_their_clients_size() {
     );
 }
 
+/// SlimeEngine's `oversize` check, ADR-0169's story: on a seat that opens windows floating, as
+/// `yuna --headless --agent-seat --floating` sets its seat, a window of 8,692 × 64 logical units,
+/// wider than its output, opens at that size, asked 0 × 0; on the same seat set back, it tiles,
+/// asked its column's size.
+#[test]
+fn an_oversized_window_opens_at_its_size_on_a_floating_seat_and_tiles_without() {
+    let (mut compositor, seat) = with_agent_seat();
+    compositor
+        .set_seat_opens_floating(seat, true)
+        .expect("the seat opens windows floating");
+    let mut client = Client::connect_to(&mut compositor, seat);
+    let w = client.open_window(&mut compositor);
+    map(&mut compositor, &mut client, w, (8_692, 64));
+    let description = compositor.windows()[0].clone();
+    assert!(description.floating);
+    let place = place(&compositor, description.id);
+    assert_eq!((place.w, place.h), (8_692.0, 64.0), "at its own size");
+    let told = client.window(w).configures.last().expect("a configure");
+    assert_eq!((told.width, told.height), (0, 0), "it chooses its size");
+
+    compositor
+        .set_seat_opens_floating(seat, false)
+        .expect("the seat tiles again");
+    let tiled = client.open_window(&mut compositor);
+    map(&mut compositor, &mut client, tiled, (8_692, 64));
+    let description = compositor.windows()[1].clone();
+    assert!(!description.floating);
+    let told = client.window(tiled).configures.last().expect("a configure");
+    assert!(
+        told.width > 0 && told.width < 1_920,
+        "asked its column's width, not its own: {told:?}"
+    );
+}
+
 /// Placing a floating window moves it there on its output, its size kept, with no configure;
 /// a place far off keeps a quarter of it on the output, as for any floating window. A tiled
 /// window, an unknown one and a place that is no number are refused, nothing changed.

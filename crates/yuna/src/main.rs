@@ -59,7 +59,7 @@ use yuna_types::SeatId;
 const HELP: &str = "\
 Yuna, a Wayland compositor for Linux.
 
-Usage: yuna --headless [--agent-seat] [--gpu] [--animations | --reduced-motion]
+Usage: yuna --headless [--agent-seat [--floating]] [--gpu] [--animations | --reduced-motion]
                        [--output MODE]... [--rest-audit]
        yuna mcp [--gpu] [--animations | --reduced-motion] [--output MODE] [--manual-clock]
                 [--rest-audit]
@@ -86,6 +86,9 @@ Options:
                      as input method, and the virtual keyboard and pointer for its programs
                      (zwp_virtual_keyboard_v1, zwlr_virtual_pointer_v1), which drive them
                      as in a headless sway.
+      --floating     With --headless --agent-seat: open the seat's Wayland (xdg-shell)
+                     windows floating, at the size their clients choose and follow, larger
+                     than an output if they ask, rather than tiled. X11 windows still tile.
       --gpu          Draw on the GPU's render node rather than on Mesa's llvmpipe.
       --animations   Move windows, the view and workspaces on springs, and fade the special
                      workspace, rather than show each change at once, as without it.
@@ -158,6 +161,9 @@ struct Headless {
     reduced_motion: bool,
     /// `--headless`'s socket serves an agent's seat rather than the owner's (ADR-0089).
     agent_seat: bool,
+    /// `--floating`: the agent's seat opens its xdg-shell windows floating, at their clients'
+    /// sizes (ADR-0169).
+    floating: bool,
 }
 
 /// What the program logs beside what `YUNA_LOG`'s level shows.
@@ -199,6 +205,7 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
     let mut animations = false;
     let mut reduced_motion = false;
     let mut agent_seat = false;
+    let mut floating = false;
     let mut rest_audit = false;
     let mut outputs = Vec::new();
     let mut arguments = arguments.iter();
@@ -225,6 +232,10 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
                 return invalid("mcp's seats are agents' already: drop --agent-seat".to_owned());
             }
             Some("--agent-seat") if !agent_seat => agent_seat = true,
+            Some("--floating") if mcp => {
+                return invalid("mcp's seats open tiled: drop --floating".to_owned());
+            }
+            Some("--floating") if !floating => floating = true,
             Some("--headless") if mcp => {
                 return invalid("mcp is headless already: drop --headless".to_owned());
             }
@@ -232,8 +243,8 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
                 return invalid("--manual-clock is mcp's".to_owned());
             }
             Some(
-                flag
-                @ ("--headless" | "--gpu" | "--manual-clock" | "--agent-seat" | "--rest-audit"),
+                flag @ ("--headless" | "--gpu" | "--manual-clock" | "--agent-seat" | "--floating"
+                | "--rest-audit"),
             ) => {
                 return invalid(format!("{flag} is given twice"));
             }
@@ -253,10 +264,13 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
     }
     if !headless {
         return invalid(
-            "--agent-seat, --gpu, --animations, --reduced-motion, --output and --rest-audit \
-             need --headless"
+            "--agent-seat, --floating, --gpu, --animations, --reduced-motion, --output and \
+             --rest-audit need --headless"
                 .to_owned(),
         );
+    }
+    if floating && !agent_seat {
+        return invalid("--floating needs --headless --agent-seat".to_owned());
     }
     if mcp && outputs.len() > 1 {
         return invalid(
@@ -274,6 +288,7 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
         animations,
         reduced_motion,
         agent_seat,
+        floating,
     };
     let logging = Logging { rest_audit };
     if mcp {
@@ -392,6 +407,12 @@ fn start_compositor(headless: Headless) -> Result<(Compositor, SeatId, OsString)
     }
     let serve = |compositor: &mut Compositor| -> Result<(SeatId, OsString), Error> {
         let seat = compositor.add_seat()?;
+        // Before the socket listens, so that no window opens before the seat floats them.
+        if headless.floating {
+            compositor
+                .set_seat_opens_floating(seat, true)
+                .map_err(|refusal| Error::Refused(refusal.to_string()))?;
+        }
         for mode in &headless.outputs {
             compositor.add_output(seat, *mode)?;
         }
@@ -615,6 +636,7 @@ mod tests {
                 animations: false,
                 reduced_motion: false,
                 agent_seat: false,
+                floating: false,
             })
         );
     }
@@ -637,6 +659,7 @@ mod tests {
                 animations: false,
                 reduced_motion: false,
                 agent_seat: false,
+                floating: false,
             })
         );
     }
@@ -652,12 +675,39 @@ mod tests {
                 animations: false,
                 reduced_motion: false,
                 agent_seat: true,
+                floating: false,
             })
         );
         for bad in [
             &["--agent-seat"][..],
             &["--headless", "--agent-seat", "--agent-seat"],
             &["mcp", "--agent-seat"],
+        ] {
+            assert!(matches!(request(bad), Request::Invalid(_)), "{bad:?}");
+        }
+    }
+
+    /// `--floating` makes the agent's seat open its windows floating (ADR-0169): refused
+    /// without `--agent-seat`, with `mcp`, and given twice.
+    #[test]
+    fn floating_windows_are_an_agents_seat_s_alone() {
+        assert_eq!(
+            request(&["--headless", "--agent-seat", "--floating"]),
+            Request::Headless(Headless {
+                gpu: false,
+                outputs: vec![mode(3840, 2160, 240.0, 1.5)],
+                manual_clock: false,
+                animations: false,
+                reduced_motion: false,
+                agent_seat: true,
+                floating: true,
+            })
+        );
+        for bad in [
+            &["--headless", "--floating"][..],
+            &["--floating"],
+            &["--headless", "--agent-seat", "--floating", "--floating"],
+            &["mcp", "--floating"],
         ] {
             assert!(matches!(request(bad), Request::Invalid(_)), "{bad:?}");
         }
@@ -674,6 +724,7 @@ mod tests {
                 animations: false,
                 reduced_motion: false,
                 agent_seat: false,
+                floating: false,
             })
         );
         assert_eq!(
@@ -691,6 +742,7 @@ mod tests {
                 animations: false,
                 reduced_motion: false,
                 agent_seat: false,
+                floating: false,
             })
         );
         for bad in [
@@ -761,6 +813,7 @@ mod tests {
                     animations: false,
                     reduced_motion: false,
                     agent_seat: false,
+                    floating: false,
                 }),
                 "{text}"
             );
@@ -774,6 +827,7 @@ mod tests {
                 animations: false,
                 reduced_motion: false,
                 agent_seat: false,
+                floating: false,
             })
         );
     }
@@ -825,6 +879,7 @@ mod tests {
                 animations: true,
                 reduced_motion: false,
                 agent_seat: false,
+                floating: false,
             };
             let expected = if mcp {
                 Request::Mcp(expected)

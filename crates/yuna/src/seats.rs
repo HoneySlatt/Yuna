@@ -118,8 +118,9 @@ pub(crate) struct SeatData {
     /// The commits of its clients' surfaces: a seat's accessibility call walks its trees again
     /// when they move, never for another seat's drawing.
     pub commits: u64,
-    /// Whether its clients' new xdg-shell windows open floating rather than tiled: a test
-    /// seam's, the WLCS shim's (`Compositor::set_seat_opens_floating`).
+    /// Whether its clients' new xdg-shell windows open floating rather than tiled:
+    /// `--floating`'s, and a test seam's, the WLCS shim's
+    /// (`Compositor::set_seat_opens_floating`).
     pub opens_floating: bool,
     /// Its record of its frames, and of the inputs and commits between them (`frame_record.rs`).
     pub record: SeatRecord,

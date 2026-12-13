@@ -888,7 +888,9 @@ gives the call and its bounds; `bus.rs` the bus's start; `registry.rs` the regis
   `XDG_RUNTIME_DIR`. It prints `WAYLAND_DISPLAY`, then `DISPLAY` and `XAUTHORITY` when Xwayland
   is found, and runs until SIGTERM or SIGINT. With `--agent-seat`, an agent's seat takes the
   outputs and the socket: what the owner's other projects drive
-  ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)).
+  ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)); with
+  `--floating` too, that seat opens its xdg-shell windows floating, at their clients' sizes
+  ([ADR-0169](adr/0169-floating-an-agents-seat-whose-windows-float-at-their-own-size.md)).
 - `yuna mcp` starts the same compositor without an output or a socket, and serves MCP until its
   input closes, or SIGTERM or SIGINT comes.
 

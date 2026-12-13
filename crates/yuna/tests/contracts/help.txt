@@ -1,6 +1,6 @@
 Yuna, a Wayland compositor for Linux.
 
-Usage: yuna --headless [--agent-seat] [--gpu] [--animations | --reduced-motion]
+Usage: yuna --headless [--agent-seat [--floating]] [--gpu] [--animations | --reduced-motion]
                        [--output MODE]... [--rest-audit]
        yuna mcp [--gpu] [--animations | --reduced-motion] [--output MODE] [--manual-clock]
                 [--rest-audit]
@@ -27,6 +27,9 @@ Options:
                      as input method, and the virtual keyboard and pointer for its programs
                      (zwp_virtual_keyboard_v1, zwlr_virtual_pointer_v1), which drive them
                      as in a headless sway.
+      --floating     With --headless --agent-seat: open the seat's Wayland (xdg-shell)
+                     windows floating, at the size their clients choose and follow, larger
+                     than an output if they ask, rather than tiled. X11 windows still tile.
       --gpu          Draw on the GPU's render node rather than on Mesa's llvmpipe.
       --animations   Move windows, the view and workspaces on springs, and fade the special
                      workspace, rather than show each change at once, as without it.

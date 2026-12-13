@@ -1337,11 +1337,13 @@ impl Compositor {
         self.state.window_of_client_surface(&client.0, surface)
     }
 
-    /// A test seam (ADR-0149): from now on, the new xdg-shell windows of `seat`'s clients open
+    /// A test seam (ADR-0149), and what `yuna --headless --agent-seat --floating` sets on its
+    /// seat (ADR-0169): from now on, the new xdg-shell windows of `seat`'s clients open
     /// floating when `floating`, tiled otherwise, as a window rule would; those open already stay
     /// as they are. A floating window is asked 0 × 0, chooses its own size and follows its
     /// client's commits (`yuna-layout`'s `floating.rs`). It breaks what Yuna promises of every
-    /// seat: that its new windows tile, unless their client's sizes or parent make them float.
+    /// seat: that its new windows tile, unless their client's sizes or parent make them float;
+    /// `--floating` asks for that.
     /// And it breaks what [`Compositor::command`] holds: it takes no [`Caller`], so that it
     /// changes any seat, where a caller reaches its own seat alone (ADR-0138, ADR-0146). Refused
     /// for a seat that does not exist.
