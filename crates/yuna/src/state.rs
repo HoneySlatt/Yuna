@@ -6,7 +6,7 @@
 
 use crate::colour::ColourState;
 use crate::command::refusal;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
@@ -49,7 +49,7 @@ use yuna_types::{OutputId, SeatId, WindowId};
 use crate::capture::{CaptureTicket, CapturedFrame, FailedCopies, PendingCapture};
 use crate::clock::{Clock, ClockMode};
 use crate::compositor::Counters;
-use crate::output::VirtualOutput;
+use crate::output::{OutputMode, VirtualOutput};
 use crate::render::Device;
 use crate::screencopy::ScreencopyState;
 use crate::seats::{SeatData, seat_id};
@@ -93,6 +93,9 @@ pub(crate) struct State {
     pub max_output_side: u32,
     pub outputs: Vec<VirtualOutput>,
     next_output_id: u64,
+    /// The mode `Command::AddOutput` takes each value it leaves out from: `OutputMode::default()`,
+    /// or `yuna mcp --output`'s, which MCP's `seat create` takes too (`command.rs`).
+    pub default_output: OutputMode,
     /// The disabled globals of removed outputs and closed seats, with when each was removed on
     /// Yuna's clock: destroyed later (`output.rs`).
     pub retired_globals: Vec<(Duration, GlobalId)>,
@@ -100,6 +103,11 @@ pub(crate) struct State {
     pub toplevels: HashMap<ObjectId, Toplevel>,
     /// The surface of each window the layout holds.
     pub windows: HashMap<WindowId, ObjectId>,
+    /// The ids of `windows`, in order, kept in step with it where a window opens and closes
+    /// (`shell.rs`, `State::check_windows`): what the descriptions of windows walk in the order
+    /// windows opened, and a page of windows from its cursor (`Compositor::windows_page`).
+    /// `windows` stays a hash map, read in constant time on the paths of every frame.
+    pub window_ids: BTreeSet<WindowId>,
     /// The windows no output shows, hidden or refused, that wait for frame callbacks, by when
     /// they are due (`frames.rs`).
     pub hidden_frames: crate::frames::HiddenFrames,
@@ -238,9 +246,11 @@ impl State {
             max_output_side,
             outputs: Vec::new(),
             next_output_id: 1,
+            default_output: OutputMode::default(),
             retired_globals: Vec::new(),
             toplevels: HashMap::new(),
             windows: HashMap::new(),
+            window_ids: BTreeSet::new(),
             hidden_frames: crate::frames::HiddenFrames::default(),
             window_counts: HashMap::new(),
             next_window_id: 1,
@@ -314,11 +324,15 @@ impl State {
         })
     }
 
-    /// The next output's id: ids increase and are never reused.
-    pub(crate) fn take_output_id(&mut self) -> OutputId {
-        let id = OutputId(self.next_output_id);
+    /// The id the next output added gets: ids increase and are never reused. An output takes it
+    /// ([`State::take_output_id`]) once the layout holds it, so that one refused spends none.
+    pub(crate) fn next_output_id(&self) -> OutputId {
+        OutputId(self.next_output_id)
+    }
+
+    /// Takes [`State::next_output_id`]: an output was made with it.
+    pub(crate) fn take_output_id(&mut self) {
         self.next_output_id += 1;
-        id
     }
 
     pub(crate) fn output_index(&self, id: OutputId) -> Option<usize> {

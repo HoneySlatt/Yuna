@@ -1,27 +1,34 @@
 //! Costs of the commit and arrangement paths that must follow the work asked, never grow faster
 //! (Stage 1's audit, m1.13): one commit of a window applying its whole tree of subsurfaces, an
 //! arrangement beside thousands of windows refused by the cap, new windows' first commits on a seat
-//! full of windows, and the build of events among a client's 1,000 windows (ADR-0153). Each story
-//! checks what it can count, never a time: a time depends on the machine. Each also prints its
-//! times, and runs at the size `YUNA_COST_SIZE` gives, for the measurements made in release
+//! full of windows, the build of events among a client's 1,000 windows (ADR-0153), pages of
+//! windows among them, and a round of MCP's `windows` calls that wait beside an agent's windows
+//! (ADR-0183). Each story checks what it can count, never a time: a time
+//! depends on the machine. The stories of the commit and arrangement paths also print their
+//! times, and run at the size `YUNA_COST_SIZE` gives, for the measurements made in release
 //! (`docs/measurements.md`).
 //!
 //! A test [`Client`] makes one subsurface at a time; [`Trees`] makes thousands, on an event
 //! queue of its own on the client's connection.
 
+use std::collections::HashSet;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor,
     wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
-use yuna::{Compositor, HIDDEN_FRAME_INTERVAL, MAX_WINDOWS_PER_CLIENT, OWNER_SEAT};
+use yuna::{
+    ClockMode, Compositor, Counters, HIDDEN_FRAME_INTERVAL, MAX_WINDOWS_PER_CLIENT, OWNER_SEAT,
+};
 use yuna_ipc::{Command, Event};
-use yuna_types::{Direction, Size, WindowId};
+use yuna_types::{Direction, SeatId, Size, WindowId};
 
 use crate::client::{Client, memory_file};
+use crate::mcp::{Mcp, modern};
 use crate::{OUTPUT, manual_compositor, owner};
 
 const GREY: u32 = 0xFF_80_80_80;
@@ -613,4 +620,214 @@ fn a_build_of_events_reads_the_windows_that_changed_alone() {
         read + 1,
         "an arrangement that moved nothing made a window read"
     );
+}
+
+/// What the pages of windows read, between two counts (`Counters`' fields `…_for_pages`): the
+/// windows walked, the window states read from the layout, the windows whose application id or
+/// process a filter read, and the windows described.
+fn page_cost(before: Counters, after: Counters) -> [u64; 4] {
+    [
+        after.windows_walked_for_pages - before.windows_walked_for_pages,
+        after.window_states_read_for_pages - before.window_states_read_for_pages,
+        after.window_facts_read_for_pages - before.window_facts_read_for_pages,
+        after.windows_described_for_pages - before.windows_described_for_pages,
+    ]
+}
+
+/// Pages among one client's 1,000 windows, its cap, all in one workspace: each reads the
+/// layout's window states once, in one walk of 1,000, never a search of the workspace for each
+/// window it gives, which would read the 1,000 again for each; walks the windows from its cursor
+/// up to the one past a full page, or to the last; and describes its own windows alone (ADR-0183).
+/// So for a page of 10 in the middle, one near the end that the last window ends, and one of 128,
+/// MCP's most, near the end; a page filtered by application id reads that fact of each window it
+/// walks, once, and describes its own; the seat's every window, unpaged, is one walk too. As the
+/// compositor counts them (`Compositor::windows_page`).
+#[test]
+fn a_page_of_windows_reads_the_layout_once_and_describes_its_windows_alone() {
+    let count = MAX_WINDOWS_PER_CLIENT;
+    let mut compositor = manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    let windows: Vec<usize> = (0..count)
+        .map(|made| {
+            let window = client.create_window();
+            let app_id = if made % 100 == 99 {
+                "org.example.Marked"
+            } else {
+                "org.example.Plain"
+            };
+            client.set_app_id_and_title(window, app_id, &made.to_string());
+            client.commit(window);
+            if made % 500 == 499 {
+                client.roundtrip(&mut compositor);
+            }
+            window
+        })
+        .collect();
+    client.roundtrip(&mut compositor);
+    for (made, &window) in windows.iter().enumerate() {
+        client.ack(window);
+        client.attach(window, 1, 1, GREY);
+        client.commit(window);
+        if made % 500 == 499 {
+            client.roundtrip(&mut compositor);
+        }
+    }
+    client.roundtrip(&mut compositor);
+    settle(&mut compositor, &mut client);
+    let all = compositor.windows();
+    assert_eq!(all.len(), count);
+    let workspaces: HashSet<_> = all.iter().map(|window| &window.workspace).collect();
+    assert_eq!(workspaces.len(), 1, "the windows are in one workspace");
+    let layout_states = count as u64;
+
+    // The cursor, the page's size, and the windows `all` gives from to, with whether more follow.
+    let pages = [
+        (count / 2, 10, count / 2..count / 2 + 10, true),
+        (count - 5, 10, count - 5..count, false),
+        (count - 129, 128, count - 129..count - 1, true),
+    ];
+    for (from, limit, given, more) in pages {
+        let after = Some(all[from - 1].id);
+        let before = compositor.counters();
+        let page = compositor.windows_page(OWNER_SEAT, after, limit, None, None);
+        let cost = page_cost(before, compositor.counters());
+        eprintln!("a page of {limit} from window {from} among {count}: {cost:?} read");
+        assert_eq!(page, (all[given.clone()].to_vec(), more), "from {from}");
+        let walked = (given.len() + usize::from(more)) as u64;
+        assert_eq!(
+            cost,
+            [walked, layout_states, 0, given.len() as u64],
+            "a page of {limit} from window {from}: walked, states, facts, described"
+        );
+    }
+
+    let marked: Vec<_> = all
+        .iter()
+        .filter(|window| window.app_id.as_deref() == Some("org.example.Marked"))
+        .cloned()
+        .collect();
+    let fourth = all
+        .iter()
+        .position(|window| window.id == marked[3].id)
+        .expect("the fourth window marked");
+    let before = compositor.counters();
+    let page = compositor.windows_page(OWNER_SEAT, None, 3, Some("org.example.Marked"), None);
+    let cost = page_cost(before, compositor.counters());
+    eprintln!("a page of 3 windows of one application among {count}: {cost:?} read");
+    assert_eq!(page, (marked[..3].to_vec(), true));
+    let walked = fourth as u64 + 1;
+    assert_eq!(
+        cost,
+        [walked, layout_states, walked, 3],
+        "a filtered page reads the application id of each window it walks, up to the fourth \
+         that matches, and describes its own"
+    );
+
+    let before = compositor.counters();
+    let every = compositor.windows_page(OWNER_SEAT, None, usize::MAX, None, None);
+    let cost = page_cost(before, compositor.counters());
+    assert_eq!(every, (all, false));
+    assert_eq!(cost, [layout_states, layout_states, 0, layout_states]);
+}
+
+/// The `windows` calls that wait on an agent's seat beside its 100 windows, filtered by an
+/// application id or a process none has, cost each round one walk of the layout's states, and
+/// one read of each window's application id and process, however many calls wait: never a read
+/// of every window for each call (ADR-0183). A window that matches answers the calls it matches
+/// at once, the others still waiting.
+#[test]
+fn windows_calls_that_wait_read_each_window_once_a_round() {
+    let mut mcp = Mcp::new(ClockMode::Manual);
+    let seat = mcp.seat();
+    let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
+    let count = 100;
+    let windows: Vec<usize> = (0..count)
+        .map(|made| {
+            let window = client.create_window();
+            client.set_app_id_and_title(window, "org.example.Plain", &made.to_string());
+            client.commit(window);
+            window
+        })
+        .collect();
+    client.roundtrip(mcp.server.compositor());
+    for &window in &windows {
+        client.ack(window);
+        client.attach(window, 1, 1, GREY);
+        client.commit(window);
+    }
+    client.roundtrip(mcp.server.compositor());
+    settle(mcp.server.compositor(), &mut client);
+    assert_eq!(mcp.server.compositor().windows().len(), count);
+
+    // Six calls wait for an application, two of them past a cursor; two for a process.
+    let late = |after: Option<u64>| {
+        json!({"seat": seat, "app_id": "org.example.Late",
+                                           "after": after, "wait_ms": 10_000})
+    };
+    let waits = [
+        late(None),
+        late(None),
+        late(None),
+        late(None),
+        late(Some(10)),
+        late(Some(50)),
+        json!({"seat": seat, "pid": 1, "wait_ms": 10_000}),
+        json!({"seat": seat, "pid": 1, "app_id": "org.example.Plain", "wait_ms": 10_000}),
+    ];
+    for (id, mut arguments) in (300..).zip(waits) {
+        if arguments["after"].is_null() {
+            arguments
+                .as_object_mut()
+                .expect("arguments")
+                .remove("after");
+        }
+        mcp.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                         "params": modern(json!({"name": "windows", "arguments": arguments}))}));
+    }
+    // Two rounds: the calls read and each answered by a walk of its own, then a round of them
+    // waiting.
+    for _ in 0..2 {
+        assert_eq!(mcp.replies(), Vec::<Value>::new());
+    }
+
+    for _ in 0..3 {
+        let before = mcp.server.compositor().counters();
+        mcp.server
+            .dispatch(Some(Duration::ZERO))
+            .expect("the server dispatches");
+        let cost = page_cost(before, mcp.server.compositor().counters());
+        eprintln!("a round with 8 calls waiting among {count} windows: {cost:?} read");
+        assert_eq!(
+            cost,
+            [count as u64, count as u64, count as u64, 0],
+            "a round's walk, states, facts, descriptions"
+        );
+    }
+
+    let opened = client.create_window();
+    client.set_app_id_and_title(opened, "org.example.Late", "late");
+    client.commit(opened);
+    client.roundtrip(mcp.server.compositor());
+    client.ack(opened);
+    client.attach(opened, 1, 1, GREY);
+    client.commit(opened);
+    client.roundtrip(mcp.server.compositor());
+    settle(mcp.server.compositor(), &mut client);
+    let mut answered: Vec<u64> = Vec::new();
+    for _ in 0..10 {
+        for reply in mcp.replies() {
+            let windows = &reply["result"]["structuredContent"]["windows"];
+            assert_eq!(windows.as_array().map(Vec::len), Some(1), "{reply}");
+            assert_eq!(windows[0]["app_id"], json!("org.example.Late"), "{reply}");
+            answered.push(reply["id"].as_u64().expect("an id"));
+        }
+        if answered.len() == 6 {
+            break;
+        }
+        mcp.server
+            .dispatch(Some(Duration::ZERO))
+            .expect("the server dispatches");
+    }
+    answered.sort_unstable();
+    assert_eq!(answered, [300, 301, 302, 303, 304, 305]);
 }

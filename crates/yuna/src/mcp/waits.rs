@@ -27,7 +27,7 @@ use calloop::RegistrationToken;
 use calloop::timer::{TimeoutAction, Timer};
 use serde_json::{Map, Value, json};
 use yuna_ipc::Event;
-use yuna_types::SeatId;
+use yuna_types::{SeatId, WindowId};
 
 use super::Server;
 use super::captures::CaptureStage;
@@ -39,7 +39,7 @@ use super::tools::{
     self, EventsCall, MAX_WAIT, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE, RestCall, ToolResult,
     WindowsCall,
 };
-use crate::compositor::WindowDescription;
+use crate::compositor::{Compositor, PageAsk, WindowDescription, WindowPage};
 use crate::rest::{RestCounts, Source, Wake, insert_source};
 use crate::state::OWNER_SEAT;
 
@@ -97,6 +97,42 @@ impl WindowsPage {
     }
 }
 
+/// What `call` asks of the compositor's walk of windows (`Compositor::windows_pages`): its seat's
+/// windows after its cursor, in id order, that its filters take, [`WindowsCall::page_size`] at
+/// most.
+fn page_ask(call: &WindowsCall) -> PageAsk<'_> {
+    PageAsk {
+        seat: SeatId(call.seat),
+        after: call.after.map(WindowId),
+        limit: call.page_size(),
+        app_id: call.app_id.as_deref(),
+        pid: call.pid,
+    }
+}
+
+/// `page`, the compositor's answer to `call`, as `call`'s reply gives it: its windows, and the
+/// last one's id as the next page's cursor when more windows match after it.
+fn page_reply(compositor: &Compositor, call: &WindowsCall, page: &WindowPage) -> WindowsPage {
+    let next = page
+        .more
+        .then(|| page.windows.last().map(|last| last.id.0))
+        .flatten();
+    WindowsPage {
+        windows: page
+            .windows
+            .iter()
+            .map(|window| window_json(compositor, call, window))
+            .collect(),
+        next,
+    }
+}
+
+/// `window` as `call` asks for it: with its surfaces' colours when it asks for them.
+fn window_json(compositor: &Compositor, call: &WindowsCall, window: &WindowDescription) -> Value {
+    let colours = call.colour.then(|| compositor.window_colours(window.id));
+    tools::window_json(window, colours.as_deref())
+}
+
 impl Server {
     /// `windows`: the result now, or none when the call waits.
     pub(super) fn windows(
@@ -127,7 +163,9 @@ impl Server {
                 "limit is 1 to {MAX_WINDOWS_PER_PAGE}"
             )));
         }
-        let page = self.page(&call, &self.compositor.windows());
+        let found = self.compositor.windows_pages(&[page_ask(&call)]);
+        let found = found.into_iter().next().unwrap_or_default();
+        let page = page_reply(&self.compositor, &call, &found);
         // A window that matches but waits for its place is answered once placed, as one that
         // opens later is.
         let placed = !self.compositor.arrangement_pending();
@@ -155,46 +193,26 @@ impl Server {
         None
     }
 
-    /// The page of `windows`, which the compositor lists by id, that `call` asks for: the
-    /// windows it matches, [`WindowsCall::page_size`] at most, and the last of them when more
-    /// match after it.
-    fn page(&self, call: &WindowsCall, windows: &[WindowDescription]) -> WindowsPage {
-        let mut matching = windows.iter().filter(|window| call.matches(window));
-        let listed: Vec<&WindowDescription> = matching.by_ref().take(call.page_size()).collect();
-        let next = match (matching.next(), listed.last()) {
-            (Some(_), Some(last)) => Some(last.id.0),
-            _ => None,
-        };
-        WindowsPage {
-            windows: listed
-                .into_iter()
-                .map(|window| self.window_json(call, window))
-                .collect(),
-            next,
-        }
-    }
-
-    /// `window` as `call` asks for it: with its surfaces' colours when it asks for them.
-    fn window_json(&self, call: &WindowsCall, window: &WindowDescription) -> Value {
-        let colours = call
-            .colour
-            .then(|| self.compositor.window_colours(window.id));
-        tools::window_json(window, colours.as_deref())
-    }
-
-    /// Answers each waiting call a window now matches.
+    /// Answers each waiting call a window now matches, in the order they came. One walk of the
+    /// windows finds every call's page (`Compositor::windows_pages`): a round reads each
+    /// window's state once, and its application id and process once at most, however many calls
+    /// wait.
     pub(super) fn answer_waits(&mut self) {
-        let windows = self.compositor.windows();
-        let mut index = 0;
-        while index < self.waits.len() {
-            let call = &self.waits[index].call;
-            let page = self.page(call, &windows);
+        let asks: Vec<PageAsk<'_>> = self.waits.iter().map(|wait| page_ask(&wait.call)).collect();
+        let pages = self.compositor.windows_pages(&asks);
+        let mut answered = Vec::new();
+        let mut waiting = Vec::with_capacity(self.waits.len());
+        for (wait, page) in std::mem::take(&mut self.waits).into_iter().zip(pages) {
             if page.windows.is_empty() {
-                index += 1;
-                continue;
+                waiting.push(wait);
+            } else {
+                answered.push((wait, page));
             }
-            let result = ToolResult::done(page.json(call));
-            let wait = self.waits.remove(index);
+        }
+        self.waits = waiting;
+        for (wait, page) in answered {
+            let result =
+                ToolResult::done(page_reply(&self.compositor, &wait.call, &page).json(&wait.call));
             self.compositor.loop_handle().remove(wait.timer);
             self.answer_waited(wait.id, wait.revision, result);
         }

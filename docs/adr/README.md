@@ -166,7 +166,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0143](0143-allocations-a-frame-counted-by-dhat.md) | Allocations a frame, counted by valgrind's DHAT | Accepted; supersedes in part 0140 |
 | [0144](0144-motions-budget-its-clients-draw-on-the-gpu.md) | Motion's budget: its clients draw on the GPU | Accepted; supersedes in part 0127 |
 | [0145](0145-the-crate-map-motion-on-the-layout-the-configuration-on-the-commands.md) | The crate map: motion on the layout, the configuration on the commands | Superseded by 0150; supersedes in part 0082 |
-| [0146](0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md) | The compositor's interface: `yuna-types`, and `yuna-ipc`'s commands for a caller | Accepted; superseded in part by 0157 |
+| [0146](0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md) | The compositor's interface: `yuna-types`, and `yuna-ipc`'s commands for a caller | Accepted; superseded in part by 0157 and 0185 |
 | [0147](0147-a-seat-connects-256-clients-at-most.md) | A seat connects 256 clients at most | Accepted |
 | [0148](0148-parity-builds-each-side-in-one-codegen-unit.md) | Parity builds each side in one codegen unit | Accepted |
 | [0149](0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md) | WLCS: nixpkgs' 1.8.1, a shim on the interface, every test's outcome expected | Accepted |
@@ -201,3 +201,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0182](0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md) | The IPC's events: the seat's log read by a cursor, the state first | Accepted |
 | [0183](0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md) | The IPC's reads and commands: minimise, a floating window's size, outputs, `yuna msg` | Accepted; supersedes in part 0131 |
 | [0184](0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md) | The IPC's socket: one per seat, the user's alone, its bounds MCP's | Accepted |
+| [0185](0185-the-dispatch-answers-what-a-command-made.md) | The dispatch answers what a command made | Accepted; supersedes in part 0146 |

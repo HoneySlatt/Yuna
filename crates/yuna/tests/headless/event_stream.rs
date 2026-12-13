@@ -6,7 +6,8 @@
 //! windows opened and closed, some opened and closed within one round; titles and application
 //! ids set, long ones past the events' cut of 512 bytes included, in characters of one byte and
 //! of three, and a title set twice in one round; commands of either seat (focus, workspaces shown,
-//! added, removed and moved to, long names past the cut among them, special workspaces,
+//! added, removed and moved to, special workspaces, long names past the cut among them, which an
+//! agent's seat refuses past its bound and a written sequence on the owner's seat applies,
 //! fullscreen, floating, a floating window's size, sensible or not, moves to an output of either
 //! seat, minimising, tiling); outputs added, configured and removed; clients leaving; and rounds
 //! and the clock's advances between them.
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, TestRunner, contextualize_config};
-use yuna::{ClockMode, Compositor, Config, OutputDescription, OutputMode};
+use yuna::{ClockMode, Compositor, Config, OWNER_SEAT, OutputDescription, OutputMode};
 use yuna_ipc::{Caller, Command, Event, MAX_EVENT_TEXT};
 use yuna_motion::Settings;
 use yuna_types::{Direction, OutputId, Rect, SeatId, Tiling, WindowShell};
@@ -585,8 +586,8 @@ struct Run {
 
 impl Run {
     /// A compositor watched from its start: the owner's output, then two agent seats with an
-    /// output each.
-    fn new(animations: Animations) -> Run {
+    /// output each, the first of them the owner's seat when `first` says so.
+    fn new(animations: Animations, first: FirstSeat) -> Run {
         let mode = Mode(0).output_mode();
         let mut compositor = Compositor::new(Config {
             outputs: vec![mode],
@@ -600,8 +601,12 @@ impl Run {
         })
         .expect("the compositor starts");
         compositor.watch_events();
-        let seats = [0, 1].map(|_| compositor.add_seat().expect("an agent seat"));
-        for seat in seats {
+        let seats = [0, 1].map(|index| match (index, first) {
+            (0, FirstSeat::Owner) => OWNER_SEAT,
+            _ => compositor.add_seat().expect("an agent seat"),
+        });
+        // The owner's has its output already.
+        for seat in seats.into_iter().filter(|&seat| seat != OWNER_SEAT) {
             compositor.add_output(seat, mode).expect("an output");
         }
         Run {
@@ -861,6 +866,15 @@ impl Run {
     }
 }
 
+/// Whose the first of a run's two seats is: an agent's, as in the random cases, or the owner's,
+/// for a written sequence that names a workspace past the events' cut, which an agent's seat
+/// refuses: past its bound on a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstSeat {
+    Agent,
+    Owner,
+}
+
 /// Runs `steps`, checking the events after the start and after each step.
 /// Whether a sequence's commands must all apply: a written one's, which would test nothing
 /// were one refused; not a random one's, many of whose commands are rightly refused.
@@ -872,11 +886,12 @@ enum Commands {
 
 fn run(
     animations: Animations,
+    first: FirstSeat,
     steps: &[Step],
     commands: Commands,
     tally: &mut BTreeMap<&'static str, u64>,
 ) -> Result<(), TestCaseError> {
-    let mut run = Run::new(animations);
+    let mut run = Run::new(animations, first);
     let checked = run.check(false);
     if let Err(error) = checked {
         return Err(TestCaseError::fail(format!("at the start: {error}")));
@@ -920,6 +935,7 @@ fn run_cases(animations: Animations) {
     let result = runner.run(&prop::collection::vec(step(), 1..=MAX_STEPS), |steps| {
         run(
             animations,
+            FirstSeat::Agent,
             &steps,
             Commands::MayBeRefused,
             &mut tally.borrow_mut(),
@@ -960,71 +976,85 @@ fn sequences_written_out() {
     };
     let sequences = [
         // Shown on "one", which loses its name: no arrangement moves it.
-        vec![
-            on_first(Order::FocusWorkspace(0)),
-            open.clone(),
-            Step::Advance(20),
-            on_first(Order::RemoveWorkspace(0)),
-            Step::Advance(20),
-        ],
+        (
+            FirstSeat::Agent,
+            vec![
+                on_first(Order::FocusWorkspace(0)),
+                open.clone(),
+                Step::Advance(20),
+                on_first(Order::RemoveWorkspace(0)),
+                Step::Advance(20),
+            ],
+        ),
         // Moved to a workspace whose name passes the events' cut, hidden there; then that
-        // workspace loses its name: no arrangement sees the window.
-        vec![
-            open.clone(),
-            Step::Advance(20),
-            on_first(Order::MoveToWorkspace(2)),
-            Step::Advance(20),
-            on_first(Order::RemoveWorkspace(2)),
-            Step::Advance(20),
-        ],
+        // workspace loses its name: no arrangement sees the window. On the owner's seat: an
+        // agent's seat bounds a workspace's name below the cut.
+        (
+            FirstSeat::Owner,
+            vec![
+                open.clone(),
+                Step::Advance(20),
+                on_first(Order::MoveToWorkspace(2)),
+                Step::Advance(20),
+                on_first(Order::RemoveWorkspace(2)),
+                Step::Advance(20),
+            ],
+        ),
         // The oracle's shrunk case for a lost mark where a motion ends (`move_to_output`): with
         // animations, the output shown changes at the motion's end, not at the arrangement.
-        vec![
-            Step::AddOutput {
-                seat: 0,
-                mode: Mode(0),
-            },
-            open.clone(),
-            Step::Disconnect { slot: 1 },
-            open.clone(),
-            Step::SetTitle {
-                slot: 0,
-                window: 0,
-                title: Text::Short(0),
-            },
-            Step::Advance(34),
-            open.clone(),
-            Step::RemoveOutput {
-                output: 2_915_052_826_143_449_551,
-            },
-            Step::Advance(30),
-        ],
+        (
+            FirstSeat::Agent,
+            vec![
+                Step::AddOutput {
+                    seat: 0,
+                    mode: Mode(0),
+                },
+                open.clone(),
+                Step::Disconnect { slot: 1 },
+                open.clone(),
+                Step::SetTitle {
+                    slot: 0,
+                    window: 0,
+                    title: Text::Short(0),
+                },
+                Step::Advance(34),
+                open.clone(),
+                Step::RemoveOutput {
+                    output: 2_915_052_826_143_449_551,
+                },
+                Step::Advance(30),
+            ],
+        ),
         // The owner's output, then each agent seat's, then the first seat's second, the fourth.
-        vec![
-            open.clone(),
-            Step::AddOutput {
-                seat: 0,
-                mode: Mode(1),
-            },
-            Step::Advance(20),
-            on_first(Order::MoveToOutput(3)),
-            Step::Advance(20),
-            on_first(Order::Floating(true)),
-            on_first(Order::SetFloatingSize {
-                width: 480,
-                height: 200,
-            }),
-            Step::Advance(20),
-            on_first(Order::Minimise),
-            Step::Advance(20),
-            on_first(Order::FocusWindow(0)),
-            Step::Advance(20),
-        ],
+        (
+            FirstSeat::Agent,
+            vec![
+                open.clone(),
+                Step::AddOutput {
+                    seat: 0,
+                    mode: Mode(1),
+                },
+                Step::Advance(20),
+                on_first(Order::MoveToOutput(3)),
+                Step::Advance(20),
+                on_first(Order::Floating(true)),
+                on_first(Order::SetFloatingSize {
+                    width: 480,
+                    height: 200,
+                }),
+                Step::Advance(20),
+                on_first(Order::Minimise),
+                Step::Advance(20),
+                on_first(Order::FocusWindow(0)),
+                Step::Advance(20),
+            ],
+        ),
     ];
-    for steps in sequences {
+    for (first, steps) in sequences {
         for animations in [Animations::Off, Animations::On] {
             if let Err(error) = run(
                 animations,
+                first,
                 &steps,
                 Commands::MustApply,
                 &mut BTreeMap::new(),

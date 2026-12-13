@@ -19,7 +19,7 @@ use rustix::process::{Pid, WaitStatus};
 use smithay::utils::{Physical, Rectangle};
 use wayland_server::backend::{ClientId, DisconnectReason};
 use wayland_server::{BindError, Display, ListeningSocket};
-use yuna_ipc::{Caller, Command, Event, ProtocolError, Refusal};
+use yuna_ipc::{Caller, Command, Done, Event, ProtocolError, Refusal};
 use yuna_layout::{Layout, OpenOptions};
 use yuna_motion::{Change, Drawn, Settings};
 use yuna_process::{has_exited, lineage_under_yuna};
@@ -33,7 +33,7 @@ use crate::colour::SurfaceColourDescription;
 use crate::frame_record::{FramePage, PageLimits};
 use crate::input::PointerDescription;
 use crate::keymap::KeyboardLayout;
-use crate::output::OutputMode;
+use crate::output::{OutputMode, output_error};
 use crate::render::Device;
 use crate::rest::{RestCounts, Source, Wake, insert_source};
 use crate::selection::SelectionRead;
@@ -132,6 +132,20 @@ pub struct Counters {
     /// X11 windows paired with their surface once it committed their serial, the manager having
     /// named it first.
     pub x11_paired_serial_first: u64,
+    /// Windows the pages of windows walked ([`Compositor::windows_page`]), in id order, another
+    /// seat's and one the filters leave out included: up to the window past a full page, so that
+    /// a test checks a page's walk follows the windows it gives.
+    pub windows_walked_for_pages: u64,
+    /// Window states the pages of windows read from the layout: every window's, in one walk of
+    /// the layout for each [`Compositor::windows_page`], and for each round of MCP's waiting
+    /// `windows` calls, all of them together, so that a test checks a page never searches a
+    /// workspace for each window.
+    pub window_states_read_for_pages: u64,
+    /// Windows whose application id or process the filters of pages read: once a walk at most,
+    /// whatever the pages that filter, and only on a seat whose page filters by them.
+    pub window_facts_read_for_pages: u64,
+    /// Windows the pages of windows described: those they gave.
+    pub windows_described_for_pages: u64,
 }
 
 /// A window, as [`Compositor::windows`] describes it.
@@ -184,6 +198,26 @@ pub struct WindowDescription {
     /// close, its program frozen ([`X11_PING_TIMEOUT`](crate::X11_PING_TIMEOUT)). Never true of
     /// an xdg-shell window: Yuna pings none.
     pub unresponsive: bool,
+}
+
+/// What a page of a seat's windows asks for ([`Compositor::windows_page`]): the seat's windows
+/// whose id is above `after`, in id order, whose application id is `app_id` and whose client's
+/// process is `pid` when those are given, `limit` at most.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PageAsk<'a> {
+    pub seat: SeatId,
+    pub after: Option<WindowId>,
+    pub limit: usize,
+    pub app_id: Option<&'a str>,
+    pub pid: Option<i32>,
+}
+
+/// A page of windows ([`Compositor::windows_pages`]): its windows, described, and whether more
+/// windows match after them.
+#[derive(Debug, Default)]
+pub(crate) struct WindowPage {
+    pub windows: Vec<WindowDescription>,
+    pub more: bool,
 }
 
 /// Who a client is, read once, when Yuna accepts its connection: its process, and, for a client
@@ -424,7 +458,7 @@ impl Compositor {
             config.animations,
         )?;
         for mode in config.outputs {
-            state.add_output(OWNER_SEAT, mode)?;
+            state.add_output(OWNER_SEAT, mode).map_err(output_error)?;
         }
         let handle = event_loop.handle();
         // The display is read after each dispatch, outside the event loop's callbacks, so that it
@@ -1162,17 +1196,24 @@ impl Compositor {
     }
 
     /// Adds a virtual output of `mode` to `seat`, to the right of every output, and arms its
-    /// first frame. Refused for a seat that does not exist and for a side beyond the renderer's
-    /// limit. Its global is announced at the end of the next round.
+    /// first frame. Refused for a seat that does not exist, for a side beyond the renderer's
+    /// limit and past [`MAX_OUTPUTS`](crate::MAX_OUTPUTS). Its global is announced at the end of
+    /// the next round.
+    ///
+    /// What `Command::AddOutput` does, for any seat and a whole mode, its HDR monitor included,
+    /// without the bounds an agent's seat's commands meet: for `--output`'s outputs, the
+    /// examples, MCP's `seat create`, which bounds its seat's first output itself, and the tests.
     pub fn add_output(&mut self, seat: SeatId, mode: OutputMode) -> Result<OutputId, Error> {
-        self.state.add_output(seat, mode)
+        self.state.add_output(seat, mode).map_err(output_error)
     }
 
     /// Removes `output`: its windows go to another output of its seat, its global is disabled at
     /// once and destroyed [`RETIRED_GLOBAL_LIFETIME`](crate::RETIRED_GLOBAL_LIFETIME) later on
     /// Yuna's clock. Refused for an output that does not exist, and for its seat's last one.
+    ///
+    /// What `Command::RemoveOutput` does, for an output of any seat: for the tests.
     pub fn remove_output(&mut self, output: OutputId) -> Result<(), Error> {
-        self.state.remove_output(output)
+        self.state.remove_output(output).map_err(output_error)
     }
 
     /// Gives `output` the mode `mode`, as a monitor set to another one: its size, rate, scale,
@@ -1180,8 +1221,24 @@ impl Compositor {
     /// does not exist, a side beyond the renderer's limit, and a mode the layout refuses. It
     /// keeps its top-left corner; its seat's outputs on its right move with its right edge. Its
     /// clients are told at once, its windows placed again at its next refresh.
+    ///
+    /// What `Command::ConfigureOutput` does, for an output of any seat and a whole mode, without
+    /// the bounds an agent's seat's commands meet: for the tests.
     pub fn configure_output(&mut self, output: OutputId, mode: OutputMode) -> Result<(), Error> {
-        self.state.configure_output(output, mode)
+        self.state
+            .configure_output(output, mode)
+            .map_err(output_error)
+    }
+
+    /// The default output: the mode whose values an output added takes for those
+    /// `Command::AddOutput` leaves out, as MCP's `seat create` does for its seat's first output.
+    pub(crate) fn default_output(&self) -> OutputMode {
+        self.state.default_output
+    }
+
+    /// Sets the mode of [`Compositor::default_output`]: `yuna mcp --output`'s.
+    pub(crate) fn set_default_output(&mut self, mode: OutputMode) {
+        self.state.default_output = mode;
     }
 
     /// Every output, in the order they were created.
@@ -1190,9 +1247,56 @@ impl Compositor {
     }
 
     /// Every window the layout holds, all seats together, in the order they opened: where each
-    /// is drawn now, its place as last arranged, and when its output's motion ends.
+    /// is drawn now, its place as last arranged, and when its output's motion ends. It describes
+    /// every window; [`Compositor::windows_page`] describes a page of one seat's.
     pub fn windows(&self) -> Vec<WindowDescription> {
         self.state.describe_windows()
+    }
+
+    /// A page of `seat`'s windows, described as [`Compositor::windows`] describes them: those
+    /// whose id is above `after`, in id order, whose application id is `app_id` and whose
+    /// client's process is `pid` when those are given, `limit` at most; and whether more windows
+    /// match after them
+    /// ([ADR-0183](../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
+    /// `after: None` and `limit: usize::MAX` give every window of the seat that matches.
+    ///
+    /// Its cost: one walk of the layout for every window's state, never a search of a workspace
+    /// for each; the windows, every seat's, walked in id order from `after` up to the first one
+    /// that matches past a full page, or to the last; the application id and process of a
+    /// window of `seat` read only when filtered by; and the windows it gives described, never
+    /// every window. Each output that shows a window it gives has its frame read once. Counted in
+    /// [`Counters`]' fields `…_for_pages`, which are all it changes.
+    pub fn windows_page(
+        &mut self,
+        seat: SeatId,
+        after: Option<WindowId>,
+        limit: usize,
+        app_id: Option<&str>,
+        pid: Option<i32>,
+    ) -> (Vec<WindowDescription>, bool) {
+        let ask = PageAsk {
+            seat,
+            after,
+            limit,
+            app_id,
+            pid,
+        };
+        let page = self.windows_pages(&[ask]).pop().unwrap_or_default();
+        (page.windows, page.more)
+    }
+
+    /// The pages `asks` ask for, in their order, each as [`Compositor::windows_page`] gives it,
+    /// in one walk for all of them: the layout's states read once, the windows walked once from
+    /// the lowest cursor, and each window's application id and process read once for every page
+    /// that filters by them. MCP's waiting `windows` calls are answered so, once a round.
+    pub(crate) fn windows_pages(&mut self, asks: &[PageAsk<'_>]) -> Vec<WindowPage> {
+        let (pages, read) = self.state.describe_windows_pages(asks);
+        let counters = &mut self.state.counters;
+        counters.windows_walked_for_pages += read.walked;
+        counters.window_states_read_for_pages += read.states;
+        counters.window_facts_read_for_pages += read.facts;
+        counters.windows_described_for_pages += read.described;
+        pages
     }
 
     /// Where `output`'s last frame drew each X11 override-redirect window, a menu or a tooltip,
@@ -1260,9 +1364,20 @@ impl Compositor {
     /// every output arranges the layout again at its next refresh, and what moved moves there on
     /// screen when animations are on. `CloseWindow` asks the window's client to close it: an
     /// `xdg_toplevel` is sent `close`; an X11 window `WM_DELETE_WINDOW` when it takes it, else
-    /// its X11 client is ended (`KillClient`); the window stays until its client closes it. A
-    /// refused command changes nothing and arms no refresh.
-    pub fn command(&mut self, caller: Caller, command: Command) -> Result<(), Refusal> {
+    /// its X11 client is ended (`KillClient`); the window stays until its client closes it.
+    /// `AddOutput` answers with the output it added; every other command applied answers
+    /// [`Done::Applied`]. A refused command changes nothing and arms no refresh. A caller of a
+    /// seat Yuna does not hold is refused `UnknownSeat` before anything else is checked.
+    ///
+    /// On an agent's seat, every seat but [`OWNER_SEAT`](crate::OWNER_SEAT), whoever asks, an
+    /// output's side, all outputs' pixels together and the name of every workspace a command
+    /// names are bounded
+    /// ([ADR-0183](../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)):
+    /// [`MAX_OUTPUT_SIDE`](crate::mcp::MAX_OUTPUT_SIDE),
+    /// [`MAX_OUTPUT_PIXELS`](crate::mcp::MAX_OUTPUT_PIXELS), past which an output configured is
+    /// refused only when it gains pixels, and
+    /// [`MAX_WORKSPACE_NAME`](crate::mcp::MAX_WORKSPACE_NAME).
+    pub fn command(&mut self, caller: Caller, command: Command) -> Result<Done, Refusal> {
         crate::command::run(&mut self.state, caller, command)
     }
 

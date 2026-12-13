@@ -3,18 +3,18 @@
 //! learns the tools from.
 //!
 //! Its neighbours: `arguments.rs` reads the properties each schema names, and the tests check
-//! that it reads every one (the tests in `mod.rs`); the bounds the descriptions state are `mod.rs`'s.
+//! that it reads every one (the tests in `mod.rs`); the bounds the descriptions state are `mod.rs`'s,
+//! and the dispatch's (`crate::command`) for those on what an agent's seat asks.
 
 use serde_json::{Value, json};
 
 use super::{
     DEFAULT_CLIPBOARD_BYTES, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES, MAX_FRAMES_PER_REPLY,
-    MAX_LOG_READ, MAX_RECORDS_PER_REPLY, MAX_WAIT, MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME,
-    TEXT_TYPES,
+    MAX_LOG_READ, MAX_RECORDS_PER_REPLY, MAX_WAIT, MAX_WINDOWS_PER_PAGE, TEXT_TYPES,
 };
+use crate::command::{MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE, MAX_WORKSPACE_NAME};
 use crate::mcp::accessibility::MAX_NODES;
 use crate::mcp::events::Kind;
-use crate::mcp::outputs::{MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE};
 use crate::mcp::stdio::MAX_LINE;
 use crate::rest::{Cause, Source};
 use crate::{CLIPBOARD_TIMEOUT, KEPT_COMMITS, KEPT_FRAMES, KEPT_INPUTS, MAX_LAYOUT_NAME};

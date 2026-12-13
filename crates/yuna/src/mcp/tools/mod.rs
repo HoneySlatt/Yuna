@@ -78,13 +78,6 @@ pub const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
 /// `\uXXXX`, 6 bytes, and one of 4 bytes as two of them, 12: three times its length at most.
 pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 256 << 10;
 
-/// The most bytes of a workspace's name an agent gives, in UTF-8: 256, as a keyboard layout's
-/// name ([`MAX_LAYOUT_NAME`](crate::MAX_LAYOUT_NAME)), more than a person reads at a glance.
-/// `windows`, `workspaces` and `seat list` repeat a workspace's name for each window or
-/// workspace that has it, up to thousands in one reply: a name bounded by a request's line
-/// alone, 1 MiB, would make one reply gigabytes.
-pub const MAX_WORKSPACE_NAME: usize = 256;
-
 /// How many bytes of data `clipboard get` gives by default: 64 KiB, more than a text copied by
 /// hand, small beside a model's context.
 pub const DEFAULT_CLIPBOARD_BYTES: usize = 64 << 10;

@@ -91,7 +91,7 @@ impl Server {
                 vrr_min,
                 hdr,
             } => match self.mode_of(width, height, rate, scale, vrr_min, hdr) {
-                Ok(mode) => match self.check_output_size(&mode, None) {
+                Ok(mode) => match self.check_output_size(&mode) {
                     Ok(()) => self.create_seat(mode),
                     Err(failed) => failed,
                 },

@@ -419,6 +419,7 @@ fn check_clients(clients: &mut Clients) -> Result<(), String> {
 fn give(compositor: &mut Compositor, what: &str, command: Command) -> Result<(), String> {
     compositor
         .command(Caller::on_seat(OWNER_SEAT), command)
+        .map(|_| ())
         .map_err(|e| format!("{what}: the layout refused: {e}"))
 }
 

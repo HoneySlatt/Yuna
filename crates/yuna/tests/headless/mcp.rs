@@ -1944,8 +1944,9 @@ fn a_workspaces_name_past_its_bound_is_refused_wherever_it_is_named() {
 /// `MAX_OUTPUT_PIXELS` at most, the pixels of 16 outputs at 3840 × 2160: a mode past either,
 /// made by `seat create` or `outputs create` or given by `outputs configure`, is refused plainly
 /// before anything is made or changed. A side at the bound is taken, and an output configured is
-/// counted with its new mode alone. The pixels' bound itself is checked to the pixel by
-/// `outputs.rs`'s tests, which allocate nothing: here, one output of 8,192 × 8,192 costs 256 MiB.
+/// counted with its new mode alone. The pixels' bound itself is checked to the pixel by the
+/// dispatch's tests (`src/command.rs`), which allocate nothing: here, one output of
+/// 8,192 × 8,192 costs 256 MiB.
 #[test]
 fn an_output_past_its_side_or_the_pixels_of_16_4k_outputs_is_refused() {
     let mut mcp = Mcp::new(ClockMode::Manual);

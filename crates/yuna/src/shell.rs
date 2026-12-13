@@ -24,6 +24,7 @@
 //! `activation.rs`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Bound;
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -49,7 +50,7 @@ use yuna_types::{OutputId, Rect, Size, WindowId, WindowShell};
 
 use crate::activation::TokenOrigin;
 use crate::command::refusal;
-use crate::compositor::WindowDescription;
+use crate::compositor::{PageAsk, WindowDescription, WindowPage};
 use crate::frames::{HiddenWait, waits_for_frame};
 use crate::rest::DrawCause;
 use crate::seats::seat_of_surface;
@@ -317,12 +318,66 @@ pub(crate) fn refuse_second_role(role: &impl Resource) {
     }
 }
 
-/// An output as [`State::describe_windows`] reads it: where its frame draws each window now, each
-/// window's place, and when its motion ends.
+/// An output as the descriptions of windows read it (`State::describe_window`): where its frame
+/// draws each window now, each window's place, and when its motion ends.
 struct OutputNow {
     drawn: HashMap<WindowId, Rect>,
     places: HashMap<WindowId, Rect>,
     motion_ends: Option<Duration>,
+}
+
+/// The outputs the descriptions of windows read, each once, when a window it shows is first
+/// described; none for an output Yuna no longer holds.
+#[derive(Default)]
+struct OutputsNow(HashMap<OutputId, Option<OutputNow>>);
+
+/// What a walk for pages of windows read (`State::describe_windows_pages`), which
+/// [`Counters`](crate::Counters) adds up.
+#[derive(Debug, Default)]
+pub(crate) struct PagesRead {
+    /// The windows walked in id order, every seat's.
+    pub walked: u64,
+    /// The window states read from the layout, in its one walk: every window's.
+    pub states: u64,
+    /// The windows whose application id or process a page's filters read.
+    pub facts: u64,
+    /// The windows the pages described: those they give.
+    pub described: u64,
+}
+
+/// A window's application id and process as the filters of pages compare them: each read the
+/// first time a filter asks for it, then kept for every other page, and nothing else of the
+/// window read.
+#[derive(Default)]
+struct FilterFacts {
+    app_id: Option<Option<String>>,
+    pid: Option<Option<i32>>,
+}
+
+impl FilterFacts {
+    /// Whether the window of `toplevel` passes the filters of `ask`.
+    fn pass(&mut self, state: &State, toplevel: &Toplevel, ask: &PageAsk<'_>) -> bool {
+        if let Some(app_id) = ask.app_id {
+            let own = self
+                .app_id
+                .get_or_insert_with(|| state.window_app_id(toplevel));
+            if own.as_deref() != Some(app_id) {
+                return false;
+            }
+        }
+        if let Some(pid) = ask.pid {
+            let own = *self.pid.get_or_insert_with(|| state.window_pid(toplevel));
+            if own != Some(pid) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether a filter read anything of the window.
+    fn read_any(&self) -> bool {
+        self.app_id.is_some() || self.pid.is_some()
+    }
 }
 
 /// Whether `surface` has a buffer: what a window shows, and maps at.
@@ -464,6 +519,7 @@ impl State {
         }
         self.next_window_id += 1;
         self.windows.insert(window, root.id());
+        self.window_ids.insert(window);
         self.events.window_opened(window, seat_of_surface(root));
         if let Some(owner) = &owner {
             *self.window_counts.entry(owner.clone()).or_default() += 1;
@@ -630,6 +686,7 @@ impl State {
         toplevel.size_asked = None;
         toplevel.opening = None;
         self.windows.remove(&window);
+        self.window_ids.remove(&window);
         // Neither shown nor refused, it gets no callbacks until it opens again.
         self.hidden_window_stops_waiting(root);
         // Read now, while its toplevel lives, if no build told it opened: the build tells it
@@ -816,16 +873,169 @@ impl State {
     /// its place.
     pub(crate) fn describe_windows(&self) -> Vec<WindowDescription> {
         let now = self.clock.now();
-        // Each output's frame now, as hit tests read it, and its places, read once for all its
-        // windows.
-        let outputs: HashMap<OutputId, OutputNow> = self
-            .outputs
+        let mut outputs = OutputsNow::default();
+        // Every window's state in one walk of the layout, not one search of a workspace each.
+        let mut states: HashMap<WindowId, WindowInfo> =
+            self.layout.window_states().into_iter().collect();
+        // The ids in order are the order windows opened in.
+        self.window_ids
             .iter()
-            .map(|output| {
+            .filter_map(|&window| {
+                let toplevel = self.toplevel_of_window(window)?;
+                let info = states.remove(&window)?;
+                let facts = self.window_facts(toplevel);
+                Some(self.describe_window(window, toplevel, facts, info, &mut outputs, now))
+            })
+            .collect()
+    }
+
+    /// The pages `asks` ask for (`Compositor::windows_pages`), in their order, each window
+    /// described as [`State::describe_windows`] describes it, and what the walk read for them.
+    ///
+    /// One walk serves every page. The layout's window states are read once, every window's
+    /// (`Layout::window_states`), never a search of a workspace for each window. The windows are
+    /// walked in id order from the lowest cursor, until each page is full and has met one more
+    /// window that it takes, or none is left: a page knows whether more windows match after it
+    /// without describing them. A window's application id and process are read only when a page
+    /// of its seat filters by them, once for every page, and nothing else of it, its title least.
+    /// The windows the pages give are the only ones described.
+    pub(crate) fn describe_windows_pages(
+        &self,
+        asks: &[PageAsk<'_>],
+    ) -> (Vec<WindowPage>, PagesRead) {
+        let mut read = PagesRead::default();
+        if asks.is_empty() {
+            return (Vec::new(), read);
+        }
+        let states: HashMap<WindowId, WindowInfo> =
+            self.layout.window_states().into_iter().collect();
+        read.states = states.len() as u64;
+        let mut listed: Vec<Vec<WindowId>> = vec![Vec::new(); asks.len()];
+        let mut more = vec![false; asks.len()];
+        let mut open = asks.len();
+        // `None`, a page from the first window, is the lowest cursor.
+        let from = asks.iter().map(|ask| ask.after).min().flatten();
+        let walk = self.window_ids.range((
+            from.map_or(Bound::Unbounded, Bound::Excluded),
+            Bound::Unbounded,
+        ));
+        for &window in walk {
+            if open == 0 {
+                break;
+            }
+            read.walked += 1;
+            let (Some(info), Some(toplevel)) =
+                (states.get(&window), self.toplevel_of_window(window))
+            else {
+                continue;
+            };
+            let mut facts = FilterFacts::default();
+            for (index, ask) in asks.iter().enumerate() {
+                let looking = !more[index]
+                    && ask.seat == info.seat
+                    && ask.after.is_none_or(|after| window > after);
+                if !looking || !facts.pass(self, toplevel, ask) {
+                    continue;
+                }
+                if listed[index].len() < ask.limit {
+                    listed[index].push(window);
+                } else {
+                    more[index] = true;
+                    open -= 1;
+                }
+            }
+            read.facts += u64::from(facts.read_any());
+        }
+        let now = self.clock.now();
+        let mut outputs = OutputsNow::default();
+        let pages = listed
+            .into_iter()
+            .zip(more)
+            .map(|(listed, more)| {
+                let windows: Vec<WindowDescription> = listed
+                    .into_iter()
+                    .filter_map(|window| {
+                        let toplevel = self.toplevel_of_window(window)?;
+                        // Cloned: two pages may give the same window.
+                        let info = states.get(&window)?.clone();
+                        let facts = self.window_facts(toplevel);
+                        Some(self.describe_window(window, toplevel, facts, info, &mut outputs, now))
+                    })
+                    .collect();
+                read.described += windows.len() as u64;
+                WindowPage { windows, more }
+            })
+            .collect();
+        (pages, read)
+    }
+
+    /// The record of `window`, one the layout holds.
+    fn toplevel_of_window(&self, window: WindowId) -> Option<&Toplevel> {
+        self.toplevels.get(self.windows.get(&window)?)
+    }
+
+    /// `window`, whose record is `toplevel`, as it says of itself (`facts`) and as the layout
+    /// holds it (`info`): where its output's frame draws it at `now`, and its place there, that
+    /// output read from `outputs`, and into it the first time.
+    fn describe_window(
+        &self,
+        window: WindowId,
+        toplevel: &Toplevel,
+        facts: WindowFacts,
+        info: WindowInfo,
+        outputs: &mut OutputsNow,
+        now: Duration,
+    ) -> WindowDescription {
+        let WindowFacts {
+            shell,
+            app_id,
+            title,
+            pid,
+        } = facts;
+        // A minimised window is on no output, before the arrangement that tells it so.
+        let shown_on = toplevel.shown_on.filter(|_| !info.minimised);
+        let on_output = shown_on.and_then(|output| self.output_now(output, outputs, now));
+        let rect = on_output.and_then(|output| output.drawn.get(&window).copied());
+        let place = on_output.and_then(|output| output.places.get(&window).copied());
+        let motion_ends = on_output.and_then(|output| output.motion_ends);
+        WindowDescription {
+            id: window,
+            shell,
+            app_id,
+            title,
+            pid,
+            seat: info.seat,
+            output: shown_on,
+            workspace: info.workspace,
+            rect,
+            place,
+            motion_ends,
+            focused: self.layout.focused(info.seat) == Some(window),
+            floating: info.floating,
+            fullscreen: info.fullscreen,
+            minimised: info.minimised,
+            unresponsive: toplevel.x11().is_some_and(|x11| self.x11_unresponsive(x11)),
+        }
+    }
+
+    /// Output `id` at `now`, as hit tests read it, from `outputs`, read into it the first time:
+    /// where its frame draws each window and each window's place, read once for all its windows.
+    /// None for an output Yuna no longer holds.
+    fn output_now<'a>(
+        &self,
+        id: OutputId,
+        outputs: &'a mut OutputsNow,
+        now: Duration,
+    ) -> Option<&'a OutputNow> {
+        outputs
+            .0
+            .entry(id)
+            .or_insert_with(|| {
+                let output = self.outputs.iter().find(|output| output.id == id)?;
                 let at = output.motion_read_at(now);
                 let drawn = self
                     .motion
-                    .frame(output.id, at)
+                    .frame(id, at)
                     .windows
                     .iter()
                     .map(|drawn| (drawn.window, drawn.rect))
@@ -835,60 +1045,13 @@ impl State {
                     .iter()
                     .map(|placed| (placed.window, placed.rect))
                     .collect();
-                let motion_ends = self.motion.end(output.id, at);
-                (
-                    output.id,
-                    OutputNow {
-                        drawn,
-                        places,
-                        motion_ends,
-                    },
-                )
-            })
-            .collect();
-        // Every window's state in one walk of the layout, not one search of a workspace each.
-        let mut states: HashMap<WindowId, WindowInfo> =
-            self.layout.window_states().into_iter().collect();
-        let mut windows: Vec<WindowDescription> = self
-            .windows
-            .iter()
-            .filter_map(|(&window, surface)| {
-                let toplevel = self.toplevels.get(surface)?;
-                let info = states.remove(&window)?;
-                let WindowFacts {
-                    shell,
-                    app_id,
-                    title,
-                    pid,
-                } = self.window_facts(toplevel);
-                // A minimised window is on no output, before the arrangement that tells it so.
-                let shown_on = toplevel.shown_on.filter(|_| !info.minimised);
-                let on_output = shown_on.and_then(|output| outputs.get(&output));
-                let rect = on_output.and_then(|output| output.drawn.get(&window).copied());
-                let place = on_output.and_then(|output| output.places.get(&window).copied());
-                let motion_ends = on_output.and_then(|output| output.motion_ends);
-                Some(WindowDescription {
-                    id: window,
-                    shell,
-                    app_id,
-                    title,
-                    pid,
-                    seat: info.seat,
-                    output: shown_on,
-                    workspace: info.workspace,
-                    rect,
-                    place,
-                    motion_ends,
-                    focused: self.layout.focused(info.seat) == Some(window),
-                    floating: info.floating,
-                    fullscreen: info.fullscreen,
-                    minimised: info.minimised,
-                    unresponsive: toplevel.x11().is_some_and(|x11| self.x11_unresponsive(x11)),
+                Some(OutputNow {
+                    drawn,
+                    places,
+                    motion_ends: self.motion.end(id, at),
                 })
             })
-            .collect();
-        windows.sort_by_key(|description| description.id);
-        windows
+            .as_ref()
     }
 
     /// What the window of `toplevel` says of itself now: its shell, application id, title, and
@@ -916,16 +1079,42 @@ impl State {
                 })
                 .unwrap_or_default()
         });
-        let pid = root
-            .client()
-            .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .map(|credentials| credentials.pid);
         WindowFacts {
             shell: WindowShell::Xdg,
             app_id,
             title,
-            pid,
+            pid: self.client_pid(root),
         }
+    }
+
+    /// The application id of the window of `toplevel`, as [`State::window_facts`] gives it,
+    /// without its other facts: an xdg-shell window's title is not read. An X11 window's is read
+    /// from Yuna's record of it with its title (`X11Windows::describe`).
+    fn window_app_id(&self, toplevel: &Toplevel) -> Option<String> {
+        if let Some(x11) = toplevel.x11() {
+            return self.x11.describe(x11).0;
+        }
+        with_states(toplevel.wl_surface(), |states| {
+            let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+            let data = data.lock().unwrap_or_else(PoisonError::into_inner);
+            data.app_id.clone()
+        })
+    }
+
+    /// The process of the window of `toplevel`'s client, as [`State::window_facts`] gives it,
+    /// without its other facts.
+    fn window_pid(&self, toplevel: &Toplevel) -> Option<i32> {
+        match toplevel.x11() {
+            Some(x11) => self.x11.describe(x11).2,
+            None => self.client_pid(toplevel.wl_surface()),
+        }
+    }
+
+    /// The process of `root`'s Wayland client, as the kernel gives it for the client's socket.
+    fn client_pid(&self, root: &WlSurface) -> Option<i32> {
+        root.client()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .map(|credentials| credentials.pid)
     }
 
     fn window_of(&self, surface: &ToplevelSurface) -> Option<WindowId> {
@@ -1079,7 +1268,8 @@ impl State {
     }
 
     /// Checks that the layout and the shell agree, for tests: each window Yuna gave an id holds
-    /// it in the layout exactly while a live toplevel holds it; each output's workspaces hold
+    /// it in the layout exactly while a live toplevel holds it, and the ids in order
+    /// (`State::window_ids`) are those windows' alone; each output's workspaces hold
     /// only such windows; each toplevel Yuna keeps is alive and belongs to a client the display
     /// still serves; a toplevel with a window has a buffer the layout did not refuse, and a
     /// configured toplevel, or an X11 window X11 maps, with such a buffer has a window; the windows
@@ -1108,6 +1298,16 @@ impl State {
             if self.layout.seat_of_window(window).is_none() {
                 return Err(format!("window {} is not in the layout", window.0));
             }
+            if !self.window_ids.contains(&window) {
+                return Err(format!("window {} is not among the ids in order", window.0));
+            }
+        }
+        if self.window_ids.len() != self.windows.len() {
+            return Err(format!(
+                "{} ids in order for {} windows",
+                self.window_ids.len(),
+                self.windows.len()
+            ));
         }
         for (surface, toplevel) in &self.toplevels {
             let alive = match &toplevel.shell {

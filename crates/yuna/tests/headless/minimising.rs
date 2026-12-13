@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use yuna::{Compositor, OWNER_SEAT, OutputMode, WindowDescription};
-use yuna_ipc::{Caller, Command, Refusal};
+use yuna_ipc::{Caller, Command, Done, Refusal};
 use yuna_types::{SeatId, WindowId};
 
 use crate::client::{Client, State};
@@ -418,7 +418,7 @@ fn minimise_with_no_window_minimises_the_focused_one_and_refusals_arm_nothing() 
     let counters = compositor.counters();
     assert_eq!(
         compositor.command(caller, Command::Minimise(Some(second_id))),
-        Ok(())
+        Ok(Done::Applied)
     );
     assert_eq!(compositor.next_deadline(), None, "minimised already");
     assert_eq!(compositor.counters().configures, counters.configures);

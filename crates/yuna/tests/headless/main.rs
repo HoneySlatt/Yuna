@@ -33,6 +33,7 @@ mod minimising;
 mod misbehaving;
 mod motion;
 mod motion_pacing;
+mod output_commands;
 mod outputs;
 mod popups;
 mod protocols;

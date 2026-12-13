@@ -18,6 +18,7 @@ use smithay::wayland::presentation::Refresh;
 use wayland_server::Resource;
 use wayland_server::backend::GlobalId;
 use wayland_server::protocol::wl_surface::WlSurface;
+use yuna_ipc::Refusal;
 use yuna_layout::{OutputConfig, Placed};
 use yuna_motion::{Change, Drawn};
 use yuna_types::{OutputId, Point, Rect, SeatId, WindowId};
@@ -367,20 +368,24 @@ impl VirtualOutput {
 
 impl State {
     /// Creates a virtual output of `seat` to the right of every output, and arms its first
-    /// frame. Refused, with nothing created, for a seat that does not exist, a side beyond the
-    /// renderer's `GL_MAX_RENDERBUFFER_SIZE`, and past [`MAX_OUTPUTS`].
-    pub(crate) fn add_output(&mut self, seat: SeatId, mode: OutputMode) -> Result<OutputId, Error> {
+    /// frame. Refused, with nothing created and no id spent, for a seat that does not exist, a
+    /// side beyond the renderer's `GL_MAX_RENDERBUFFER_SIZE`, past [`MAX_OUTPUTS`], for a buffer
+    /// the renderer cannot make, and for a mode the layout refuses.
+    pub(crate) fn add_output(
+        &mut self,
+        seat: SeatId,
+        mode: OutputMode,
+    ) -> Result<OutputId, Refusal> {
         if self.seat(seat).is_none() {
-            return Err(Error::Refused(format!("no seat {}", seat.0)));
+            return Err(Refusal::UnknownSeat(seat));
         }
         if self.outputs.len() >= MAX_OUTPUTS {
-            return Err(Error::Refused(format!(
-                "Yuna has {MAX_OUTPUTS} outputs already, the most it keeps"
-            )));
+            return Err(Refusal::TooManyOutputs(MAX_OUTPUTS));
         }
         self.check_renderer_limit(mode)?;
-        let buffer = crate::render::create_buffer(&mut self.renderer, mode.width(), mode.height())?;
-        let id = self.take_output_id();
+        let buffer = crate::render::create_buffer(&mut self.renderer, mode.width(), mode.height())
+            .map_err(renderer_failed)?;
+        let id = self.next_output_id();
         let right_edge = self
             .outputs
             .iter()
@@ -395,17 +400,13 @@ impl State {
             physical_height: mode.height(),
             scale: mode.scale(),
         };
-        self.layout.add_output(seat, id, config).map_err(|e| {
-            Error::InvalidOutput(InvalidOutput(format!(
-                "the layout refuses it: {}",
-                refusal(e)
-            )))
-        })?;
+        self.layout
+            .add_output(seat, id, config)
+            .map_err(|e| Refusal::OutputRefusedByLayout(Box::new(refusal(e))))?;
+        // Taken once the layout holds it: an output refused before spends no id.
+        self.take_output_id();
         self.events.output_changed(id);
-        let rect = self
-            .layout
-            .output_rect(id)
-            .map_err(|e| Error::Layout(refusal(e).to_string()))?;
+        let rect = self.layout.output_rect(id).map_err(refusal)?;
         let output = Output::new(
             format!("HEADLESS-{}", id.0),
             PhysicalProperties {
@@ -499,14 +500,14 @@ impl State {
 
 impl State {
     /// Refuses a mode wider or taller than the renderer's `GL_MAX_RENDERBUFFER_SIZE`.
-    fn check_renderer_limit(&self, mode: OutputMode) -> Result<(), Error> {
+    fn check_renderer_limit(&self, mode: OutputMode) -> Result<(), Refusal> {
         let limit = self.max_output_side;
         if mode.width() > limit || mode.height() > limit {
-            return Err(Error::InvalidOutput(InvalidOutput(format!(
-                "an output of {} × {} pixels is larger than the renderer's limit of {limit}",
-                mode.width(),
-                mode.height()
-            ))));
+            return Err(Refusal::OutputPastRendererLimit {
+                width: mode.width(),
+                height: mode.height(),
+                limit,
+            });
         }
         Ok(())
     }
@@ -537,10 +538,12 @@ impl State {
     /// window keeps XWayland's scale, fixed for its life
     /// ([ADR-0068](../../../docs/adr/0068-x11-windows-drawn-by-yuna-through-an-area-filter.md)):
     /// it is placed again in X11 pixels and drawn at the output's new scale over that one.
-    pub(crate) fn configure_output(&mut self, id: OutputId, mode: OutputMode) -> Result<(), Error> {
-        let index = self
-            .output_index(id)
-            .ok_or_else(|| Error::Refused(format!("no output {}", id.0)))?;
+    pub(crate) fn configure_output(
+        &mut self,
+        id: OutputId,
+        mode: OutputMode,
+    ) -> Result<(), Refusal> {
+        let index = self.output_index(id).ok_or(Refusal::UnknownOutput(id))?;
         let old = self.outputs[index].mode;
         if mode == old {
             return Ok(());
@@ -552,22 +555,16 @@ impl State {
             != (old.refresh_millihertz(), old.vrr_min_millihertz());
         // Made before anything changes: a renderer that cannot make it refuses the change.
         let buffer = if resized {
-            Some(crate::render::create_buffer(
-                &mut self.renderer,
-                mode.width(),
-                mode.height(),
-            )?)
+            Some(
+                crate::render::create_buffer(&mut self.renderer, mode.width(), mode.height())
+                    .map_err(renderer_failed)?,
+            )
         } else {
             None
         };
         self.layout
             .configure_output(id, mode.width(), mode.height(), mode.scale())
-            .map_err(|e| {
-                Error::InvalidOutput(InvalidOutput(format!(
-                    "the layout refuses it: {}",
-                    refusal(e)
-                )))
-            })?;
+            .map_err(|e| Refusal::OutputRefusedByLayout(Box::new(refusal(e))))?;
         // Nothing is refused from here.
         self.events.output_changed(id);
         let now = self.clock.now();
@@ -688,16 +685,11 @@ impl State {
     /// workspaces ([`Layout::remove_output`](yuna_layout::Layout::remove_output)). Refused for an
     /// unknown output, and for its seat's last one: a seat keeps one while it lives, so that its
     /// windows have somewhere to show. See [`State::drop_output`].
-    pub(crate) fn remove_output(&mut self, id: OutputId) -> Result<(), Error> {
-        let index = self
-            .output_index(id)
-            .ok_or_else(|| Error::Refused(format!("no output {}", id.0)))?;
+    pub(crate) fn remove_output(&mut self, id: OutputId) -> Result<(), Refusal> {
+        let index = self.output_index(id).ok_or(Refusal::UnknownOutput(id))?;
         let seat = self.outputs[index].seat;
         if self.layout.outputs(seat).map_or(0, |outputs| outputs.len()) <= 1 {
-            return Err(Error::Refused(format!(
-                "output {} is its seat's last one, and a seat keeps one while it lives",
-                id.0
-            )));
+            return Err(Refusal::LastOutputOfSeat(id));
         }
         self.drop_output(index);
         Ok(())
@@ -778,12 +770,42 @@ impl State {
 
 /// The most outputs a compositor keeps. Each costs its buffer, 4 bytes a pixel: about 33 MB at
 /// 3840 × 2160, but 1 GiB at 16,384 × 16,384, llvmpipe's limit on a side, so that the count
-/// alone bounds nothing. An agent creates outputs through MCP, which bounds their size as well:
-/// a side of [`MAX_OUTPUT_SIDE`](crate::mcp::MAX_OUTPUT_SIDE), and the pixels of 16 outputs at
-/// 3840 × 2160 for all of them together ([`MAX_OUTPUT_PIXELS`](crate::mcp::MAX_OUTPUT_PIXELS)),
-/// about 530 MB of buffers. The outputs of `--output` and of Yuna's library are bounded by this
-/// count and the renderer's limit alone.
+/// alone bounds nothing. The commands of an agent's seat, through MCP or any other way, bound
+/// their size as well: a side of [`MAX_OUTPUT_SIDE`](crate::mcp::MAX_OUTPUT_SIDE), and the pixels
+/// of 16 outputs at 3840 × 2160 for all of them together
+/// ([`MAX_OUTPUT_PIXELS`](crate::mcp::MAX_OUTPUT_PIXELS)), about 530 MB of buffers. The outputs
+/// of `--output`, of the owner's seat's commands and of Yuna's library's methods are bounded by
+/// this count and the renderer's limit alone.
 pub const MAX_OUTPUTS: usize = 16;
+
+/// The error the library's methods on outputs give for `refusal` (`Compositor::add_output`,
+/// `configure_output`, `remove_output`, and `Compositor::new` for `--output`'s), as they gave it
+/// before the commands had their refusals: its text the refusal's, an invalid output for a mode
+/// refused where the output is made, and the renderer's error for a buffer it cannot make.
+pub(crate) fn output_error(refusal: Refusal) -> Error {
+    match refusal {
+        Refusal::OutputPastRendererLimit { .. } | Refusal::OutputRefusedByLayout(_) => {
+            // The refusal's sentence starts with the words the error's text adds before an
+            // invalid output's reason (`Error`'s `Display`): the reason is what follows them,
+            // and the tests check both texts agree.
+            let sentence = refusal.to_string();
+            let reason = sentence
+                .strip_prefix("invalid output: ")
+                .unwrap_or(&sentence);
+            Error::InvalidOutput(InvalidOutput(reason.to_owned()))
+        }
+        Refusal::RendererFailed(reason) => Error::Renderer(reason),
+        refusal => Error::Refused(refusal.to_string()),
+    }
+}
+
+/// The refusal for a buffer the renderer could not make: its reason, `Error::Renderer`'s.
+fn renderer_failed(error: Error) -> Refusal {
+    match error {
+        Error::Renderer(reason) => Refusal::RendererFailed(reason),
+        other => Refusal::RendererFailed(other.to_string()),
+    }
+}
 
 /// How long the global of a removed output stays, disabled, before it is destroyed: a client
 /// that asked to bind it before it was told of its removal must not be ended for it, as it
@@ -977,6 +999,45 @@ impl Boundaries {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The library's methods on outputs give the text a command's refusal gives, for every
+    /// refusal those methods make: MCP's `seat create`, which calls them, says what `outputs`
+    /// says. A mode refused where the output is made stays an invalid output, a buffer not made
+    /// the renderer's error.
+    #[test]
+    fn an_outputs_error_says_what_its_refusal_says() {
+        let refusals = [
+            Refusal::UnknownSeat(SeatId(3)),
+            Refusal::UnknownOutput(OutputId(2)),
+            Refusal::TooManyOutputs(MAX_OUTPUTS),
+            Refusal::LastOutputOfSeat(OutputId(2)),
+            Refusal::OutputPastRendererLimit {
+                width: 20_000,
+                height: 1,
+                limit: 16_384,
+            },
+            Refusal::OutputRefusedByLayout(Box::new(Refusal::InvalidValue)),
+            Refusal::RendererFailed("cannot allocate an output's buffer: none left".to_owned()),
+        ];
+        for refused in refusals {
+            let error = output_error(refused.clone());
+            assert_eq!(error.to_string(), refused.to_string(), "{refused:?}");
+            let invalid = matches!(
+                refused,
+                Refusal::OutputPastRendererLimit { .. } | Refusal::OutputRefusedByLayout(_)
+            );
+            assert_eq!(
+                matches!(error, Error::InvalidOutput(_)),
+                invalid,
+                "{refused:?}"
+            );
+            assert_eq!(
+                matches!(error, Error::Renderer(_)),
+                matches!(refused, Refusal::RendererFailed(_)),
+                "{refused:?}"
+            );
+        }
+    }
 
     #[test]
     fn modes_out_of_range_are_refused() {

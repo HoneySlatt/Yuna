@@ -398,28 +398,40 @@ X11 window `WM_DELETE_WINDOW`, else its X11 client is ended.
 
 ### A command
 
-A caller (a test, MCP's `workspaces` tool, later key bindings and Hollow) asks
-`Compositor::command(Caller, Command)` with `yuna-ipc`'s types
-([ADR-0146](adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md));
-[`command.rs`](../crates/yuna/src/command.rs) answers it:
+A caller (a test, MCP's `outputs` and `workspaces` tools, later the IPC's socket, key bindings and
+Hollow) asks `Compositor::command(Caller, Command)` with `yuna-ipc`'s types
+([ADR-0146](adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md),
+[ADR-0183](adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md));
+[`command.rs`](../crates/yuna/src/command.rs) answers it with `Done`, or with a `Refusal` that
+changed nothing:
 
-1. A window or an output the command names (`Command::window`, `Command::output`) must be the
+1. The caller's seat must be one Yuna holds: `UnknownSeat` otherwise, before any other check.
+2. On an agent's seat, every seat but the owner's, the name of a workspace the command names
+   (`Command::workspace`), a special one included, is `MAX_WORKSPACE_NAME` bytes at most:
+   `WorkspaceNamePastBound` otherwise, whatever else the command names.
+3. A window or an output the command names (`Command::window`, `Command::output`) must be the
    caller's seat's: any other, another seat's or none, is refused with `WindowNotOnSeat` or
    `OutputNotOnSeat`, alike, so that an agent neither reaches nor learns of another seat's.
-2. A window given as none is the one the caller's seat focuses: `NoFocusedWindow` when none is.
-3. `CloseWindow` asks the window's client to close it
+4. A window given as none is the one the caller's seat focuses: `NoFocusedWindow` when none is.
+5. `CloseWindow` asks the window's client to close it
    ([A window's life](#a-windows-life)); `Minimise` takes the path of a client's own minimising,
    `State::minimise_window`, so that a window minimises one way whoever asks; `SetFloatingSize`
    is the layout's ask and a configure owed to the window, `State::set_floating_size`, so that a
-   window asked that size already still has a configure to answer; every other command becomes
-   the layout's operations for the caller's seat, and the layout's refusal becomes a `Refusal` in
-   its own words.
-4. A command that changed the layout arms every output's next refresh, animated; a refused one
-   arms nothing.
+   window asked that size already still has a configure to answer. `AddOutput`,
+   `ConfigureOutput` and `RemoveOutput` read the output's values from the command's
+   `OutputSettings`, each left out the default output's for an output added and the output's own
+   for one configured; on an agent's seat they meet the bounds on its outputs
+   ([Outputs](#outputs)); then the output is made, changed or removed. Every other command
+   becomes the layout's operations for the caller's seat, and the layout's refusal becomes a
+   `Refusal` in its own words.
+6. `AddOutput` answers `Done::OutputAdded` with the new output's id, every other command applied
+   `Done::Applied`. A command that changed the layout arms every output's next refresh,
+   animated; a refused one arms nothing.
 
-A command added is a variant in `yuna-ipc`, its window and output in `Command::window` and
-`Command::output`, whose matches list every variant so that the compiler asks for them, and its
-dispatch here, with its story in `tests/headless/commands.rs`.
+A command added is a variant in `yuna-ipc`, its window, output and workspace in
+`Command::window`, `Command::output` and `Command::workspace`, whose matches list every variant so
+that the compiler asks for them, and its dispatch here, with its story in
+`tests/headless/commands.rs`, or `output_commands.rs` for the outputs and the agents' bounds.
 
 ### The compositor's events
 
@@ -476,18 +488,30 @@ parent through `xdg_toplevel.set_parent`; the modal hint is read, and nothing us
 Virtual outputs ([`output.rs`](../crates/yuna/src/output.rs),
 [ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)) have any size,
 rate and scale, and no monitor. Each belongs to one seat. A compositor keeps `MAX_OUTPUTS` at
-most; through MCP, an output's side and all outputs' pixels
-are bounded too (`mcp/outputs.rs`).
+most, every seat's together. A caller adds, changes and removes them by commands
+([A command](#a-command)); `Compositor::add_output`, `configure_output` and `remove_output` do
+the same for any seat and a whole mode, for `--output`'s outputs, MCP's `seat create`, the
+examples and the tests.
 
-- **Added** (`Compositor::add_output`): to the right of every output. Its first frame is armed,
-  and its global announced at the round's end.
-- **Changed** (`Compositor::configure_output`, MCP's `outputs configure`): applied whole, or
+On an agent's seat, through MCP or any other caller, the dispatch bounds what its commands ask
+([ADR-0183](adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)): an
+output's side to `MAX_OUTPUT_SIDE`, and all of Yuna's outputs, every seat's, to
+`MAX_OUTPUT_PIXELS` together, the pixels of 16 outputs at 3840 × 2160. The owner's outputs are
+bounded by the count and the renderer's limit alone, and may pass the pixels' bound: past it, an
+agent's output configured is refused only when it gains pixels, so that a change of rate or a
+smaller size is still taken. MCP's `seat create` bounds its seat's first output with the same
+check.
+
+- **Added** (`Command::AddOutput`): to the right of every output. Its first frame is armed,
+  and its global announced at the round's end. An output refused, by the renderer or the
+  layout, spends no id.
+- **Changed** (`Command::ConfigureOutput`, MCP's `outputs configure`): applied whole, or
   refused with nothing changed, as a monitor set to another mode
   ([ADR-0090](adr/0090-an-outputs-mode-and-scale-changed-whole-through-mcp.md),
   [ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
   item 7). `State::configure_output` lists what follows: the layout's places, the buffer, the
   refresh timing, the colours, what clients and surfaces are told, the captures.
-- **Removed** (`Compositor::remove_output`), unless it is its seat's last: its workspaces go to
+- **Removed** (`Command::RemoveOutput`), unless it is its seat's last: its workspaces go to
   another output of its seat. Its surfaces leave it, its held feedback is discarded, its deadlines
   are disarmed, and its captures fail (`State::drop_output`). Its global is disabled at once and
   destroyed `RETIRED_GLOBAL_LIFETIME` later, so that a client that bound it late is not ended for
@@ -871,7 +895,8 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
 - **Bounds.** A line over `MAX_LINE` ends the connection. While `MAX_QUEUED_OUTPUT` of replies
   wait, no further request is read, and a waiting call's answer is held until the client reads.
   `windows` gives pages of `MAX_WINDOWS_PER_PAGE` windows when asked, by window id. What an
-  agent may ask is bounded ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md)).
+  agent may ask is bounded ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md),
+  [ADR-0183](adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
 - **Stopping.** When its input closes, or at SIGTERM or SIGINT, Yuna ends every process under it
   while it still serves their clients: each seat's programs through their init, SIGTERM then the
   init's end `END_GRACE` later; Xwayland, the buses' daemons and what they started through

@@ -106,7 +106,6 @@ pub use accessibility::{
 pub use captures::{MAX_ENCODERS, RECENT_CAPTURES};
 pub use events::{MAX_EVENTS, MAX_EVENTS_PER_REPLY};
 pub use image::{MAX_IMAGE_BYTES, MAX_IMAGE_SIDE};
-pub use outputs::{MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE};
 #[cfg(debug_assertions)]
 pub use programs::SEATS_IN_TREE_MODE;
 pub use programs::{
@@ -118,8 +117,11 @@ pub use protocol::{LEGACY_REVISION, MODERN_REVISION};
 pub use stdio::MAX_LINE;
 pub use tools::{
     DEFAULT_CLIPBOARD_BYTES, DEFAULT_LOG_READ, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES,
-    MAX_LOG_READ, MAX_WAIT, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME,
+    MAX_LOG_READ, MAX_WAIT, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE,
 };
+// The bounds on what an agent's seat asks are the dispatch's, whoever asks (ADR-0183); MCP's
+// schemas state them.
+pub use crate::command::{MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE, MAX_WORKSPACE_NAME};
 
 /// How many bytes of replies may wait for the client before its input stops being read: 16 MiB,
 /// room for a few captures (M1.5's C4) beside the replies to a burst of calls.
@@ -230,8 +232,6 @@ pub struct Server {
     /// The frames of captures copied while the limit of encoders ran, by capture key, oldest
     /// first: each starts its encoder when one ends. One a seat at most, as its capture.
     waiting_encoders: VecDeque<(u64, CapturedFrame)>,
-    /// The mode of a new seat's output, unless `seat create` says.
-    seat_output: OutputMode,
     /// The programs, when the server may start some, with SIGCHLD's pipe.
     programs: Option<(Programs, OwnedFd)>,
     /// The program each connected client belongs to, by the client's number
@@ -406,7 +406,6 @@ impl Server {
             encoder_limit: captures::encoder_limit(std::thread::available_parallelism().ok()),
             encoders: Vec::new(),
             waiting_encoders: VecDeque::new(),
-            seat_output: OutputMode::default(),
             programs,
             client_programs: HashMap::new(),
             input_calls: 0,
@@ -425,8 +424,10 @@ impl Server {
     }
 
     /// Sets the mode of a new seat's output when `seat create` gives none: `yuna mcp --output`.
+    /// The compositor keeps it, as the values an output added takes when a command leaves them
+    /// out.
     pub fn set_seat_output(&mut self, mode: OutputMode) {
-        self.seat_output = mode;
+        self.compositor.set_default_output(mode);
     }
 
     /// The compositor it serves.

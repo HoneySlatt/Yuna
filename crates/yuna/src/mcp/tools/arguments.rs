@@ -13,11 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use yuna_types::{OutputId, WindowId};
 
-use super::{
-    DEFAULT_CLIPBOARD_BYTES, MAX_CLIPBOARD_BYTES, MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME,
-    TEXT_TYPES,
-};
-use crate::compositor::WindowDescription;
+use super::{DEFAULT_CLIPBOARD_BYTES, MAX_CLIPBOARD_BYTES, MAX_WINDOWS_PER_PAGE, TEXT_TYPES};
 use crate::mcp::events::Kind;
 use crate::xwayland::Selection;
 use crate::{CaptureSize, CaptureTarget, LogicalRegion};
@@ -99,27 +95,6 @@ pub enum WorkspacesCall {
         window: u64,
         workspace: String,
     },
-}
-
-impl WorkspacesCall {
-    /// Refuses a workspace's name past [`MAX_WORKSPACE_NAME`] bytes, whichever action names it.
-    pub fn check_name(&self) -> Result<(), String> {
-        let name = match self {
-            WorkspacesCall::List { .. } => return Ok(()),
-            WorkspacesCall::Create { name, .. }
-            | WorkspacesCall::Remove { name, .. }
-            | WorkspacesCall::Focus { name, .. } => name,
-            WorkspacesCall::MoveWindow { workspace, .. } => workspace,
-        };
-        if name.len() > MAX_WORKSPACE_NAME {
-            return Err(format!(
-                "a workspace's name is {MAX_WORKSPACE_NAME} bytes at most in UTF-8: this one \
-                 takes {}",
-                name.len()
-            ));
-        }
-        Ok(())
-    }
 }
 
 /// `pointer`'s arguments.
@@ -347,17 +322,6 @@ impl WindowsCall {
             (false, _) => usize::MAX,
             (true, limit) => limit.unwrap_or(MAX_WINDOWS_PER_PAGE),
         }
-    }
-
-    /// Whether `window` is of the call's seat, passes the filters, and comes after the cursor.
-    pub fn matches(&self, window: &WindowDescription) -> bool {
-        window.seat.0 == self.seat
-            && self.after.is_none_or(|after| window.id.0 > after)
-            && self
-                .app_id
-                .as_ref()
-                .is_none_or(|app_id| window.app_id.as_ref() == Some(app_id))
-            && self.pid.is_none_or(|pid| window.pid == Some(pid))
     }
 }
 
