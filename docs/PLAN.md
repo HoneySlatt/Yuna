@@ -16,7 +16,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   Waiting for the owner's go: the timed parity runs of M2.4b to M2.6b, `events_look`'s release
   figures, and M2.6's worst cases at the bounds.
 - M2.6b and M2.6c, inserted on 2026-12-13 for SlimeEngine, uwui and Pluto. **Next: M2.6c**,
-  then M2.7.
+  then M2.7. **M2.18a runs beside them** (ADR-0174, ADR-0175).
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -32,15 +32,11 @@ reverted. New code meets [ADR-0082](adr/0082-the-requirements-of-stage-2s-core-i
 from its first commit. Each Smithay behaviour [debt](debt.md) lists becomes a test in the
 milestone that replaces its module. A new dependency is put to the owner at its milestone's start.
 
-- **M2.1 Baselines.** A parity script: at each push in CI, figures the load does not move
-  (callgrind's instructions for a frame and the layout's operations, `Pss`, wakes, DHAT's
-  allocations a frame, ADR-0143); in an agent's runs on the GPU, DRM memory; once per milestone, timed runs
-  interleaved, with a build against itself and an injected slowdown as controls; start time, GPU
-  memory, a partial-damage frame, a soak. Protocol traces of scripted clients, times kept on the
-  manual clock. Captures from a buffer the processor maps. `yuna mcp`'s start at M1.11's commit
-  and main, side by side; motion judged on a quiet machine; the same 4K scene on llvmpipe and on
-  the Vulkan prototype's lavapipe. The tests the debt says are missing. *Done when* the script
-  flags the injected slowdown and passes main against itself.
+- **M2.1 Baselines.** A parity script (ADR-0142, ADR-0143): at each push in CI, figures the load
+  does not move; once per milestone, timed runs interleaved, with a build against itself and an
+  injected slowdown as controls; protocol traces on the manual clock; captures; the tests the
+  debt says are missing. *Done when* the script flags the injected slowdown and passes main
+  against itself.
 - **M2.2 The interface.** `yuna-types`; the `Compositor` interface free of Smithay's types;
   `yuna-ipc`'s command type in place of `change_layout`; direct dependencies in place of
   Smithay's re-exports; the tests' helpers made one; `bool::toggle` and the one `DropGuard`
@@ -129,15 +125,19 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   answered without blocking, so that it runs inline on the manual clock, and the state thread no
   longer locks its inbox nor waits on its reap (ADR-0152). *Done when* its debt's stories pass on
   the own core, the two retry stories without retrying.
-- **M2.18 The agents' runtime.** In `yuna-process`: a spawner that clears ambient capabilities,
-  programs ended with their Yuna, pidfds, folders swept, replies bounded in bytes, accessibility
-  for AccessKit, corrected coordinates. *Done when* a killed `yuna mcp` leaves no program and
-  Codex and OpenCode run its story.
+- **M2.18a The programs contained.** `yuna-process`, `yuna-init` (ADR-0175); a namespace per seat
+  with its init, a guardian per program, the same tree where namespaces are refused (ADR-0174);
+  capabilities cleared; folders swept. *Done when* no program outlives a `yuna mcp` killed by
+  SIGKILL or by its group, both paths tested in CI.
+- **M2.18b Replies bounded, other clients.** Replies bounded in bytes; clients' MCP revisions
+  recorded. *Done when* Codex and OpenCode run the story.
+- **M2.18c Accessibility.** AccessKit read; Chromium's and GTK 3's coordinates corrected; no wake
+  at rest. *Done when* egui's and Chromium's nodes are read and clicked right.
 - **M2.19 The switch, and Smithay removed.** Yuna's store the default a week under agents' use;
   Smithay, its fork and `smithay-patches.md` removed. *Done when* no `State` shared by handlers
   remains, ADR-0139's gate scenarios pass, and 2a's gate review is done.
 
-M2.18 may run any time after M2.4d. A milestone that turns out too large is split with the owner.
+M2.18a to M2.18c, split on 2026-12-13, may run any time after M2.4d. A milestone that turns out too large is split with the owner.
 
 ## Status
 

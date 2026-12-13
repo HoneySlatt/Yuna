@@ -3,7 +3,9 @@
 - Status: Accepted; supersedes
   [0043](0043-text-input-and-the-rest-of-slimeengines-examples.md) (text input on an agent's
   seat) and
-  [0095](0095-an-agents-seat-through-mcp-its-tools-input-keyboard-layouts-and-closing.md)
+  [0095](0095-an-agents-seat-through-mcp-its-tools-input-keyboard-layouts-and-closing.md);
+  superseded in part by [0174](0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)
+  (which processes a closing seat ends)
 - Date: 2026-11-18
 
 ## Context

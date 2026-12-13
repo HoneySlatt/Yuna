@@ -920,3 +920,54 @@ lore.kernel.org (refused; the DRM pulls read as merge commits in Linus's tree), 
   panic when a DRM cursor's buffer fails to map. None of Yuna's six patches
   ([smithay-patches](smithay-patches.md)) landed. *Read at M2.12 to M2.14, which replace these
   modules.*
+
+## Agents' programs contained
+
+Read on 2026-12-13 for [ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md),
+in the man pages pid_namespaces(7), user_namespaces(7), prctl(2) and PR_SET_PDEATHSIG(2const),
+Linux master's `kernel/pid_namespace.c`, `kernel/exit.c` and `kernel/signal.c`, and the clients'
+documentation and sources.
+
+- **A PID namespace's init.** When it dies, the kernel kills every other process of the
+  namespace (`zap_pid_ns_processes`). It receives only the signals it handles, apart from SIGKILL
+  and SIGSTOP sent from an ancestor namespace. `getppid` gives it 0. A `/proc` shows the pids of
+  the namespace that mounted it. `SO_PEERCRED` gives a peer's pid in the reader's namespace, 0
+  if the peer is outside it. `SO_PEERPIDFD` has no namespace check.
+- **`PR_SET_PDEATHSIG`** fires when the parent *thread* exits, or when a subreaper the child was
+  given to exits. It is cleared on fork, on a setuid or file-capability exec, and on a change of
+  uid. Orphans go to the nearest living subreaper above them, else to their namespace's init.
+- **Unprivileged namespaces.**
+  - A PID namespace needs `CAP_SYS_ADMIN`, which a user namespace made in the same call gives.
+  - Debian 12 and 13, Arch (apart from `linux-hardened`) and NixOS allow it.
+  - Ubuntu 24.04 lets an unconfined program make a user namespace but gives it no capability
+    there, unless `kernel.apparmor_restrict_unprivileged_userns=0`. GitHub's `ubuntu-24.04`
+    runner keeps the restriction: the proposal to lift it (actions/runner-images #11489) was
+    closed unmerged.
+  - Docker's default seccomp profile asks `CAP_SYS_ADMIN` for any `CLONE_NEW*` flag and answers
+    `clone3` with ENOSYS. Flatpak refuses `CLONE_NEWUSER` to its apps.
+- **What a user namespace changes for a program.**
+  - A setuid bit is ignored when the file's owner is not mapped.
+  - Files of unmapped users show as the overflow user, `nobody`.
+  - User namespaces nest up to 32 levels: Chromium's and Electron's sandboxes, bwrap and Flatpak
+    work inside one.
+- **cgroups v2.** `cgroup.kill` (Linux 5.14) kills a whole tree, safe against forks;
+  `cgroup.freeze` dates from Linux 5.2. Moving a process needs write access to the common
+  ancestor's `cgroup.procs`, which a systemd user session's scopes give and CI and containers do
+  not. Both need a live writer.
+- **pidfds.** `pidfd_send_signal` dates from Linux 5.1, `CLONE_PIDFD` from 5.2, and
+  `PIDFD_SIGNAL_PROCESS_GROUP` from 6.9. rustix 1.1.6 sends no flags and has no `clone3`. Rust
+  1.100's `std::os::linux::process` (pidfds from `Command`) is unstable.
+- **The MCP clients.**
+  - Claude Code runs local MCP servers outside its sandbox. It stops a stdio server with SIGINT,
+    SIGTERM 100 ms later and SIGKILL 400 ms after that.
+  - Codex starts a server as a process group's leader. It sends SIGTERM to the group, then
+    SIGKILL 2 s later. Its own commands run under bwrap with `--unshare-pid`.
+  - OpenCode speaks stdio MCP and has no sandbox.
+- **The rivals and tools.**
+  - None of Sway, KWin, cage, gamescope or niri ends its programs once it is SIGKILLed:
+    - Sway forks and calls `setsid`;
+    - KWin detaches;
+    - gamescope walks `/proc` at its exit;
+    - niri puts its spawns in a systemd scope when it runs as a service.
+  - bubblewrap's `--die-with-parent` is `PR_SET_PDEATHSIG` with SIGKILL. bubblewrap always sets
+    `no_new_privs`, and runs its own init in a PID namespace.

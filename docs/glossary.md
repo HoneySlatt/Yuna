@@ -181,6 +181,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   showing frames several times ([ADR-0014](adr/0014-vrr-without-flicker.md)).
 - **Greeter mode**: Yuna running under greetd as the login screen's compositor, without command
   socket, MCP, global shortcuts, portals or XWayland ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)).
+- **Guardian** (a program's): the small subreaper, `yuna-init` in its second role, that starts one
+  program an agent spawns and reaps every process under it, so that the program's processes are
+  exactly its tree ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
 - **Hang guard** (WLCS): the runner's kill of a WLCS process that prints nothing for 60 s; its
   running test is a hang, which fails the check whatever was expected.
 - **HDR10**: high dynamic range output as monitors take it: the PQ curve, BT.2020 primaries, at
@@ -368,6 +371,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   seat whose socket it came through ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)). Its **handle** is
   the number `seat create` gives, which every tool but `clock` takes, `rest` when it is to
   name only that seat's.
+- **Seat's init**: `yuna-init` as the pid 1 of a seat's PID namespace, made at the seat's first
+  program; when it dies, the kernel ends every process of the seat; where the kernel refuses
+  namespaces, the root of the seat's tree
+  ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
 - **Selection**: what a client offers to paste, as a list of MIME types: the clipboard or the
   primary selection. Each seat has its own.
 - **Self control** (parity): the parity script run with one tree as both base and head, which

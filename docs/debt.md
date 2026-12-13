@@ -383,8 +383,8 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 
 - Claude Code 2.1.318 ran the done-when's story through `yuna mcp` alone
   ([measurements](measurements.md)); Codex and OpenCode are untested, and which revision of MCP
-  each client speaks, Claude Code's included, is not recorded. Paid at Stage 2a, M2.18 (the agents'
-  runtime).
+  each client speaks, Claude Code's included, is not recorded. Paid at Stage 2a, M2.18b (replies
+  bounded, other clients).
 - A `yuna mcp` killed by SIGKILL leaves its programs running, their Wayland connection closed:
   nothing ends them. Its folder of sockets and logs, up to 160 MiB, stays in `XDG_RUNTIME_DIR`
   until the next `yuna mcp` starts there and removes it, its lock free; its seats' homes, bounded
@@ -393,22 +393,23 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   cannot finish. A panic of its state ends them
   ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)). Stopping can take 4 s,
   a second for the last replies and three for the programs, and an MCP client may kill Yuna
-  sooner. Paid at Stage 2a, M2.18 (the agents' runtime), by a PID namespace or pidfds.
+  sooner. Paid at Stage 2a, M2.18a (the programs contained), by a namespace per seat (ADR-0174).
 - A test of `tests/mcp.rs` that fails drops its `yuna mcp` with SIGKILL, so its programs run
-  on: the tests that start a busy program end it before they assert. Paid at Stage 2a, M2.18 (the
-  agents' runtime).
+  on: the tests that start a busy program end it before they assert. Paid at Stage 2a, M2.18a (the
+  programs contained).
 - A folder with no lock file, a `yuna mcp`'s older than its lock, is never swept: nothing tells
   whether its Yuna lives. It is removed by hand. So is a folder whose making a crash interrupted,
   between its `mkdir` and its rename: `.yuna-mcp-<pid>-<n>-starting` or
-  `.yuna-mcp-homes-<pid>-<n>-starting`, `n` random, is never swept. Paid at Stage 2a, M2.18 (the
-  agents' runtime).
+  `.yuna-mcp-homes-<pid>-<n>-starting`, `n` random, is never swept. Paid at Stage 2a, M2.18a (the
+  programs contained).
 - A homes' folder a program made again, its `mkdir -p "$HOME/.cache"` after a cleaner of the
   temporary folder removed Yuna's, is left behind: Yuna makes its own under another name, and
-  neither its stop nor the next start removes the other. Paid at Stage 2a, M2.18 (the agents'
-  runtime).
+  neither its stop nor the next start removes the other. Paid at Stage 2a, M2.18a (the programs
+  contained).
 - The programs' and homes' folders take a random number from `/dev/urandom`, read in
   `mcp/programs/folder.rs` as `xwayland/display.rs` reads it for a cookie: a sandbox without
-  `/dev/urandom` stops `yuna mcp` at its start. Paid at Stage 2a, M2.18 (the agents' runtime), with
+  `/dev/urandom` stops `yuna mcp` at its start. Paid at Stage 2a, M2.18a (the programs contained),
+  with
   `getrandom`.
 - `windows` pages by window id, 128 windows a page at most, but a call that gives neither
   `after` nor `limit` lists every window of its seat, as before: past a few hundred, its reply
@@ -420,7 +421,7 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   double fork with `setsid` and `env -i`, escapes its seat's closing
   ([ADR-0117](adr/0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md));
   Yuna's stopping ends it. A test pins the gap. A cgroup per seat would close it, where systemd
-  delegates one. Paid at Stage 2a, M2.18 (the agents' runtime).
+  delegates one. Paid at Stage 2a, M2.18a (the programs contained).
 - A seat whose agent forgets it keeps its programs until Yuna stops: there is no lease. Kept: each
   agent's `yuna mcp` ends with its MCP client.
 - A closed seat's programs are forgotten with their logs: an agent reads a log, through
@@ -429,8 +430,8 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   ring: `spawn log` reads them in order, the file's path does not. `spawn log`'s text is lossy
   UTF-8 cut at byte offsets: a character split at a read's edge shows as replacement
   characters. 1 MiB of control characters, a terminal's colour codes for one, makes a reply of
-  about 13 MiB, each escaped as six bytes and given twice. Paid at Stage 2a, M2.18 (the agents'
-  runtime), when replies are bounded in bytes.
+  about 13 MiB, each escaped as six bytes and given twice. Paid at Stage 2a, M2.18b (replies
+  bounded, other clients), when replies are bounded in bytes.
 - `events` tells what the compositor builds from marks at its change points
   ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)),
   reading the windows marked alone. What stays:
@@ -472,9 +473,11 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   wayland-rs, set before the program starts. Kept: the client's own trace is enough; Stage 2a's parity
   checks compare clients' traces.
 - `slow` paces a program on real time: a manual clock does not, so a slowed program makes a
-  manual-clock run depend on the machine's timing. `freeze`, `thaw` and `slow` act on the
-  program's process group: a process it moved to a group of its own runs on. Paid at Stage 2a, M2.18
-  (the agents' runtime).
+  manual-clock run depend on the machine's timing. Kept (the owner's choice, 2026-12-13): no
+  clock of Yuna's makes a program's own speed exact; `spawn slow`'s description says so.
+- `freeze`, `thaw` and `slow` act on the program's process group: a process it moved to a group
+  of its own runs on. Paid at Stage 2a, M2.18a (the programs contained), by the program's guardian
+  (ADR-0174).
 - A frozen program that is sent events is cut off once the 1 MiB Yuna keeps for its connection
   and its socket's buffer are full (`CLIENT_BUFFER_BYTES`): within a few keyboard `type`s of
   4,096 characters, and within 2 to 5 s of a pointer moving at 8,000 Hz over it. Its windows
@@ -482,18 +485,18 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   input): a congested client's motion merged, so that motion never ends it, and its departure
   named ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)).
 - 64 programs run at most, counted by their first process: one that exits leaving its children
-  frees its place. Paid at Stage 2a, M2.18 (the agents' runtime).
+  frees its place. Paid at Stage 2a, M2.18a (the programs contained).
 - When Yuna stops or a seat closes, the processes are found through `/proc`, then signalled by
   pid: a process that ends and is reaped by its own parent between the two frees a pid that
   another process may take. The window is short; pidfds would close it. A seat's closing ends
   the process groups its ended programs led, as an orphan stays in its group; a process of
   another seat in such a group, a pid reused, is spared by its `YUNA_SEAT` or its own program,
-  not one that emptied its environment. Paid at Stage 2a, M2.18 (the agents' runtime).
+  not one that emptied its environment. Paid at Stage 2a, M2.18a (the programs contained).
 - The programs' logs and runtime folders are deleted when Yuna stops: an agent reads them
   before it closes Yuna's input. Kept: they are throwaway by design.
 - The answers of calls that waited, held while 16 MiB of replies wait, are bounded in number, not
   in bytes: 64 clipboard reads and 16 captures hold about 280 MB at worst (`Server::held`). Paid at
-  Stage 2a, M2.18 (the agents' runtime), when replies are bounded in bytes.
+  Stage 2a, M2.18b (replies bounded, other clients), when replies are bounded in bytes.
 - `clipboard set` takes 256 KiB of text, a quarter of a request's line (`MAX_LINE`, 1 MiB), so
   that any text but control characters fits it once escaped as JSON; a text of control
   characters, 6 bytes each once escaped, may still pass the line, which ends the connection
@@ -504,7 +507,7 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   [ADR-0091](adr/0091-the-clipboard-between-x11-and-wayland-who-reads-and-its-bounds.md)'s bounds.
 - `clipboard get`'s data is held whole until it is answered: up to `max_bytes`, 1 MiB, in a
   buffer that may grow to twice that, for each of the 64 calls that may wait. Paid at Stage 2a,
-  M2.18 (the agents' runtime), when replies are bounded in bytes.
+  M2.18b (replies bounded, other clients), when replies are bounded in bytes.
 - A `clipboard get` of the agent's own text, answered at once, is refused all the same while 64
   calls wait: the bound is checked before Yuna knows who holds the selection, so that no program
   is asked for data in vain. Kept: the bound is checked before any program is asked.
@@ -525,13 +528,13 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 
 - AccessKit's programs, egui's among them, are not read: `accesskit_unix` 0.24 turns on only when
   a session bus's `org.a11y.Status` says `IsEnabled`, and a program of Yuna's has no session bus
-  ([survey](survey.md#the-agents-toolbox)). Paid at Stage 2a, M2.18 (the agents' runtime), when a
+  ([survey](survey.md#the-agents-toolbox)). Paid at Stage 2a, M2.18c (accessibility), when a
   seat's bus tells that accessibility is on.
 - Tested: GTK 4.24 on Wayland, Qt 6.12 on Wayland and on X11 at scale 1.5. Untested: GTK 3,
   Firefox, Chromium and Electron (which need `--force-renderer-accessibility`), Java. Their
   coordinates are given as their toolkit counts them, uncorrected: Chromium counts from its
   surface, its shadow included, and an X11 toolkit that does not scale by `Xft.dpi`, GTK 3 on
-  X11, counts in X11 pixels, 1.5 times Yuna's units at scale 1.5. Paid at Stage 2a, M2.18: until
+  X11, counts in X11 pixels, 1.5 times Yuna's units at scale 1.5. Paid at Stage 2a, M2.18c: until
   then, an agent clicks the wrong place in the owner's Brave and VS Code.
 - A node on a surface of its own, a GTK 4 popover or a menu in a window of its own, is placed as
   its toolkit counts it from its window: untested. Kept: tested when an owner's program needs it.
@@ -545,7 +548,7 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   program runs on agents' buses.
 - The daemon wakes once, up to 5 s after a walk's last call, its timer of calls waiting for a
   reply firing to find none ([measurements](measurements.md#m111-accessibility-at-rest-2026-11-18)).
-  Paid at Stage 2a, M2.18: at rest nothing should wake.
+  Paid at Stage 2a, M2.18c: at rest nothing should wake.
 - A Flatpak program's connection is its D-Bus proxy's, whose process is not the program's: its
   nodes would get no window. Kept: no agent runs a Flatpak program.
 - The D-Bus code has property tests on random and broken messages, no fuzz target yet
@@ -713,7 +716,7 @@ Yuna's code were not traced.
   reply, against a median of 88, on a quiet machine with a full `TMPDIR`; why is not known. ADR-0100's
   budget is judged on an empty `TMPDIR` (the owner's choice, 2026-11-21), where the longest of 20
   was 82.6 to 96.0 ms. To look into by a timed run at the owner's go, now that each wake is
-  named and each frame recorded (M2.4d); followed by Stage 2a, M2.18 (the agents' runtime).
+  named and each frame recorded (M2.4d); followed by Stage 2a, M2.18a (the programs contained).
 - The parity script has no scenario for popups, X11 windows, captures or subsurfaces, and the held
   captures take no X11 window: their *filtered* class tests the renderer's bilinear filter, not
   X11's area filter. Paid before the milestones that rewrite them: subsurfaces at M2.16 (the
@@ -949,7 +952,7 @@ Yuna's code were not traced.
   Stage 2a, M2.17 (the X11 manager, a task): the recovery is wrong, not the memory.
 - Xwayland's list of the variables it keeps (`server.rs`) repeats MCP's programs' list
   (`mcp/programs/environment.rs`): XWayland, part of the core, may not depend on the MCP server.
-  Paid at Stage 2a, M2.18 (the agents' runtime): one home, `yuna-process`.
+  Paid at Stage 2a, M2.18a (the programs contained): one home, `yuna-process`.
 - The area filter reads each texel 1/1024 past its centre, which holds for buffers up to about
   8,000 texels a side (`area_filter.frag`): past it, a sampler's rounding may take a texel's
   neighbour, a slight blur of one X11 window wider than 8,000 pixels below XWayland's scale.

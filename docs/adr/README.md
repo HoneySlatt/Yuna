@@ -113,7 +113,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0090](0090-an-outputs-mode-and-scale-changed-whole-through-mcp.md) | An output's mode and scale changed whole, through MCP | Accepted |
 | [0091](0091-the-clipboard-between-x11-and-wayland-who-reads-and-its-bounds.md) | The clipboard between X11 and Wayland: who reads it, and its bounds | Accepted |
 | [0092](0092-a-programs-protocol-trace-its-errors-and-its-log-through-mcp.md) | A program's protocol trace, its errors and its log through MCP | Accepted |
-| [0093](0093-a-call-that-waits-for-the-seats-events.md) | A call that waits for the seat's events, and programs made stuck or slow | Accepted; superseded in part by 0153 |
+| [0093](0093-a-call-that-waits-for-the-seats-events.md) | A call that waits for the seat's events, and programs made stuck or slow | Accepted; superseded in part by 0153 and 0174 |
 | [0094](0094-the-accessibility-tree-yuna-as-the-registry-of-each-seats-bus.md) | The accessibility tree: Yuna as the registry of each seat's bus | Accepted |
 | [0095](0095-an-agents-seat-through-mcp-its-tools-input-keyboard-layouts-and-closing.md) | An agent's seat through MCP: its tools, its input, its keyboard and layouts, its closing | Superseded by 0117; supersedes 0037; supersedes in part 0043 |
 | [0096](0096-a-rest-auditor-naming-what-wakes-yuna-or-makes-it-draw.md) | A rest auditor naming what wakes Yuna or makes it draw | Accepted |
@@ -137,7 +137,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0114](0114-gpl-3-0-or-later-public-the-logo-apart.md) | GPL-3.0-or-later, public; the logo apart | Accepted; supersedes 0009 and 0036 |
 | [0115](0115-priorities-uwui-first-the-owners-activity-measures-that-check-their-load.md) | Priorities: uwui first, the owner's activity, measures that check their load | Accepted; supersedes 0003 and 0060 |
 | [0116](0116-agents-seats-each-agent-in-its-own-yuna.md) | Agents' seats: each agent in its own Yuna, apart from the owner's seat | Superseded by 0138; supersedes 0015, 0058, 0060, 0078 and 0089 |
-| [0117](0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md) | An agent's seat through MCP: its tools, input, keyboard, text and closing | Accepted; supersedes 0043 and 0095 |
+| [0117](0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md) | An agent's seat through MCP: its tools, input, keyboard, text and closing | Accepted; supersedes 0043 and 0095; superseded in part by 0174 |
 | [0118](0118-frames-presentation-times-and-the-clock.md) | Frames, presentation times and the clock | Accepted; supersedes 0023, 0031, 0054 and 0058; superseded in part by 0172 |
 | [0119](0119-emulated-vrr-as-amdgpu-and-the-owners-monitor-do.md) | Emulated VRR, as amdgpu and the owner's monitor do | Accepted; supersedes 0046, 0051 and 0054 |
 | [0120](0120-the-mcp-server-a-private-yuna-on-stdio.md) | The MCP server: a private Yuna on stdio, its own MCP layer | Accepted; supersedes 0033, 0049 and 0054 |
@@ -194,3 +194,5 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0171](0171-the-field-watched-every-six-weeks-the-updates-with-it.md) | The field watched every six weeks, the updates with it | Accepted; supersedes in part 0125 |
 | [0172](0172-hidden-windows-get-no-frame-callbacks-hidden-games-keep-their-pace.md) | Hidden windows get no frame callbacks; hidden games keep their pace | Accepted; supersedes in part 0118 |
 | [0173](0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md) | The window manager's capabilities: fullscreen and maximise, not yet minimise | Accepted |
+| [0174](0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md) | An agent's programs in a namespace per seat, its init `yuna-init` | Accepted; supersedes in part 0093 and 0117 |
+| [0175](0175-yuna-process-and-its-second-executable-yuna-init.md) | `yuna-process`, and its second executable `yuna-init` | Accepted |
