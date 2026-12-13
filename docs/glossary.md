@@ -184,6 +184,7 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Headless mode**: Yuna running without a physical screen, on virtual outputs.
 - **Hidden window**: a window on a workspace not shown, or in a column scrolled out of view; it gets
   at most one frame callback a second ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)).
+  A *minimised window* is hidden too, but gets none.
 - **Home output**: the output a workspace goes back to when that output returns after being
   unplugged ([ADR-0018](adr/0018-workspaces.md)).
 - **Inconclusive** (parity): a timed figure whose pairs, at their cap, show it neither no worse
@@ -249,6 +250,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   the window the rules give it, just above it and sliding with it as a popup does, or, with none,
   **alone**, at its own X11 position over every window
   ([ADR-0066](adr/0066-yunas-own-x11-window-manager-on-x11rb.md)).
+- **Minimised window**: a window its client asked to hide (`xdg_toplevel.set_minimized`, X11's
+  iconify): out of the layout, drawn nowhere, and once told it is suspended sent nothing, not even
+  frame callbacks, its workspace keeping its place until activation or `FocusWindow` puts it back
+  ([ADR-0168](adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
 - **Motion**: a value moving to a target on a spring or a curve, a function of time alone, held by
   `yuna-motion`; it ends when it can no longer move a pixel
   ([ADR-0053](adr/0053-springs-in-closed-form-keeping-their-velocity.md)).

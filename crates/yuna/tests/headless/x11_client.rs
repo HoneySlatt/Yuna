@@ -58,6 +58,7 @@ x11rb::atom_manager! {
         _XWAYLAND_ALLOW_COMMITS,
         WL_SURFACE_SERIAL,
         WM_STATE,
+        WM_CHANGE_STATE,
     }
 }
 
@@ -582,6 +583,58 @@ impl X11Client {
                 0,
             ],
         );
+        self.connection
+            .send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                message,
+            )
+            .map_err(|e| e.to_string())?;
+        self.sync()
+    }
+
+    /// Asks `window`'s manager to iconify it, as ICCCM 4.1.4 says: `WM_CHANGE_STATE` with
+    /// `IconicState`, sent to the root.
+    pub(crate) fn iconify(&self, window: Window) -> Result<(), String> {
+        const ICONIC_STATE: u32 = 3;
+        self.send_to_root(
+            window,
+            self.atoms.WM_CHANGE_STATE,
+            [ICONIC_STATE, 0, 0, 0, 0],
+        )
+    }
+
+    /// Asks `window`'s manager to add `_NET_WM_STATE_HIDDEN` to its states (EWMH).
+    pub(crate) fn ask_hidden(&self, window: Window) -> Result<(), String> {
+        const ADD: u32 = 1;
+        self.change_hidden(window, ADD)
+    }
+
+    /// Asks `window`'s manager to change `_NET_WM_STATE_HIDDEN` in its states by `action`, EWMH's
+    /// 0 remove, 1 add, 2 toggle.
+    pub(crate) fn change_hidden(&self, window: Window, action: u32) -> Result<(), String> {
+        let data = [action, self.atoms._NET_WM_STATE_HIDDEN, 0, 1, 0];
+        self.send_to_root(window, self.atoms._NET_WM_STATE, data)
+    }
+
+    /// Asks `window`'s manager to activate it (EWMH `_NET_ACTIVE_WINDOW`), as an application
+    /// does: source 1, no timestamp, no window of its own active.
+    pub(crate) fn ask_active(&self, window: Window) -> Result<(), String> {
+        self.send_to_root(window, self.atoms._NET_ACTIVE_WINDOW, [1, 0, 0, 0, 0])
+    }
+
+    /// `window`'s `WM_STATE`, its state alone (ICCCM 4.1.3.1): 1 normal, 3 iconic; none when it
+    /// is not set.
+    pub(crate) fn wm_state(&self, window: Window) -> Result<Option<u32>, String> {
+        Ok(self
+            .property32(window, self.atoms.WM_STATE)?
+            .and_then(|values| values.first().copied()))
+    }
+
+    /// Sends a client message about `window` to the root, where its manager reads it.
+    fn send_to_root(&self, window: Window, type_: u32, data: [u32; 5]) -> Result<(), String> {
+        let message = ClientMessageEvent::new(32, window, type_, data);
         self.connection
             .send_event(
                 false,

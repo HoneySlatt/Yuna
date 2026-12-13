@@ -875,10 +875,25 @@ Yuna's code were not traced.
 - `WM_TAKE_FOCUS` is sent with `CurrentTime`, not the time of the event that moved the focus, as
   ICCCM asks: a client that checks it may refuse the focus. Paid at Stage 2b, with real input
   timestamps from libinput.
-- `_NET_WM_MOVERESIZE` is taken and does nothing: Yuna has no interactive move. A request to
-  iconify or hide (`WM_CHANGE_STATE`, `_NET_WM_STATE_HIDDEN`) does nothing: Yuna minimises
-  nothing yet. Moves are paid at Stage 2c, with Super-drag; minimising at Stage 2a, M2.6b
-  ([ADR-0168](adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
+- `_NET_WM_MOVERESIZE` is taken and does nothing: Yuna has no interactive move. Paid at Stage
+  2c, with Super-drag.
+- A minimised X11 window stays mapped in X11: ICCCM 4.1.4's way back, its client mapping it
+  again, reaches no manager, since X ignores a map of a mapped window. Wine and Qt restore a
+  window that way, so a game that minimises itself and restores itself stays minimised until
+  `FocusWindow`. Unmapping it would close its surface in Yuna's pairing; the way to fix it is
+  a decision, put to the owner when Yuna's X11 manager becomes a task (M2.17) or sooner if a
+  program needs it. A window its client withdraws and maps again, ADR-0168's "new map", closed
+  in the layout at the withdrawal: it opens again as a new window, where new windows go, not in
+  its place.
+- A minimised window is still told when its output's preferred colours change
+  (color-management-v1's `preferred_changed`), rare as an output's mode or HDR changing is:
+  ADR-0168's "nothing" holds for frames, configures and outputs. Paid with the colour
+  pipeline's own rework, if a client ever wakes for it.
+- An X11 window mapped with `WM_HINTS`' initial state `IconicState` opens shown; removing or
+  toggling `_NET_WM_STATE_HIDDEN` does not minimise or bring back, only adding it minimises
+  (ADR-0168, and EWMH's advice); and `_NET_ACTIVE_WINDOW` brings a window back only while a
+  window of its own X11 client has the focus, the rule for every X11 activation, so a program
+  whose one window it minimised cannot raise it itself. Paid when a program needs it.
 - A managed window typed a menu, a notification or a tooltip, not override-redirect, is managed
   as any window: tiled, unless it names a parent. Paid at Stage 2c, with the rules per
   application.

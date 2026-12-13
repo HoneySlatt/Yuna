@@ -193,7 +193,7 @@ impl Toplevel {
 
     /// Whether it has a buffer that no output shows: mapped on no output, or refused by the
     /// layout. Its content updates are discarded and its frame callbacks come at the hidden
-    /// windows' rate.
+    /// windows' rate, or never while it is minimised (`frames.rs`).
     pub fn is_unseen(&self) -> bool {
         match self.window {
             Some(_) => self.shown_on.is_none(),
@@ -217,6 +217,9 @@ pub(crate) struct Told {
     pub activated: bool,
     /// Hidden: on no output; `suspended` for xdg-shell, `_NET_WM_STATE_HIDDEN` for X11.
     pub hidden: bool,
+    /// Minimised (ADR-0168): told to an X11 window as `WM_STATE` `IconicState`, and
+    /// `_NET_WM_STATE_HIDDEN`; an xdg-shell window is told nothing more than it is hidden.
+    pub minimised: bool,
 }
 
 /// The states a toplevel is told: tiled on all four edges always (ADR-0024), then fullscreen,
@@ -753,8 +756,9 @@ impl State {
     /// Moves floating `window` to (`x`, `y`), logical units from its output's top-left corner,
     /// at the size it is drawn at, as [`Layout::set_floating_rect`] keeps enough of it on the
     /// output to grab it (`Compositor::place_window`, a test seam). Its seat's outputs show it
-    /// there at their next refresh, without motion. Refused for an unknown or tiled window, and
-    /// one its output does not show: on a workspace not shown, or under a fullscreen window.
+    /// there at their next refresh, without motion. Refused for an unknown, tiled or minimised
+    /// window, and one its output does not show: on a workspace not shown, or under a fullscreen
+    /// window.
     ///
     /// [`Layout::set_floating_rect`]: yuna_layout::Layout::set_floating_rect
     pub(crate) fn place_floating_window(
@@ -767,6 +771,9 @@ impl State {
             .layout
             .window(window)
             .ok_or(Refusal::UnknownWindow(window))?;
+        if info.minimised {
+            return Err(Refusal::WindowMinimised);
+        }
         if !info.floating {
             return Err(Refusal::WindowTiled);
         }
@@ -852,7 +859,9 @@ impl State {
                     title,
                     pid,
                 } = self.window_facts(toplevel);
-                let on_output = toplevel.shown_on.and_then(|output| outputs.get(&output));
+                // A minimised window is on no output, before the arrangement that tells it so.
+                let shown_on = toplevel.shown_on.filter(|_| !info.minimised);
+                let on_output = shown_on.and_then(|output| outputs.get(&output));
                 let rect = on_output.and_then(|output| output.drawn.get(&window).copied());
                 let place = on_output.and_then(|output| output.places.get(&window).copied());
                 let motion_ends = on_output.and_then(|output| output.motion_ends);
@@ -863,7 +872,7 @@ impl State {
                     title,
                     pid,
                     seat: info.seat,
-                    output: toplevel.shown_on,
+                    output: shown_on,
                     workspace: info.workspace,
                     rect,
                     place,
@@ -871,6 +880,7 @@ impl State {
                     focused: self.layout.focused(info.seat) == Some(window),
                     floating: info.floating,
                     fullscreen: info.fullscreen,
+                    minimised: info.minimised,
                     unresponsive: toplevel.x11().is_some_and(|x11| self.x11_unresponsive(x11)),
                 })
             })
@@ -955,6 +965,37 @@ impl State {
                     toplevel.wants_full_width = full_width;
                 }
                 self.answer_before_mapping(&root);
+            }
+        }
+    }
+
+    /// Minimising asked by a window's client, whichever its shell
+    /// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)):
+    /// the layout takes the window out, and the next arrangement tells it it is hidden, after
+    /// which it gets nothing, frame callbacks included, until activation or `FocusWindow` brings
+    /// it back. Asked before the window is mapped, it is ignored: xdg-shell owes no answer, and
+    /// the window opens shown.
+    pub(crate) fn request_minimise(&mut self, root: &WlSurface) {
+        let Some(window) = self
+            .toplevels
+            .get(&root.id())
+            .and_then(|toplevel| toplevel.window)
+        else {
+            tracing::debug!("minimising a window not mapped is ignored");
+            return;
+        };
+        // Asked again, it changes nothing, and no output need arrange anything.
+        if self.layout.is_minimised(window) {
+            return;
+        }
+        match self.layout.minimise(window) {
+            Ok(()) => {
+                // It waits for nothing from now on, not even until the arrangement.
+                self.hidden_window_stops_waiting(root);
+                self.mark_layout_changed(Change::Animated);
+            }
+            Err(error) => {
+                tracing::warn!(error = %refusal(error), window = window.0, "minimising failed");
             }
         }
     }
@@ -1088,20 +1129,31 @@ impl State {
                 toplevel.refused
             ));
         }
+        // A minimised window gets no frame callback (ADR-0168).
+        if let Some((toplevel, _)) = waiting
+            .clone()
+            .find(|(toplevel, _)| self.is_minimised(toplevel.wl_surface()))
+        {
+            return Err(format!(
+                "{} counts among the hidden windows waiting, but it is minimised",
+                toplevel.wl_surface().id()
+            ));
+        }
         if !self.hidden_frames.holds(waiting.map(|(_, wait)| wait)) {
             return Err(
                 "the hidden windows counted waiting are not the toplevels that hold a wait"
                     .to_owned(),
             );
         }
-        // Nothing else sends a hidden window's frame callbacks: one not counted waits for ever. A
-        // mapped window's commit while an arrangement waits leaves it to the arrangement, which
-        // comes while an output is left.
+        // Nothing else sends a hidden window's frame callbacks: one not counted waits for ever,
+        // unless it is minimised, which waits for nothing. A mapped window's commit while an
+        // arrangement waits leaves it to the arrangement, which comes while an output is left.
         let arrangement_comes = self.layout_dirty && !self.outputs.is_empty();
         if let Some(toplevel) = self.toplevels.values().find(|toplevel| {
             toplevel.is_unseen()
                 && (toplevel.refused || !arrangement_comes)
                 && toplevel.hidden_wait.is_none()
+                && !self.is_minimised(toplevel.wl_surface())
                 && waits_for_frame(&self.window_trees(toplevel.wl_surface()))
         }) {
             return Err(format!(
@@ -1228,6 +1280,10 @@ impl XdgShellHandler for State {
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         self.request_full_width(&surface, true);
+    }
+
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        self.request_minimise(surface.wl_surface());
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {

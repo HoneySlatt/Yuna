@@ -72,6 +72,12 @@ pub(crate) enum ManagerEvent {
     SurfaceSerial { window: Window, serial: u64 },
     /// Its client asks to change its states (`_NET_WM_STATE`).
     StateRequest { window: Window, change: StateChange },
+    /// Its client asks to be minimised: `WM_CHANGE_STATE` with `IconicState` (ICCCM 4.1.4), or
+    /// `_NET_WM_STATE` adding `_NET_WM_STATE_HIDDEN` (EWMH). Yuna decides
+    /// ([ADR-0168](../../../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
+    /// Removing or toggling `_NET_WM_STATE_HIDDEN` is never posted: a window comes back by
+    /// activation, not by asking.
+    MinimiseRequest(Window),
     /// Its client asks for it to be activated (`_NET_ACTIVE_WINDOW`).
     ActivateRequest(Window),
     /// Its sync counter reached `value` (`_NET_WM_SYNC_REQUEST`): it drew the size the sync
@@ -170,6 +176,7 @@ impl ManagerEvent {
             | ManagerEvent::ConfigureRequest { window, .. }
             | ManagerEvent::SurfaceSerial { window, .. }
             | ManagerEvent::StateRequest { window, .. }
+            | ManagerEvent::MinimiseRequest(window)
             | ManagerEvent::ActivateRequest(window)
             | ManagerEvent::SyncCounter { window, .. }
             | ManagerEvent::PingAnswered(window) => Some(*window),
@@ -225,7 +232,7 @@ pub(crate) enum Stop {
     Failed(String),
 }
 
-/// The states a window is told, `_NET_WM_STATE`.
+/// The states a window is told: `_NET_WM_STATE`, and `WM_STATE` for `minimised`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct NetState {
     pub fullscreen: bool,
@@ -233,6 +240,10 @@ pub(crate) struct NetState {
     pub maximized: bool,
     /// Hidden: on no output, X11's way of saying `suspended`.
     pub hidden: bool,
+    /// Minimised: `WM_STATE` is `IconicState` (ICCCM 4.1.3.1), and `_NET_WM_STATE` holds
+    /// `_NET_WM_STATE_HIDDEN` whatever `hidden` says. Not minimised, `WM_STATE` is
+    /// `NormalState`.
+    pub minimised: bool,
 }
 
 /// What Yuna's loop asks of the manager.
@@ -252,7 +263,7 @@ pub(crate) enum Command {
     AllowCommits(Window),
     /// Pings a window (`_NET_WM_PING`); its answer comes as [`ManagerEvent::PingAnswered`].
     Ping(Window),
-    /// Sets the states a window is told.
+    /// Sets the states a window is told, and its `WM_STATE` when it changes.
     State { window: Window, state: NetState },
     /// Gives the X input focus to a window, as its model asks (ICCCM 4.1.7), and names it in
     /// `_NET_ACTIVE_WINDOW`; or to none.

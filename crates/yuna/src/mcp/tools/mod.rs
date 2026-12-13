@@ -476,10 +476,12 @@ mod tests {
             focused: true,
             floating: false,
             fullscreen: false,
+            minimised: false,
             unresponsive: false,
         };
         let listed = window_json(&window, None);
         assert_eq!(listed["shell"], json!("x11"));
+        assert_eq!(listed["minimised"], json!(false));
         assert_eq!(listed["app_id"], json!("XTerm"));
         assert_eq!(listed["pid"], json!(4242));
         window.shell = WindowShell::Xdg;
@@ -503,6 +505,7 @@ mod tests {
             focused: false,
             floating: false,
             fullscreen: false,
+            minimised: false,
             unresponsive: false,
         };
         assert_eq!(window_json(&window, None).get("colours"), None);

@@ -687,6 +687,11 @@ impl Client {
         self.state.windows[window].toplevel.unset_maximized();
     }
 
+    /// Asks to be minimised.
+    pub fn set_minimized(&mut self, window: usize) {
+        self.state.windows[window].toplevel.set_minimized();
+    }
+
     /// Unmaps the window: a commit without a buffer.
     pub fn unmap(&mut self, window: usize) {
         let surface = &self.state.windows[window].surface;

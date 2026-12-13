@@ -154,6 +154,11 @@ own rules.
   tiling, scrolling columns or dwindle, or to its floating windows, then tidies the tree.
   Each window's record names the workspace that holds it, so that finding a window costs a
   search of its seat's workspaces by id, never of their windows.
+- **Minimised windows** ([ADR-0168](adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)) leave
+  their workspace's layout as they would close, but the workspace keeps them, each with its
+  place: its column, its index there, the column's width, fullscreen, or its floating rectangle
+  and pin. `Layout::focus_window`, which activation and `FocusWindow` reach, puts one back there;
+  an operation that would move or reshape one is refused (`WindowMinimised`).
 - **Reading it.** The compositor reads `Layout::arrange`: each window an output shows, bottom to
   top, with the size it is asked, its rectangle on the output's pixel grid, its states, and its
   workspace, layer and column, which motion follows. Where one window is, `Layout::window_place`,
@@ -358,6 +363,11 @@ step; in short:
   same way, so that no client waits for ever. Those waiting for callbacks are kept in a set
   ordered by when each is due (`HiddenFrames`): the deadline takes the windows due, never walks
   every window.
+- **Minimised windows** are hidden, told `suspended`, and called back never: their client asked
+  to disappear ([ADR-0168](adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)). They count among no
+  hidden windows waiting, so nothing of Yuna runs for them until activation or `FocusWindow`
+  brings them back; the frame callbacks they asked meanwhile come at the first refresh that
+  shows them.
 - **How it fails.** A drawing the renderer fails is logged, once every
   `FAILED_DRAWINGS_LOG_PERIOD` at most; its presentation feedback is discarded and the captures
   waiting on it fail. A client's buffer that fails to draw is left out of the frame by Smithay's
@@ -374,6 +384,8 @@ An `xdg_toplevel` ([`shell.rs`](../crates/yuna/src/shell.rs),
    A window past a cap (`MAX_WINDOWS_PER_CLIENT`, `MAX_WINDOWS`), or that the layout refuses, is
    not shown, and gets frame callbacks at the hidden windows' rate
    ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md)).
+   `xdg_toplevel.set_minimized` on a mapped window minimises it; before it is mapped, it is
+   ignored.
 3. Each later commit passes on its limits and geometry when they change, and arms its output's
    refresh when the window is shown.
 4. Its configures follow the layout's arrangements, at refreshes. Fullscreen and maximise
@@ -680,6 +692,12 @@ end.
   stream keeps a made-up `KeymapNotify` from making x11rb lose its place (`manager/stream.rs`).
   Only Xwayland's own `WL_SURFACE_SERIAL` pairs a window with its surface.
 - Its sync requests and pings share one clock deadline, armed only while one waits.
+- A client minimises its window with `WM_CHANGE_STATE` and `IconicState`, or by adding
+  `_NET_WM_STATE_HIDDEN`; Yuna sets `WM_STATE` to `IconicState` and `_NET_WM_STATE_HIDDEN` then,
+  and back to `NormalState` when activation or `FocusWindow` brings it back
+  ([ADR-0168](adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
+  The window stays mapped in X11, so ICCCM's way back, its client mapping it again, does not
+  reach Yuna ([debt](debt.md#xwayland)).
 
 **Menus.** An override-redirect window, a menu, a tooltip or a drag's icon, is placed and mapped
 by its client alone. It is shown once mapped and paired with a buffer, drawn just above the window

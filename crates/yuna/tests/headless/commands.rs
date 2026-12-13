@@ -253,3 +253,55 @@ fn a_caller_reaches_neither_the_windows_nor_the_outputs_of_another_seat() {
         .command(as_agent, Command::FocusOutput(agents_output))
         .expect("the agent's own output");
 }
+
+/// A command that would place a minimised window is refused with its reason, nothing changed; a
+/// move of the window named brings it back first, since it focuses it, then moves it
+/// ([ADR-0168](../../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
+#[test]
+fn a_command_on_a_minimised_window_is_refused_or_brings_it_back() {
+    let mut compositor = manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    let w = open_and_commit(&mut compositor, &mut client, RED);
+    open_and_commit(&mut compositor, &mut client, RED);
+    run_armed_deadlines(&mut compositor);
+    client.set_minimized(w);
+    client.roundtrip(&mut compositor);
+    run_armed_deadlines(&mut compositor);
+    let minimised = WindowId(1);
+    assert!(compositor.layout().is_minimised(minimised));
+
+    for command in [
+        Command::SetFullscreen {
+            window: Some(minimised),
+            on: true,
+        },
+        Command::SetFullWidth {
+            window: Some(minimised),
+            on: true,
+        },
+        Command::SetFloating {
+            window: Some(minimised),
+            on: true,
+        },
+    ] {
+        assert_eq!(
+            compositor.command(owner(), command),
+            Err(Refusal::WindowMinimised)
+        );
+    }
+    assert!(compositor.layout().is_minimised(minimised));
+
+    compositor
+        .command(
+            owner(),
+            Command::MoveWindowToWorkspace {
+                window: Some(minimised),
+                workspace: "two".to_owned(),
+            },
+        )
+        .expect("the window comes back and moves");
+    let info = compositor.layout().window(minimised).expect("still there");
+    assert!(!info.minimised);
+    assert_eq!(info.workspace.as_deref(), Some("two"));
+    assert_eq!(compositor.layout().focused(OWNER_SEAT), Some(minimised));
+}

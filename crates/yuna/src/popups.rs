@@ -9,7 +9,8 @@
 //! positioner's rules, then its constraint adjustments against the output its window is shown
 //! on. Its initial commit gets its configure; its first buffer shows it. Its commits arm its
 //! window's output, and its frame callbacks and presentation feedback go with its window's
-//! (`frames.rs`), at the hidden windows' rate when the window is hidden.
+//! (`frames.rs`), at the hidden windows' rate when the window is hidden, never while it is
+//! minimised.
 //!
 //! A popup that asks an explicit grab gets it on its client's own seat, when the grab's serial is
 //! one that seat sent to the popup's window: the last keyboard `enter` or key press while its

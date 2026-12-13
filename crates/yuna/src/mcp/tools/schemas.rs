@@ -217,6 +217,9 @@ pub fn definitions() -> Value {
                 later (null when its output's frame does not draw it), place: its rectangle in the layout, where it rests \
                 once its motion ends (null when hidden), motion_ends_ns: when its output's \
                 motion ends, on the clock's scale (null at rest), focus, floating, fullscreen, \
+                minimised: out of the layout, drawn nowhere and sent nothing until focused \
+                again, its output and place null, floating and fullscreen those it comes back \
+                with, \
                 unresponsive: an X11 window asked to close that left its ping unanswered 5 s. \
                 With neither --animations nor --reduced-motion, rect is place and \
                 motion_ends_ns null. With colour, each window also gives colours: one \

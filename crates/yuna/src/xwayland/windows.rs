@@ -23,8 +23,11 @@
 //!    output; its size from its surface; both less its frame extents and divided by XWayland's
 //!    scale. The caps on windows count the X11 client behind it, never Xwayland.
 //! 5. **Told its place** at each arrangement ([`State::tell_x11`]): an X11 rectangle, its logical
-//!    place times XWayland's scale, and its `_NET_WM_STATE`. A fullscreen window on an output
-//!    whose mode its client emulates gets that mode's rectangle, so that Xwayland scales its
+//!    place times XWayland's scale, its `_NET_WM_STATE`, and its `WM_STATE`: `IconicState` while
+//!    it is minimised, which its client asks with `WM_CHANGE_STATE` or by adding
+//!    `_NET_WM_STATE_HIDDEN` ([ADR-0168](../../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)),
+//!    `NormalState` once activation or `FocusWindow` brings it back. A fullscreen window on an
+//!    output whose mode its client emulates gets that mode's rectangle, so that Xwayland scales its
 //!    surface. Only a change is sent. The windows are then restacked, since Xwayland finds the
 //!    window under the pointer through X11's stacking.
 //! 6. **Resized** with a sync request, when it lists `_NET_WM_SYNC_REQUEST`: Xwayland holds its
@@ -737,6 +740,7 @@ impl State {
             ManagerEvent::StateRequest { window, change } => {
                 self.x11_state_request(server, window, change);
             }
+            ManagerEvent::MinimiseRequest(window) => self.x11_minimise_request(server, window),
             ManagerEvent::ActivateRequest(window) => self.x11_activate_request(server, window),
             ManagerEvent::SyncCounter { window, value } => {
                 self.x11_sync_counter(server, window, value);
@@ -1370,6 +1374,17 @@ impl State {
         }
     }
 
+    /// A client asks to be minimised (`WM_CHANGE_STATE`, `_NET_WM_STATE_HIDDEN` added): the
+    /// window is minimised through the one path every shell takes, [`State::request_minimise`],
+    /// which leaves a window minimised already. A window not open is left.
+    fn x11_minimise_request(&mut self, server: u64, window: Window) {
+        let Some(root) = self.x11_root(server, window) else {
+            tracing::debug!(window, "a minimising of an X11 window not open is ignored");
+            return;
+        };
+        self.request_minimise(&root);
+    }
+
     /// `window`'s client asks for it to be activated (`_NET_ACTIVE_WINDOW`), as xdg-activation
     /// without a token: the layout takes it when the client has its seat's focus, moving it
     /// among its own windows; otherwise the window is marked urgent.
@@ -1467,6 +1482,7 @@ impl State {
             fullscreen: told.fullscreen,
             maximized: full_width,
             hidden: told.hidden,
+            minimised: told.minimised,
         };
         let configure = match rect {
             Some(rect) if Some(rect) != x11_window.told || owed => Some(rect),

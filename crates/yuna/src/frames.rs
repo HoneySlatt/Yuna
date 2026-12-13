@@ -63,7 +63,9 @@
 //! A window shown on no output is hidden: it is told `suspended`, its content updates are
 //! discarded, and its frame callbacks go out at most once a second, through one deadline armed
 //! only while such a window waits for one. A window the layout refused to open is treated the
-//! same way, so that its client never waits for ever.
+//! same way, so that its client never waits for ever. A minimised window is hidden too, but gets
+//! no frame callback at all until it comes back: its client asked to disappear
+//! ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
 //!
 //! A window's popups go with it: drawn just above it, at its rectangle and alpha, called back,
 //! reported presented or discarded, and entering or leaving outputs with its own surfaces.
@@ -293,19 +295,34 @@ impl State {
         } else if unseen {
             let trees = self.window_trees(root);
             discard_presentation_feedback(&trees);
-            if waits_for_frame(&trees) {
+            if waits_for_frame(&trees) && !self.is_minimised(root) {
                 self.hidden_window_waits(root);
             }
         }
     }
 
+    /// Whether the toplevel of `root` is a minimised window: hidden, it gets no frame callbacks
+    /// at all, not even at the hidden windows' rate, until it comes back
+    /// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
+    pub(crate) fn is_minimised(&self, root: &WlSurface) -> bool {
+        self.toplevels
+            .get(&root.id())
+            .and_then(|toplevel| toplevel.window)
+            .is_some_and(|window| self.layout.is_minimised(window))
+    }
+
     /// The toplevel of `root` has just been hidden by an arrangement, or refused by the layout or
     /// a cap on windows (`State::map`): if it waits for frame callbacks, it counts among the
-    /// hidden windows waiting. A refusal may come outside any commit: an X11 window whose surface
-    /// committed before Yuna read its serial opens when the serial pairs them
+    /// hidden windows waiting, unless it is minimised, which waits for nothing. A refusal may come
+    /// outside any commit: an X11 window whose surface committed before Yuna read its serial
+    /// opens when the serial pairs them
     /// (`xwayland/windows.rs`). Nothing else would then send its callbacks, and Xwayland, which
     /// waits for them, would never draw it again.
     pub(crate) fn hidden_window_may_wait(&mut self, root: &WlSurface) {
+        if self.is_minimised(root) {
+            self.hidden_window_stops_waiting(root);
+            return;
+        }
         // One waiting already has its deadline armed: its trees need no walk again.
         let waiting = self
             .toplevels
@@ -822,6 +839,7 @@ impl State {
                 let states = LayoutStates {
                     fullscreen: info.fullscreen || info.fake_fullscreen,
                     full_width: info.full_width,
+                    minimised: info.minimised,
                 };
                 (window, states)
             })
@@ -873,6 +891,7 @@ impl State {
                             full_width: layout_states.full_width,
                             activated: placed.activated,
                             hidden: false,
+                            minimised: false,
                         },
                         // Still drawn while it slides out of view, no longer arranged: visible
                         // until the motion ends, at the size and place it has.
@@ -883,6 +902,7 @@ impl State {
                             full_width: layout_states.full_width,
                             activated: false,
                             hidden: false,
+                            minimised: false,
                         },
                     };
                     self.tell(&root, told);
@@ -900,6 +920,7 @@ impl State {
                         full_width: layout_states.full_width,
                         activated: false,
                         hidden: true,
+                        minimised: layout_states.minimised,
                     };
                     self.tell(&root, told);
                     self.move_to_output(&root, None);
@@ -1042,7 +1063,7 @@ impl State {
 /// The hidden windows waiting for frame callbacks, ordered by when their callbacks are due: a
 /// window no output shows, hidden by an arrangement or refused, counts here from the commit that
 /// asks one, or the arrangement that hides it waiting, until its callbacks are sent, an output
-/// shows it, it is neither mapped nor refused any more, or it goes
+/// shows it, it is minimised, it is neither mapped nor refused any more, or it goes
 /// ([`Toplevel::hidden_wait`](crate::shell::Toplevel)). The hidden windows' deadline takes the
 /// windows due from here rather than walking every window: the caps on windows bound those in the
 /// layout, not those refused, which are as many as their clients make. A window is its toplevel's
@@ -1373,6 +1394,8 @@ struct LayoutStates {
     fullscreen: bool,
     /// Its column is full width, or it is maximised.
     full_width: bool,
+    /// It is minimised (ADR-0168).
+    minimised: bool,
 }
 
 #[cfg(test)]

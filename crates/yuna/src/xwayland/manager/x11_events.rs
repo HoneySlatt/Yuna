@@ -200,6 +200,7 @@ impl Manager<'_> {
             logged: false,
             alarm: None,
             commits_held: false,
+            iconic: false,
             past_limit,
         };
         // A window made or reparented to the root goes on top of its siblings.
@@ -337,6 +338,7 @@ impl Manager<'_> {
             return Ok(true);
         }
         tracked.mapped = false;
+        tracked.iconic = false;
         let told = !tracked.past_limit;
         if std::mem::take(&mut tracked.managed) {
             self.connection.change_property32(
@@ -437,7 +439,8 @@ impl Manager<'_> {
         Ok(self.post(ManagerEvent::Properties { window, properties }))
     }
 
-    /// The client messages the manager takes; others are left.
+    /// The client messages the manager takes; others are left. A request to be minimised, by
+    /// `WM_CHANGE_STATE` or `_NET_WM_STATE_HIDDEN`, goes to Yuna, which decides.
     fn client_message(&self, message: &ClientMessageEvent) -> GoOn {
         let atoms = &self.atoms;
         let data = message.data.as_data32();
@@ -485,11 +488,15 @@ impl Manager<'_> {
                 fullscreen: names(atoms._NET_WM_STATE_FULLSCREEN),
                 maximized: names(atoms._NET_WM_STATE_MAXIMIZED_HORZ),
             };
-            if names(atoms._NET_WM_STATE_HIDDEN) {
-                tracing::debug!(
-                    window,
-                    "an X11 window asks to be hidden: Yuna minimises nothing"
-                );
+            // Only adding `_NET_WM_STATE_HIDDEN` minimises (ADR-0168). Removing it asks for
+            // nothing: a window comes back by activation or `FocusWindow`. A toggle is
+            // ignored too, as EWMH advises a manager to: a window hidden by its workspace holds
+            // `_NET_WM_STATE_HIDDEN` already, and its client's toggle would minimise it.
+            if names(atoms._NET_WM_STATE_HIDDEN) && action == StateAction::Add {
+                let posted = self.post(ManagerEvent::MinimiseRequest(window));
+                if !posted {
+                    return false;
+                }
             }
             if change.fullscreen || change.maximized {
                 return self.post(ManagerEvent::StateRequest { window, change });
@@ -502,10 +509,7 @@ impl Manager<'_> {
                 "an X11 window asks to be moved: Yuna has no interactive move"
             );
         } else if message.type_ == atoms.WM_CHANGE_STATE && data[0] == ICONIC_STATE {
-            tracing::debug!(
-                window,
-                "an X11 window asks to be iconified: Yuna minimises nothing"
-            );
+            return self.post(ManagerEvent::MinimiseRequest(window));
         }
         true
     }

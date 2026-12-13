@@ -30,7 +30,7 @@
 //! which the manager follows from the root's events, the serial that pairs it with its Wayland
 //! surface (`WL_SURFACE_SERIAL`, a client message Xwayland sends the manager; a client's copy is
 //! ignored), its sync counter's changes, and the client messages it sends: `_NET_WM_STATE`,
-//! `_NET_ACTIVE_WINDOW`, a ping's answer. It reads the properties of
+//! `_NET_ACTIVE_WINDOW`, `WM_CHANGE_STATE`, a ping's answer. It reads the properties of
 //! [`MAX_PROPERTIES_PER_CLIENT`] windows of one X11 client at most: a window made past them is
 //! followed without them, and Yuna is never told of it. The manager maps it when it asks, as
 //! Yuna maps a window past its client's limit in the layout, and it never shows: like that
@@ -42,12 +42,18 @@
 //! commits go, set the states, focus, close, ping, restack. When Yuna's watchdog waits on them,
 //! the thread pings Yuna's loop once it takes them. A manager that stops taking them is ended
 //! with its Xwayland (`xwayland/mod.rs`). What follows from a decision by ICCCM and EWMH alone,
-//! the manager does itself: `WM_STATE`, `_NET_FRAME_EXTENTS`, `_NET_CLIENT_LIST`, set once per
-//! batch of events and commands, the synthetic `ConfigureNotify` after a configure (ICCCM
-//! 4.1.5), the focus model (ICCCM 4.1.7), whether a window is asked to close or its client is
-//! ended, and at a withdrawal the deletion of `_NET_WM_STATE`, and of `_XWAYLAND_ALLOW_COMMITS`
-//! if a sync request held it. `_NET_WM_MOVERESIZE` and `WM_CHANGE_STATE` are taken and logged:
-//! Yuna has no interactive move, and minimises nothing.
+//! the manager does itself: `WM_STATE` at the map and at a withdrawal, `_NET_FRAME_EXTENTS`,
+//! `_NET_CLIENT_LIST`, set once per batch of events and commands, the synthetic
+//! `ConfigureNotify` after a configure (ICCCM 4.1.5), the focus model (ICCCM 4.1.7), whether a
+//! window is asked to close or its client is ended, and at a withdrawal the deletion of `_NET_WM_STATE`, and of `_XWAYLAND_ALLOW_COMMITS`
+//! if a sync request held it. A window's minimising is Yuna's decision
+//! ([ADR-0168](../../../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)):
+//! `WM_CHANGE_STATE` with `IconicState`, and `_NET_WM_STATE` adding `_NET_WM_STATE_HIDDEN`, are
+//! posted as [`ManagerEvent::MinimiseRequest`]; removing or toggling `_NET_WM_STATE_HIDDEN` is
+//! left, a window coming back by activation. Yuna then tells the
+//! state, [`Command::State`]: `WM_STATE` `IconicState` while the window is minimised, and
+//! `NormalState` again once it is back. `_NET_WM_MOVERESIZE` is taken and logged: Yuna has no
+//! interactive move.
 //!
 //! It also carries the seat's clipboard and primary selection between X11 and Wayland, both ways
 //! (`bridge.rs`): it posts what X11 clients copy and ask, and takes Yuna's word of what Wayland
@@ -599,6 +605,9 @@ struct Tracked {
     alarm: Option<(Alarm, Counter)>,
     /// Whether its `_XWAYLAND_ALLOW_COMMITS` is 0: a sync request waits.
     commits_held: bool,
+    /// Whether its `WM_STATE` is `IconicState`, as Yuna's last [`Command::State`] said: Yuna
+    /// minimised it. Written only when it changes.
+    iconic: bool,
     /// Whether it was made past its client's [`MAX_PROPERTIES_PER_CLIENT`]: its properties not
     /// read, nothing of it posted to Yuna, and mapped by the manager when it asks, below every
     /// window Yuna stacks, out of `_NET_CLIENT_LIST`.

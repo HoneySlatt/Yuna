@@ -122,6 +122,7 @@ pub fn window_json(
         "focused": window.focused,
         "floating": window.floating,
         "fullscreen": window.fullscreen,
+        "minimised": window.minimised,
         "unresponsive": window.unresponsive,
     });
     if let Some(colours) = colours {

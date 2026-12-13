@@ -175,6 +175,11 @@ pub struct WindowDescription {
     pub floating: bool,
     /// Whether it is fullscreen.
     pub fullscreen: bool,
+    /// Whether it is minimised
+    /// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)):
+    /// out of the layout, drawn nowhere and sent nothing until it is focused again; `floating`
+    /// and `fullscreen` are then the states it comes back with.
+    pub minimised: bool,
     /// Whether it left a ping unanswered and has answered none since: an X11 window asked to
     /// close, its program frozen ([`X11_PING_TIMEOUT`](crate::X11_PING_TIMEOUT)). Never true of
     /// an xdg-shell window: Yuna pings none.
@@ -1358,8 +1363,8 @@ impl Compositor {
     /// breaks what [`Compositor::command`] holds: it takes no [`Caller`], so that it moves any
     /// seat's window, where a caller reaches its own seat's alone (ADR-0138, ADR-0146). The
     /// layout's own invariants hold: the move is the layout's `set_floating_rect`. Refused for an
-    /// unknown or tiled window, and one its output does not show: on a workspace not shown, or
-    /// under a fullscreen window.
+    /// unknown, tiled or minimised window, and one its output does not show: on a workspace not
+    /// shown, or under a fullscreen window.
     #[doc(hidden)]
     pub fn place_window(&mut self, window: WindowId, x: f64, y: f64) -> Result<(), Refusal> {
         self.state.place_floating_window(window, x, y)

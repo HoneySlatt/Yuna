@@ -17,7 +17,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::messages::{Command, ManagerEvent};
 use super::owed::Sent;
-use super::{Failure, GoOn, Manager, ManagerConnection, NORMAL_STATE, lock};
+use super::{Failure, GoOn, ICONIC_STATE, Manager, ManagerConnection, NORMAL_STATE, lock};
 use crate::xwayland::properties::X11Rect;
 
 /// The variable that, in a debug build, makes an X11 manager's thread panic when Yuna asks it to
@@ -119,6 +119,24 @@ impl Manager<'_> {
                 {
                     return Ok(true);
                 }
+                // ICCCM 4.1.3.1: a minimised window is iconic, a window back is normal. Only a
+                // change is written, as the map writes it Normal.
+                if let Some(tracked) = self.windows.get_mut(&window)
+                    && std::mem::replace(&mut tracked.iconic, state.minimised) != state.minimised
+                {
+                    let wm_state = if state.minimised {
+                        ICONIC_STATE
+                    } else {
+                        NORMAL_STATE
+                    };
+                    connection.change_property32(
+                        PropMode::REPLACE,
+                        window,
+                        atoms.WM_STATE,
+                        atoms.WM_STATE,
+                        &[wm_state, x11rb::NONE],
+                    )?;
+                }
                 let mut names = Vec::new();
                 if state.fullscreen {
                     names.push(atoms._NET_WM_STATE_FULLSCREEN);
@@ -127,7 +145,7 @@ impl Manager<'_> {
                     names.push(atoms._NET_WM_STATE_MAXIMIZED_HORZ);
                     names.push(atoms._NET_WM_STATE_MAXIMIZED_VERT);
                 }
-                if state.hidden {
+                if state.hidden || state.minimised {
                     names.push(atoms._NET_WM_STATE_HIDDEN);
                 }
                 connection.change_property32(
