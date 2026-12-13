@@ -18,21 +18,22 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
 - **Who needs it**: the clients read in their sources ([survey](survey.md#wayland-protocols-the-rivals-and-the-clients))
   and the owner's projects ([client needs](client-needs.md)).
 - **niri, KWin, Hyprland**: what each offers, from the [survey](survey.md#wayland-protocols-the-rivals-and-the-clients)
-  of 2026-11-14: `Y` offered, `Yn` at version n, `N` not found, `?` unknown, `c` behind an
-  option, `*` from wayland.app alone.
+  of 2026-11-14, read again at the [field watch of 2026-12-13](survey.md#field-watch-of-2026-12-13):
+  `Y` offered, `Yn` at version n, `N` not found, `?` unknown, `c` behind an option, `*` from
+  wayland.app alone; `(main: …)` what its main branch offers, not yet released.
 
 | Protocol | Global | Yuna | Who needs it | niri | KWin | Hyprland |
 |---|---|---|---|---|---|---|
 | wayland | `wl_compositor`, `wl_subcompositor`, `wl_shm`, `wl_seat`, `wl_output`, `wl_data_device_manager` | Offered, every client; a seat's `wl_seat` and `wl_output`s to its own clients ([ADR-0112](adr/0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md)) | Every client | Y | Y | Y |
 | linux-dmabuf-v1 | `zwp_linux_dmabuf_v1` | Offered, every client, when the renderer imports a format: v6 with feedback, naming no device on llvmpipe, with its formats of one plane alone, and the render node on the GPU ([ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)) | Mesa's Vulkan WSI, Aerith | Y | Y5 | Y5 |
-| presentation-time | `wp_presentation` | Offered, every client | Mesa's Vulkan WSI, mpv, Aerith, SlimeEngine | Y | Y2 | Y2 |
+| presentation-time | `wp_presentation` | Offered, every client | Mesa's Vulkan WSI, mpv, Aerith, SlimeEngine | Y | Y2 (main: Y3) | Y2 |
 | tablet-v2 | — | Planned, 2c ([ADR-0061](adr/0061-yunas-uses.md)) | The owner's tablet | Y | Y2 | Y1 |
 | viewporter | `wp_viewporter` | Offered, every client | Aerith | Y | Y1 | Y1 |
 | xdg-shell | `xdg_wm_base` | Offered, v7, every client; its windows told Yuna fullscreens and maximises them, not yet that it minimises them ([ADR-0173](adr/0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md)) | Every application | Y | Y6 | Y7 |
 | alpha-modifier-v1 | — | Not decided: no application needs it | — | N | Y1 | Y1 |
-| color-management-v1 | `wp_color_manager_v1` | Offered, v3, every client | Mesa's Vulkan WSI, Wine, Chromium, Firefox, mpv, Aerith | N | Y2 | Y3c |
-| color-representation-v1 | — | Planned, Stage 5 | Firefox's YUV video | N | Y1 | N |
-| commit-timing-v1 | — | Planned, 2c ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) | Mesa's Vulkan WSI, SlimeEngine | N | Yc | Yc |
+| color-management-v1 | `wp_color_manager_v1` | Offered, v3, every client | Mesa's Vulkan WSI, Wine, Chromium, Firefox, mpv, Aerith | N | Y2 | Y1c, Y3 behind a second option |
+| color-representation-v1 | — | Planned, Stage 5 | Firefox's YUV video | N | Y1 | N (main: Y1) |
+| commit-timing-v1 | — | Planned, 2c ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) | Mesa's Vulkan WSI, SDL3, SlimeEngine | N | Yc (main: Y1) | Yc |
 | content-type-v1 | — | Planned, 2c: a hidden game's pace ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) | Chromium, mpv, Aerith | N | Y1 | Y1 |
 | cursor-shape-v1 | `wp_cursor_shape_manager_v1` | Offered, every client | SDL3 | Y | Y2 | Y2 |
 | drm-lease-v1 | — | Not planned: no use of VR | Xwayland (VR) | Y | Y1 | Y1 |
@@ -45,15 +46,15 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
 | ext-session-lock-v1 | — | Planned, 2b ([ADR-0108](adr/0108-the-lock-begun-by-yuna-a-dead-or-frozen-locker-relieved.md)) | Hollow | Y | N | Y1 |
 | ext-transient-seat-v1 | — | Not decided: no application needs it | — | N | N | N |
 | ext-workspace-v1 | — | Planned, 2b: a shell on top ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) | — | Y | N | Y1 |
-| fifo-v1 | — | Planned, 2c ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) | Mesa's Vulkan WSI, Aerith, SlimeEngine | N | Y1 | Y1 |
+| fifo-v1 | — | Planned, 2c ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) | Mesa's Vulkan WSI, SDL3, Aerith, SlimeEngine | N | Y1 | Y1 |
 | fractional-scale-v1 | `wp_fractional_scale_manager_v1` | Offered, every client | SDL3, Aerith | Y | Y1 | Y1 |
 | linux-drm-syncobj-v1 | — | Planned, 2a, in the queue of commits ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)) | Mesa's Vulkan WSI, Xwayland, Chromium | N | Y1 | Y1 |
 | pointer-warp-v1 | — | Planned, 2c ([ADR-0061](adr/0061-yunas-uses.md)) | Wine | N | Y1 | Y1 |
 | security-context-v1 | — | Planned, Stage 6: sandboxed programs kept from sensitive protocols | Flatpak | Y | Y1 | Y1 |
-| single-pixel-buffer-v1 | — | Planned, 2c | mpv | Y | Y1 | Y1 |
+| single-pixel-buffer-v1 | — | Planned, 2c | mpv | N (in its tests alone) | Y1 | Y1 |
 | tearing-control-v1 | — | Planned, Stage 4 | Mesa's Vulkan WSI, Xwayland | N | Y1 | Y1 |
 | xdg-activation-v1 | `xdg_activation_v1` | Offered, every client | SDL3, Firefox | Y | Y1 | Y1 |
-| xdg-dialog-v1 | `xdg_wm_dialog_v1` | Offered, every client | GTK 4 | N | Y1 | Y1 |
+| xdg-dialog-v1 | `xdg_wm_dialog_v1` | Offered, every client | GTK 4, Chromium | N | Y1 | Y1 |
 | xdg-system-bell-v1 | — | Planned, 2c: the bell to the shell ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) | — | N | Y1 | Y1 |
 | xdg-toplevel-drag-v1 | — | Planned, 2c | Chromium's detached tabs | N | Y1 | N |
 | xdg-toplevel-icon-v1 | — | Planned, 2c, with Hollow's taskbar | Wine | N | Y1 | N |

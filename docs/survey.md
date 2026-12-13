@@ -69,7 +69,8 @@ since and adds its own dated section ([ADR-0171](adr/0171-the-field-watched-ever
   protocol error; version 2 drops the rule. Mesa binds version 1.
 - `wp_presentation` version 3 (wayland-protocols 1.50) adds the flags `fixed_rate` and
   `variable_rate`; KWin, Mutter and wlroots send version 2, where a VRR output's refresh is its
-  fastest rate or 0. No other protocol tells a client that VRR is on.
+  fastest rate or 0. No other protocol tells a client that VRR is on. KWin's and Mutter's main
+  branches send version 3 since December 2026 ([field watch](#field-watch-of-2026-12-13)).
 - No compositor reads panel luminance from DisplayID (libdisplay-info does not parse it yet), models
   an OLED's automatic brightness limiting, or protects OLEDs from burn-in.
 - No Wayland protocol lets a client ask for a refresh rate; no compositor switches the rate itself
@@ -385,7 +386,7 @@ makes `docs/protocols.md` the list Yuna keeps from this.
 | linux-drm-syncobj-v1 | staging | Explicit GPU sync with timelines | N | Y1 | Y1 | Y1 | Y1* |
 | pointer-warp-v1 | staging | Client moves the pointer | N | Y1 | Y1 | N | Y1* |
 | security-context-v1 | staging | Sandboxed clients get a restricted socket | Y | Y1 | Y1 | Y | N* |
-| single-pixel-buffer-v1 | staging | One-colour buffers without memory | Y | Y1 | Y1 | Y | Y1* |
+| single-pixel-buffer-v1 | staging | One-colour buffers without memory | N, in its tests alone ([field watch](#field-watch-of-2026-12-13)) | Y1 | Y1 | Y | Y1* |
 | tearing-control-v1 | staging | Allow tearing (async present) for a surface | N | Y1 | Y1 | Y1 | N* |
 | xdg-activation-v1 | staging | Ask to focus a window with a token | Y | Y1 | Y1 | Y | Y1* |
 | xdg-dialog-v1 | staging | Mark a toplevel as a modal dialog | N | Y1 | Y1 | N | Y1* |
@@ -719,7 +720,9 @@ kernel read is 6.18.60, the extracted tree at hand; the desktop runs 7.3.1, not 
 - **Rings.** The high-priority graphics queue is pipe 1, queue 0, when a part has more than one
   graphics ring (`amdgpu_gfx.c:168-188`). Graphics rings: GFX9 (the laptop's Raven) 1, GFX10.1 1,
   GFX10.3 (the RX 6900 XT; the Steam Deck) 2, GFX11 1, GFX12 1 (`gfx_v*_0.c`). Where there is one,
-  high priority orders the kernel's software queue only.
+  high priority orders the kernel's software queue only. From Linux 7.2 the DRM scheduler's
+  default policy is fair, so a priority weighs run time rather than orders a queue
+  ([field watch](#field-watch-of-2026-12-13)).
 - **RADV** opens the render node (`src/amd/vulkan/radv_physical_device.c:2527`) and makes one
   context per queue priority (`radv_device.c:1544`), so it is never master.
 - **i915 and Xe** grant priority to `CAP_SYS_NICE` alone (`i915/gem/i915_gem_context.c:188`,
@@ -806,3 +809,109 @@ wayland 1.26.0, wayland-protocols 1.50, Mesa 26.3.2, and Smithay at Yuna's pinne
   `commit-timing-v1`, one buffer-less commit beside each present, so about twice the images in
   updates. `fifo-v1`'s wait is ignored for a synchronised subsurface (its text, KWin, Hyprland),
   and may be when the surface is hidden (Mutter does).
+
+## Field watch of 2026-12-13
+
+The first field watch ([ADR-0171](adr/0171-the-field-watched-every-six-weeks-the-updates-with-it.md)):
+what the field released or merged from 2026-11-14 to 2026-12-13, read on 2026-12-13 in release
+pages, tags, merged changes and commit messages. Each item ends with its outcome. Not read:
+lore.kernel.org (refused; the DRM pulls read as merge commits in Linus's tree), AMD's newsroom
+(empty pages), the full notes of KWin 6.8.4 and of Xwayland's tags.
+
+**Wayland and wayland-protocols**
+
+- No release: wayland 1.26.0 (2026-07-16) and wayland-protocols 1.50 (2026-10-29) are the newest
+  ([wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/tags)). Merged
+  on main since 1.50: clarifications of `ext-background-effect` and of xdg-shell's sizes (never
+  negative). *Nothing.*
+- Proposals active in the window, none merged: `color-management` version 4 (MR 539); a capture
+  source for the whole desktop (MR 557); `ext-transient-output`, virtual outputs for remote
+  sessions (MR 546); `wp_content_frame_rate_v1`, a video's rate told to the compositor (MR 518);
+  an xdg-shell `resize` capability for tiling compositors (MR 556). *Read again at the next watch.*
+
+**The rivals**
+
+- Releases: KWin 6.8.4 (2026-12-01, fixes), Mutter 51.2 (2026-12-01), gamescope 3.17.1 (a tag of
+  2026-12-04, no notes: Wayland clipboard, BT.2100 image descriptions). niri 26.04, Hyprland
+  0.57.2, wlroots 0.20.2 and sway 1.12 have none. niri's repository moved to
+  [niri-wm/niri](https://github.com/niri-wm/niri). *Nothing.*
+- **niri stops its one frame callback a second to hidden windows** (main, `8cace164`, 2026-11-27):
+  "unconditional 1 FPS callbacks aren't actually a good idea. Other compositors (Mutter, sway)
+  don't send them, and clients developed their own workarounds" (GLFW, SDL2, Xwayland); Firefox
+  takes a second without a callback for occlusion, so niri's callbacks kept it from noticing it
+  was hidden. A window rule, `offscreen-fps`, keeps them for games that stall when hidden.
+  Chromium uses xdg-shell's `suspended` from version 6, and a callback timeout below it
+  (`e770f4225`, 2026-12-07). Yuna sends one a second and `suspended`
+  ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)). *A decision put to the owner.*
+- KWin's and Mutter's main branches send `wp_presentation` version 3 and its `fixed_rate` and
+  `variable_rate` flags (KWin `5c3aa832`, 2026-12-09; Mutter `f46648ab`, 2026-12-02). KWin's main
+  offers `commit-timing-v1` by default; Hyprland's main offers `color-representation-v1`
+  (`489b1119`, 2026-11-19). *The rivals' columns of [`protocols.md`](protocols.md) updated.*
+- niri offers `single-pixel-buffer-v1` only in its tests (`src/niri.rs`, `#[cfg(test)]`): the
+  survey's and `protocols.md`'s `Y` were wrong. Hyprland's `color-management-v1` is version 1
+  behind `render:cm_enabled`, version 3 behind `experimental:wp_cm_1_2` as well. *Corrected.*
+- Mutter's main drives adaptive backlight modulation through a KMS property (2026-11-20).
+  *Read at Stage 5's design, with OLED care.*
+
+**The clients**
+
+- Chromium ([chromium/chromium](https://github.com/chromium/chromium), main):
+  `xdg-session-management-v1` supported and on by default (`477646da9`, `c901dc5fc`,
+  2026-12-02), so that GNOME and KWin put a relaunched browser's windows back on their
+  workspaces; `xdg-dialog-v1` (`492b8b527`); `xdg_toplevel.wm_capabilities` honoured
+  (`7b3400fd2`, 2026-12-08); occlusion reported from `suspended` or stalled callbacks
+  (`999fa2e3d`); pointer lock's unadjusted movement (`4ff4fed2c`); HDR video metadata passed to
+  the compositor in fullscreen, for KWin alone, recognised by a KDE global (`4f9f659a0`,
+  2026-11-25). Outcomes: `wm_capabilities`, [issue #17](https://github.com/HoneySlatt/Yuna/issues/17):
+  Yuna announces an empty list; session management is planned at 2c already; the HDR allowlist
+  is *read at Stage 5's design*.
+- Firefox ([mozilla-firefox/firefox](https://github.com/mozilla-firefox/firefox), main): HDR on
+  Wayland turned on in Nightly (bug 2084901, 2026-12-08), needing advertised dmabuf formats for
+  HDR video (bug 2083037); the window's attention asked through `xdg-activation` (bug 2092658);
+  a GPU process on Wayland (bug 1732951). *Read at Stage 5's design*; attention, *nothing* until
+  Yuna's focus behaviour at 2c.
+- SDL3 uses `fifo-v1` and `commit-timing-v1` for its framebuffer's vsync (`729a3ea5`,
+  2026-11-17). Mesa's WSI adds scRGB and BT.2100 image descriptions. GTK, mpv, Wine and Xwayland
+  start no new protocol. *`protocols.md`'s clients updated.*
+
+**The kernel, Mesa and Vulkan**
+
+- Linux: stable 7.3.8, mainline 7.4-rc6 (2026-12-06), 7.4 due about 2026-12-20; the survey had
+  read 6.18. Since then: the DRM scheduler's default policy is fair from 7.2 (drm-next of
+  2026-06-17: "change default to fair scheduler"); a `FIXED_MATRIX` colour operation with six
+  YCbCr to RGB matrices in 7.4, in amdgpu and vkms; connector properties `panel_type` (OLED,
+  LCD; 7.1) and colour format (7.3); amdgpu's HDMI 2.1 FRL, VRR and ALLM (7.2, 7.4); amdgpu's
+  FreeSync code unchanged in substance from 6.18 to 7.4-rc6. Outcomes: the priority's measure of
+  [ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)
+  records the kernel and its scheduler's policy (the survey's line
+  [above](#blending-and-a-compositors-priority) updated); the colour operation and the panel's
+  type are *read at Stage 5's design*; VRR, *nothing*.
+- Mesa: 26.3.1 (2026-11-18), 26.2.8 and 26.3.2 (2026-12-09), fixes; 27.0's first candidate is
+  due 2027-01-13. `VK_EXT_present_timing` on Wayland, in Mesa since 26.2.0, reads
+  `wp_presentation` and `commit-timing` on `CLOCK_MONOTONIC`, as ADR-0118's clock. *Nothing.*
+- Vulkan 1.4.369 to 1.4.371; `VK_EXT_external_semaphore_drm_syncobj` (1.4.370) imports and
+  exports timeline semaphores as DRM syncobjs, not yet in Mesa. *Read at M2.8's design.*
+- Hardware: no AMD or Intel GPU that changes Yuna's tiers; no VESA or HDMI Forum publication.
+  *Nothing.*
+
+**Rust, the crates and Smithay**
+
+- Rust 1.100.1 (2026-11-27) fixes a regression of type inference; 1.101.0 is due 2026-12-24,
+  1.102.0 2027-02-04 ([Cargo's changelog](https://doc.rust-lang.org/cargo/CHANGELOG.html)).
+  1.101 makes stable `Result::into_ok` (beside ADR-0140's `!`), `#[optimize(size)]`, and Cargo's
+  `profile.trim-paths`. Outcomes: the toolchain raised to 1.100.1 at this watch; 1.101's
+  features weighed at the next watch, with its notes.
+- RustSec: three advisories against `serde_json` (RUSTSEC-2026-0649, -0650, -0659, 2026-12-06),
+  fixed in 1.0.157, which `Cargo.lock` holds; `Cargo.toml` asks 1.0.154 or later. zbus 6.6.0
+  (2026-11-30) bounds the D-Bus messages a peer sends (header fields over 64 MiB refused, a stack
+  overflow fixed) in `zbus::wire`, which Yuna's accessibility buses use; Yuna has 6.3.0.
+  Outcomes: `serde_json`'s floor raised to 1.0.157 and zbus to 6.6.0 at this watch.
+- wayland-rs: no release since 0.31.14; its main branch reshapes `Dispatch`, drops
+  `delegate_dispatch!` and `WEnum`, and carries wayland 1.26's `wl_seat`. *Read at M2.13's
+  design*: Stage 2's core does not tie itself to 0.31's shapes. calloop, x11rb, drm-rs and
+  xkbcommon: nothing new.
+- Upstream Smithay, unreleased: `wl_keyboard` version 10's key repeat by the compositor;
+  xdg-foreign exports by the compositor; an unchanged selection no longer broadcast again; no
+  panic when a DRM cursor's buffer fails to map. None of Yuna's six patches
+  ([smithay-patches](smithay-patches.md)) landed. *Read at M2.12 to M2.14, which replace these
+  modules.*
