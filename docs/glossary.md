@@ -51,7 +51,7 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   ([ADR-0119](adr/0119-emulated-vrr-as-amdgpu-and-the-owners-monitor-do.md)).
 - **Build** (events): the compositor's turning of its *marks* into `yuna_ipc::Event`s, each
   marked fact compared with what was last told; at each round's end in `yuna mcp`, and at each
-  `events` call
+  `events` call; in `yuna --headless` at each round's end while a *subscription* reads
   ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)).
 - **Batch** (Stage 2a): the content updates one input to `yuna-surfaces` applies together, a
   parent's before its children's: a candidate's graph, or a transaction's members; the scene takes
@@ -208,6 +208,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Inert object** (Stage 2a): an object past its bound: it exists for its client, is never drawn,
   and Yuna keeps no resource for it, its buffers released at once and its frame callbacks answered
   ([ADR-0164](adr/0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md)).
+- **IPC socket**: `yuna-N` beside a seat's `wayland-N`, through which programs and `yuna msg`
+  read the compositor and send it commands, one JSON line each way
+  ([ADR-0180](adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md),
+  [ADR-0184](adr/0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md)).
 - **Latch**: the instant a scene view takes the scene as it is and makes its render list; the
   view finds its damage there, by comparing the new list with its last
   ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).
@@ -334,6 +338,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   with its seat and with Yuna.
 - **Protocol module**: Yuna's own handler of one protocol, owning its objects and its records of
   surfaces: today colour management and the X11 shell ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
+- **Protocol revision**: the IPC socket's number for its contract, given by `version`, raised
+  with each change of the socket announced as `changed-` or `removed-`
+  ([ADR-0181](adr/0181-the-ipcs-contract-in-0-x-examples-checked-both-ways-a-protocol-revision.md)).
 - **Proxy window** (drags): the X11 manager's own InputOnly window over the whole root,
   `XdndAware` 5, mapped while an X11 program's drag is over a Wayland window or over nothing, so
   that the X11 source finds a target in X11 there and talks to Yuna through it. It is kept after
@@ -407,6 +414,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   fatal, unlike one on the X11 manager's or an encoder's thread.
 - **Strip**: in scrolling columns, the row of columns of a workspace; the **view** is the part of
   it the output shows, and scrolls to keep the focused column whole.
+- **Subscription** (IPC): a connection to the IPC socket that asked `subscribe`: it is sent a
+  `state` (outputs, workspaces, focus, a first page of windows), the other pages, `synced`, then
+  the seat's events after the state; `missed`, then the state again, when it fell off the seat's
+  log ([ADR-0182](adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)).
 - **Suspended**: an `xdg_toplevel` state telling a client its window cannot be seen; Yuna sends it
   to hidden windows, to clients whose `xdg_wm_base` version has it (6 and later).
 - **Sync request**: `_NET_WM_SYNC_REQUEST`, a value an X11 window is sent before a configure that

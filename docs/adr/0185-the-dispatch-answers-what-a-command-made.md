@@ -18,7 +18,8 @@ except one test.
 
 ## Decision
 
-Decided while building M2.6c, on 2026-12-13, restating ADR-0146's point on the dispatch whole:
+Decided while building M2.6c and validated by the owner on 2026-12-13, restating ADR-0146's point
+on the dispatch whole:
 
 - **The dispatch knows its caller**: `Compositor::command(Caller, Command) -> Result<Done, Refusal>`.
   `Caller` holds the caller's seat now; the lock's permission and Hollow's role become fields of it

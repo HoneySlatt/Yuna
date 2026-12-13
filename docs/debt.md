@@ -422,8 +422,11 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   states it; namespace mode closes it, and each program's `containment` says which applies.
 - `windows` pages by window id, 128 windows a page at most, but a call that gives neither
   `after` nor `limit` lists every window of its seat, as before: past a few hundred, its reply
-  passes Claude Code's 25,000 tokens of tool output. Each page describes every window to choose
-  its own, its states read in one walk of the layout since M2.5. Kept: the tool's description
+  passes Claude Code's 25,000 tokens of tool output. A page describes its own windows alone since
+  M2.6c, but still reads every window's state, in one walk of the layout (`shell.rs`,
+  `describe_windows_pages`): ADR-0183's "a page costs its windows alone" holds for the
+  descriptions, not that walk, which a layout that reads one window's state without a search would
+  end (M2.13). Kept: the tool's description
   says that a call without a page may pass an agent's limit, and an agent that expects many
   windows pages.
 - A seat whose agent forgets it keeps its programs until Yuna stops: there is no lease. Kept: each
@@ -571,6 +574,21 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   makes `chmod` change its file instead, and the socket keeps the mode the umask gave it. Kept:
   another user cannot reach the folder, and each connection's user is checked all the same;
   bound under a umask of its own when the socket moves to the keeper (M2.19).
+- No `Refusal` for adding or removing an output on a display, which ADR-0183 promises: every
+  output is virtual today. Paid with the first display backend (Stage 2b).
+- ADR-0180's "a command added cannot compile without its wire form" holds as a lint, not the
+  compiler: `Command` is `#[non_exhaustive]` outside `yuna-ipc`, so `command_kind`'s exhaustive
+  match is clippy's `wildcard_enum_match_arm`, and a new kind's example in `socket.json` is asked
+  by the contract's test. Kept: Rust gives no stable lint for the missing variants of another
+  crate's enum.
+- A subscription naming an event kind an older Yuna does not know is answered `invalid_value`, and
+  `yuna msg` compares no protocols then, as it does for `unknown_command`. A request giving `kind`
+  twice runs the last. Kept: no consumer subscribes by kinds a Yuna may lack yet; paid with the
+  next kind added.
+- A subscriber of a seat with more than 1,024 windows, slower than its events, may fall off the
+  log while its state's pages go out, and be sent `missed` and the state again, round after round,
+  as long as the events come faster than it reads (`ipc/server.rs`). Kept: inherent to ADR-0182's
+  log; no such seat or reader yet.
 
 ## Accessibility
 

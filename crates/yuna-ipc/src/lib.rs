@@ -4,8 +4,8 @@
 //! and what it tells has happened
 //! ([ADR-0153](../../../docs/adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)).
 //!
-//! One command type serves every caller: the tests and MCP today, key bindings, gestures, the
-//! configuration's actions and Hollow later
+//! One command type serves every caller: the tests, MCP and the IPC socket today, key bindings,
+//! gestures, the configuration's actions and Hollow later
 //! ([ADR-0082](../../../docs/adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md),
 //! item 14). A [`Command`] is relative to its [`Caller`]: it acts on the caller's seat, and a
 //! command on a window with no window named acts on the window the caller's seat focuses, as a key
@@ -14,8 +14,8 @@
 //!
 //! One event stream serves every reader in the same way (ADR-0082, item 14): an [`Event`] says
 //! what happened on a seat, a window opened or placed, the focus moved, a client left; its
-//! documentation gives when the compositor builds them, and their order. MCP's `events` tool tells
-//! them today, Hollow later.
+//! documentation gives when the compositor builds them, and their order. MCP's `events` tool and
+//! the IPC socket's subscriptions tell them today, Hollow later.
 //!
 //! # What it promises
 //!
@@ -432,9 +432,10 @@ pub enum Refusal {
         /// The most bytes a name may take.
         most: usize,
     },
-    /// The compositor has no dispatch for this command. Yuna dispatches each of its commands, so
-    /// none gives it today; [`Command`] being `#[non_exhaustive]`, the dispatch still answers for
-    /// a command it does not know.
+    /// The compositor has no dispatch for this command, or the IPC socket no request of this
+    /// kind: what an older Yuna answers a newer caller. Yuna dispatches each of its commands;
+    /// [`Command`] being `#[non_exhaustive]`, the dispatch still answers for a command it does not
+    /// know.
     UnknownCommand,
 }
 

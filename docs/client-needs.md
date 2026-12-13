@@ -10,8 +10,11 @@ Weston, KWin or Mutter. Each moves to Yuna in its own sessions, by starting `yun
 --agent-seat` where it started sway: an agent's seat, its virtual keyboard and pointer, and
 `wlr-screencopy` ([ADR-0126](adr/0126-yuna-and-the-owners-other-projects.md)). Yuna's tests run
 uwui's and Pluto's drivers that way, at a pinned revision (`crates/yuna/tests/consumers.rs`).
-What sway's IPC (`swaymsg`) gives, the outputs and the window tree, comes with Yuna's IPC and
-`yuna msg` at M2.6c ([ADR-0170](adr/0170-a-command-interface-for-programs-an-ipc-socket-and-yuna-msg.md)).
+What sway's IPC (`swaymsg`) gives, the outputs and the window tree, Yuna's IPC socket and
+`yuna msg` give since M2.6c ([ADR-0170](adr/0170-a-command-interface-for-programs-an-ipc-socket-and-yuna-msg.md),
+[ADR-0183](adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)). SlimeEngine's
+`resized`, once its session rewrites it to resize by `yuna msg`, is held by Yuna's CI at a pinned
+revision.
 [`protocols.md`](protocols.md) says what each protocol below is in Yuna. Read in each repository
 on 2026-11-17; SlimeEngine's rows from 2026-12-13 as its session stated them, while it moved its
 windowed checks from Weston to Yuna. "Not decided" rows are placed with the owner one at a time.

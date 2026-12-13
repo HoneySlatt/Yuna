@@ -405,7 +405,7 @@ X11 window `WM_DELETE_WINDOW`, else its X11 client is ended.
 
 ### A command
 
-A caller (a test, MCP's `outputs` and `workspaces` tools, later the IPC's socket, key bindings and
+A caller (a test, MCP's `outputs` and `workspaces` tools, the IPC socket; later key bindings and
 Hollow) asks `Compositor::command(Caller, Command)` with `yuna-ipc`'s types
 ([ADR-0146](adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md),
 [ADR-0183](adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md));
@@ -438,12 +438,16 @@ changed nothing:
 A command added is a variant in `yuna-ipc`, its window, output and workspace in
 `Command::window`, `Command::output` and `Command::workspace`, whose matches list every variant so
 that the compiler asks for them, and its dispatch here, with its story in
-`tests/headless/commands.rs`, or `output_commands.rs` for the outputs and the agents' bounds.
+`tests/headless/commands.rs`, or `output_commands.rs` for the outputs and the agents' bounds. Its
+wire form follows ([ADR-0180](adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md)):
+its request in `ipc/shapes.rs` (`Request`, `asked`, `command_kind`, `KINDS`), its example in
+`tests/contracts/socket.json`, full and minimal, and an `added-` changelog fragment; the lint on
+`command_kind` and the contract's test say what is missing.
 
 ### The compositor's events
 
-What changes is told as `yuna_ipc::Event`s, one stream for every reader: MCP's agents today,
-Hollow later ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)).
+What changes is told as `yuna_ipc::Event`s, one stream for every reader: MCP's agents and the IPC
+socket's subscribers today, Hollow later ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)).
 [`events.rs`](../crates/yuna/src/events.rs) is the one module that makes them.
 
 1. **Nothing is kept until someone watches** (`Compositor::watch_events`); then every window and
@@ -928,7 +932,8 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
 - **Bounds.** A line over `MAX_LINE` ends the connection, in the framing the IPC socket shares
   (`ipc/lines.rs`). While `MAX_QUEUED_OUTPUT` of replies wait, no further request is read, and a
   waiting call's answer is held until the client reads. `windows` gives pages of
-  `MAX_WINDOWS_PER_PAGE` windows when asked, by window id. What an agent may ask is bounded
+  `mcp::MAX_WINDOWS_PER_PAGE` (128) windows when asked, by window id; the socket's pages hold
+  `ipc::MAX_WINDOWS_PER_PAGE` (1,024). What an agent may ask is bounded
   ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md),
   [ADR-0183](adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
 - **Stopping.** When its input closes, or at SIGTERM or SIGINT, Yuna ends every process under it
@@ -1119,7 +1124,8 @@ and each test file's documentation says what the file covers.
   on; `sequences_written_out` holds what its random cases seldom reach
   ([The compositor's events](#the-compositors-events)).
 - **The program**, run as a process, in `crates/yuna/tests/`: `command_line.rs`; `contracts.rs`,
-  which compares `--help` and `tools/list` with `tests/contracts/`; `mcp.rs`, `yuna mcp` with its
+  which compares `--help` and `tools/list` with `tests/contracts/` and checks `socket.json` both
+  ways; `mcp.rs`, `yuna mcp` with its
   programs; `applications.rs`, real applications, with Yuna's rest read from its log and `/proc`
   ([ADR-0122](adr/0122-real-applications-in-ci-and-rest-checked-on-the-program.md));
   `consumers.rs`, the owner's other projects' drivers

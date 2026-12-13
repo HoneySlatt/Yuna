@@ -971,3 +971,31 @@ documentation and sources.
     - niri puts its spawns in a systemd scope when it runs as a service.
   - bubblewrap's `--die-with-parent` is `PR_SET_PDEATHSIG` with SIGKILL. bubblewrap always sets
     `no_new_privs`, and runs its own init in a PID namespace.
+
+## Compositors' command interfaces
+
+Read on 2026-12-13 for [ADR-0180](adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md)
+to [ADR-0184](adr/0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md), in each
+project's source and documentation: niri 87b8944 (26.04), sway afc2d54 (1.12), Hyprland 250940b
+(0.57.2), Wayfire 669bbe3 (0.11.0), river dba7e0e (0.5.2), cosmic-comp 5035d8a, KWin 9522ba1,
+Mutter fda760c, mango a91b766 (0.19.15).
+
+- **Transport and format.**
+  - niri: JSON lines on `$NIRI_SOCKET`, `niri.<display>.<pid>.sock`; its serde types in the
+    crate `niri-ipc`, mapped from and to niri's own; "not API-stable in terms of the Rust semver",
+    its JSON "should remain stable", fields and variants added.
+  - sway: a 14-byte header (`i3-ipc`, a length, a type, native byte order) before JSON; command
+    strings, the configuration's grammar. miracle-wm speaks it for `swaymsg` and Waybar.
+  - Hyprland: text on `.socket.sock`, JSON on a `j/` flag; events `EVENT>>DATA` on
+    `.socket2.sock`. 0.57 moved `dispatch` to Lua expressions: scripts of the text form broke.
+  - Wayfire: a 4-byte length before JSON, methods by name. river 0.5: no socket, a Wayland
+    protocol for one window manager, "stable. We do not break window managers." COSMIC: Wayland
+    protocols only. Mutter: D-Bus, a serial checked when a configuration is applied.
+- **Events.** niri sends the whole state first, then drops a reader past 64 queued events;
+  Hyprland drops one past 64; sway past 4 MB of unwritten replies; mango sends the state first.
+- **Windows.** No rival tells a window minimised but Wayfire's and mango's fields; niri has no
+  fullscreen field.
+- **Outputs.** sway (`create_output`), Hyprland (`output create headless`) and Wayfire
+  (`create-headless-output`) add virtual outputs at run time; niri does not (a pull request open).
+- **Security.** Every socket is in the runtime folder, none chmod'ed, no peer checked (Hyprland
+  reads the pid for its handlers); no rival scopes commands per client or has a seat in its IPC.
