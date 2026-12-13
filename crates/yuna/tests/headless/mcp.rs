@@ -813,7 +813,8 @@ fn seats_through_mcp_keep_to_their_own() {
     assert_eq!(reply(900)["isError"], json!(true), "{replies:?}");
     assert_eq!(
         closed["json"],
-        json!({"closed": a, "ended": [], "left_running": []})
+        json!({"closed": a, "ended": [], "ended_count": 0, "left_running": [],
+               "left_running_count": 0})
     );
     let stale = mcp.call("keyboard", json!({"action": "tap", "seat": a, "keys": "a"}));
     assert_eq!(stale["isError"], json!(true));
@@ -1134,6 +1135,107 @@ fn windows_pages_by_id() {
         let refused = mcp.call("windows", json!({"seat": seat, "limit": wrong}));
         assert_eq!(refused["isError"], json!(true), "{refused}");
     }
+}
+
+/// A `windows` reply whose windows' texts would pass 1 MiB stops before the window that would
+/// pass it, whether the call pages or not, and gives `next`, so that reading on with `after`
+/// lists every window once (ADR-0179); a call that waited for them is answered cut the same way.
+/// Each window's title and application id are 512 bytes at Yuna's cut, of quotes and control
+/// characters, on a workspace named with 256 of them: some 9 KB a window in the line, a page of
+/// 128 some 1.2 MB.
+#[test]
+fn a_windows_reply_stops_before_1_mib_and_reads_on() {
+    use yuna::mcp::MAX_TEXT_REPLY;
+    let mut mcp = Mcp::new(ClockMode::Manual);
+    let seat = mcp.seat();
+    let workspace = "\u{1}".repeat(MAX_WORKSPACE_NAME);
+    for action in ["create", "focus"] {
+        let done = mcp.call(
+            "workspaces",
+            json!({"action": action, "seat": seat, "name": workspace}),
+        );
+        assert_eq!(done["isError"], json!(false), "{done}");
+    }
+    let text = format!("\"{}\"", "\u{1}".repeat(600));
+    let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
+    let count = 170;
+    // The first commits, then the first buffers, ten windows a round trip: the texts of more
+    // would fill the socket's buffer before Yuna reads them.
+    let mut opened = Vec::new();
+    for _ in 0..count / 10 {
+        for _ in 0..10 {
+            let window = client.create_window();
+            client.set_app_id_and_title(window, &text, &text);
+            client.commit(window);
+            opened.push(window);
+        }
+        client.roundtrip(mcp.server.compositor());
+    }
+    for windows in opened.chunks(10) {
+        for &window in windows {
+            client.ack(window);
+            client.attach(window, 1, 1, RED);
+            client.commit(window);
+        }
+        client.roundtrip(mcp.server.compositor());
+    }
+    // A call that waits: the windows are mapped, not yet placed, until the layout arranges them.
+    mcp.send(&json!({"jsonrpc": "2.0", "id": 500, "method": "tools/call",
+                      "params": modern(json!({"name": "windows",
+                          "arguments": {"seat": seat, "wait_ms": 10_000}}))}));
+    assert_eq!(mcp.replies(), Vec::<Value>::new());
+    crate::run_armed_deadlines(mcp.server.compositor());
+    let waited = crate::tool_result::with_json(mcp.reply_to(500)["result"].clone());
+
+    // The windows of a reply's result, its text block's bytes in the line, and its cursor.
+    let page_of = |result: &Value| -> (Vec<u64>, usize, Value) {
+        assert_eq!(result["isError"], json!(false), "{result}");
+        let text = result["content"][0]["text"].as_str().expect("a text block");
+        let cost = serde_json::to_string(text).expect("a string").len() - 2;
+        let ids = result["json"]["windows"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|window| window["id"].as_u64().expect("an id"))
+            .collect();
+        (ids, cost, result["json"]["next"].clone())
+    };
+    let read = |mcp: &mut Mcp, arguments: Value| page_of(&mcp.call("windows", arguments));
+    let all: Vec<u64> = (1..=count as u64).collect();
+    // Without a page, every window would pass it: it stops, and gives next all the same.
+    let (unpaged, cost, next) = read(&mut mcp, json!({"seat": seat}));
+    eprintln!(
+        "{} windows of {count}, a text block of {cost} bytes",
+        unpaged.len()
+    );
+    assert!(cost <= MAX_TEXT_REPLY, "{cost}");
+    assert!((1..count).contains(&unpaged.len()), "{}", unpaged.len());
+    assert_eq!(unpaged[..], all[..unpaged.len()]);
+    assert_eq!(next, json!(unpaged.last()));
+    // The call that waited was answered with the same windows, and next.
+    let (waited, waited_cost, waited_next) = page_of(&waited);
+    assert!(waited_cost <= MAX_TEXT_REPLY, "{waited_cost}");
+    assert_eq!(waited, unpaged);
+    assert_eq!(waited_next, next);
+    let window = &mcp.call("windows", json!({"seat": seat}))["json"]["windows"][0];
+    assert_eq!(window["title"].as_str().map(str::len), Some(512));
+    assert_eq!(window["workspace"], json!(workspace));
+    // A page of 128 would pass it too; reading on from each next lists every window once.
+    let mut listed = Vec::new();
+    let mut after = json!(0);
+    let mut pages = 0;
+    while !after.is_null() {
+        let (ids, cost, next) = read(&mut mcp, json!({"seat": seat, "after": after}));
+        assert!(cost <= MAX_TEXT_REPLY, "{cost}");
+        if pages == 0 {
+            assert!(ids.len() < MAX_WINDOWS_PER_PAGE, "{}", ids.len());
+        }
+        listed.extend(ids);
+        after = next;
+        pages += 1;
+    }
+    assert_eq!(listed, all);
+    assert!(pages >= 2, "{pages}");
 }
 
 /// `events`' answer to `arguments`, which must not fail.

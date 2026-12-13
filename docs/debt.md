@@ -421,25 +421,45 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   process of the user's, Yuna, its MCP client and the user's session included. Kept: ADR-0174
   states it; namespace mode closes it, and each program's `containment` says which applies.
 - `windows` pages by window id, 128 windows a page at most, but a call that gives neither
-  `after` nor `limit` lists every window of its seat, as before: past a few hundred, its reply
-  passes Claude Code's 25,000 tokens of tool output. A page describes its own windows alone since
-  M2.6c, but still reads every window's state, in one walk of the layout (`shell.rs`,
-  `describe_windows_pages`): ADR-0183's "a page costs its windows alone" holds for the
-  descriptions, not that walk, which a layout that reads one window's state without a search would
-  end (M2.13). Kept: the tool's description
-  says that a call without a page may pass an agent's limit, and an agent that expects many
-  windows pages.
+  `after` nor `limit` lists every window of its seat up to the 1 MiB its text takes at most,
+  where it stops and gives `next`
+  ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)): past a few
+  hundred windows, its reply passes Claude Code's 25,000 tokens of tool output. Such a call has
+  the compositor describe every window of the seat that matches, those past the cut included. A
+  page describes its own windows alone since M2.6c, but still reads every window's state, in one
+  walk of the layout (`shell.rs`, `describe_windows_pages`): ADR-0183's "a page costs its windows
+  alone" holds for the descriptions, not that walk, which a layout that reads one window's state
+  without a search would end (M2.13). Kept: the tool's description says that such a call passes
+  an agent's limit past a few hundred windows, where a reply stops and how to read on, and an
+  agent that expects many windows pages.
+- `windows` with `colour` gives each window's colours whole, one entry for each of its surfaces
+  that declared them, with no cap: the cut by bytes stops only between windows, so one window
+  whose client made very many colour-managed surfaces, its subsurfaces having no bound, can pass
+  the 7 MiB a reply may take alone
+  ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)). The reply is
+  then replaced by the backstop's failure, whose message names `colour` among the ways to ask
+  less. Kept: the client makes its own surfaces, and a call without `colour` lists its window.
 - A seat whose agent forgets it keeps its programs until Yuna stops: there is no lease. Kept: each
   agent's `yuna mcp` ends with its MCP client.
 - A closed seat's programs are forgotten with their logs: an agent reads a log, through
   `spawn log`, before it closes the seat. Kept: the contract is written.
 - Once its program has written more than 1.25 MiB, a log's file holds its newest bytes in a
   ring: `spawn log` reads them in order, the file's path does not. `spawn log`'s text is lossy
-  UTF-8 cut at byte offsets: a character split at a read's edge shows as replacement
-  characters. 1 MiB of control characters, a terminal's colour codes for one, makes a reply of
-  about 7 MiB, each escaped as six bytes, then seven in the result's text block
-  ([ADR-0178](adr/0178-a-tools-result-given-once-in-content.md)). Paid at Stage 2a, M2.18b
-  (replies bounded, other clients), when replies are bounded in bytes.
+  UTF-8 cut at byte offsets: a character split by `max_bytes` shows as replacement characters,
+  its first bytes at the read's end and the rest at the next read's start. The cut by a reply's
+  size falls on a character's edge, at the text's end, or at its start for a read of the newest
+  bytes ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)). Kept: `from`
+  and `to` are byte offsets, which a read from `to` follows without skipping or repeating a byte.
+- Every reply is written by serde_json twice: once counted, for the 7 MiB bound
+  (`tools/bounds.rs`, `line_length`), then into the output queue, which takes a value, not
+  bytes (`ipc/lines.rs`, `OutputQueue::push`, shared with the IPC socket). The count copies
+  nothing; a capture's base64 is scanned twice, some 5 MB. Kept: the queue is the IPC socket's
+  too, out of M2.18b's bounds; one that took the bytes would write each reply once.
+- `spawn list` describes each program's log by its path, in Yuna's `XDG_RUNTIME_DIR`: a folder
+  whose path nears Linux's 4 KiB of control characters, the user's own, would make 128
+  programs of 4 KiB commands of control characters pass the 7 MiB a reply may take, and
+  `spawn list` would fail, saying so. Kept: the folder is the user's own setting; under a test's
+  folder, those 128 programs took 3.7 MB.
 - `events` tells what the compositor builds from marks at its change points
   ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)),
   reading the windows marked alone. What stays:

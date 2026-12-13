@@ -28,7 +28,9 @@
 //!
 //! Bounds: at most [`MAX_NODES`] nodes visited by a call, fewer with `max_nodes`;
 //! [`reader::MAX_DEPTH`] levels; [`reader::IN_FLIGHT_PER_APP`] calls in flight to one
-//! application, [`MAX_IN_FLIGHT`] on one bus; [`reader::MAX_MATCHES`] nodes given;
+//! application, [`MAX_IN_FLIGHT`] on one bus; [`reader::MAX_MATCHES`] nodes given; the
+//! applications, then the nodes, fewer when they would take the call's text block past
+//! [`MAX_TEXT_REPLY`](super::tools::MAX_TEXT_REPLY), `more` true then (`call_result`);
 //! [`MAX_TEXT`] characters of a name or a description given; a reply is the bus's message size
 //! at most (`crate::dbus::MAX_MESSAGE`). Each application of a walk has [`APP_DEADLINE`]: one that
 //! does not answer by then costs that deadline, is told as such, and never holds the others.
@@ -62,7 +64,7 @@ use yuna_process::{End, kill, reap};
 use yuna_types::{OutputId, SeatId, WindowId};
 
 use super::protocol::Revision;
-use super::tools::{AccessibilityCall, MAX_WAIT, ToolResult};
+use super::tools::{AccessibilityCall, MAX_WAIT, TextBudget, ToolResult, text_block_cost};
 use crate::compositor::{Compositor, OutputDescription, WindowDescription};
 use crate::dbus::{
     BUS_INTERFACE, BUS_NAME, BUS_PATH, Body, Connection, Kind, Message, unix_address,
@@ -71,7 +73,7 @@ use crate::events::cut;
 use crate::rest::{Source, Wake, insert_source};
 use crate::state::State;
 use bus::{BusFiles, START_LIMIT};
-use reader::{Filter, Query, Walk};
+use reader::{AppWalk, Filter, Query, Walk};
 use registry::{REGISTRY_NAME, Registry};
 
 pub(super) use bus::DAEMON;
@@ -1240,7 +1242,14 @@ struct Found {
 }
 
 /// The result of `call`'s `walk`: the nodes that match, each with its window, its rectangle on
-/// its output, and its application; and each application walked.
+/// its output, and its application; and each application walked. Its text block stays within
+/// [`MAX_TEXT_REPLY`](super::tools::MAX_TEXT_REPLY) ([`TextBudget`]): the applications are given
+/// first, then the nodes in the room left, each list stopping before the record that would pass
+/// it, with `more` true then and `left_out_apps` the applications left out, when some are. At
+/// their worst, 256 nodes whose name and description are 1,000 control characters each cost some
+/// 3.6 MB in the line, and 128 applications, each with a name, a toolkit and a failure of 1,000
+/// control characters and its process's 10,000 windows, some 29.6 MB (`tests.rs`). `matched`
+/// says whether a node matched, given or not, so that a call that waits ends once one does.
 fn call_result(
     call: &TreeCall,
     walk: &Walk,
@@ -1258,7 +1267,38 @@ fn call_result(
             .filter(|window| pid.is_some() && window.pid == pid)
             .collect()
     };
+    let describe_app = |app: &AppWalk| {
+        let status = if let Some(failure) = &app.failed {
+            format!("failed: {failure}")
+        } else if app.timed_out {
+            format!("no answer within {} s", APP_DEADLINE.as_secs())
+        } else if app.waited_out || !app.is_done() {
+            // Not done when its result is made: only the wait's end cuts a walk so.
+            "cut at the wait's end".to_owned()
+        } else if app.cut {
+            "cut at max_nodes".to_owned()
+        } else {
+            "complete".to_owned()
+        };
+        json!({
+            "pid": app.app.pid,
+            "name": app.nodes.first().and_then(|root| root.name.as_deref()).map(clipped),
+            "toolkit": app.toolkit,
+            "windows": windows_of(app.app.pid).iter().map(|window| window.id.0).collect::<Vec<u64>>(),
+            "nodes_visited": app.nodes.len(),
+            "status": status,
+        })
+    };
+    // The result with no application and no node, `more` and the count left out at their
+    // widest: what each record adds to. The applications go first: each says how its walk went,
+    // which tells whether its nodes are all there.
+    let mut budget = TextBudget::new(text_block_cost(
+        &json!({ "nodes": [], "more": false, "apps": [], "left_out_apps": u64::MAX }),
+    ));
+    let (apps, left_out_apps) = budget.take_list(walk.apps.iter().map(describe_app));
     let mut nodes = Vec::new();
+    let mut matched = false;
+    let mut nodes_cut = false;
     for (app_index, node_index) in walk.matches() {
         let app = &walk.apps[app_index];
         let node = &app.nodes[node_index];
@@ -1301,7 +1341,7 @@ fn call_result(
                 "height": height,
             }))
         });
-        nodes.push(json!({
+        let described = json!({
             "window": window.map(|window| window.id.0),
             "app": app.app.pid,
             "role": node.role.map(names::role_name),
@@ -1310,39 +1350,21 @@ fn call_result(
             "states": node.states.as_deref().map(names::state_names).unwrap_or_default(),
             "rect": rect,
             "output": window.and_then(|window| window.output).map(|output: OutputId| output.0),
-        }));
+        });
+        matched = true;
+        let comma = usize::from(!nodes.is_empty());
+        if !budget.take(text_block_cost(&described) + comma) {
+            nodes_cut = true;
+            break;
+        }
+        nodes.push(described);
     }
-    let apps: Vec<Value> = walk
-        .apps
-        .iter()
-        .map(|app| {
-            let status = if let Some(failure) = &app.failed {
-                format!("failed: {failure}")
-            } else if app.timed_out {
-                format!("no answer within {} s", APP_DEADLINE.as_secs())
-            } else if app.waited_out || !app.is_done() {
-                // Not done when its result is made: only the wait's end cuts a walk so.
-                "cut at the wait's end".to_owned()
-            } else if app.cut {
-                "cut at max_nodes".to_owned()
-            } else {
-                "complete".to_owned()
-            };
-            json!({
-                "pid": app.app.pid,
-                "name": app.nodes.first().and_then(|root| root.name.as_deref()).map(clipped),
-                "toolkit": app.toolkit,
-                "windows": windows_of(app.app.pid).iter().map(|window| window.id.0).collect::<Vec<u64>>(),
-                "nodes_visited": app.nodes.len(),
-                "status": status,
-            })
-        })
-        .collect();
-    let matched = !nodes.is_empty();
-    Found {
-        value: json!({ "nodes": nodes, "more": walk.has_more(), "apps": apps }),
-        matched,
+    let more = walk.has_more() || nodes_cut || left_out_apps > 0;
+    let mut value = json!({ "nodes": nodes, "more": more, "apps": apps });
+    if left_out_apps > 0 {
+        value["left_out_apps"] = json!(left_out_apps);
     }
+    Found { value, matched }
 }
 
 /// What a call whose wait ended answers: its plain failure when the process it names never

@@ -359,8 +359,9 @@ impl Server {
     }
 
     /// A closed seat's result: the pids of the processes `found` and of its `daemon`, as Yuna
-    /// sees them, ended or left running; its programs are forgotten, their logs deleted, and its
-    /// home removed.
+    /// sees them, ended or left running, [`MAX_CLOSING_PIDS`](tools::MAX_CLOSING_PIDS) of each
+    /// at most, with their counts; its programs are forgotten, their logs deleted, and its home
+    /// removed.
     fn seat_closed(
         &mut self,
         seat: SeatId,
@@ -389,10 +390,6 @@ impl Server {
             }
         }
         tracing::info!(seat = seat.0, left = left.len(), "seat closed");
-        ToolResult::done(json!({
-            "closed": seat.0,
-            "ended": ended,
-            "left_running": left,
-        }))
+        ToolResult::done(tools::seat_closed_json(seat, &ended, &left))
     }
 }

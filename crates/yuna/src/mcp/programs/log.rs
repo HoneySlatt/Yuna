@@ -17,6 +17,7 @@ use std::time::Duration;
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 
+use crate::mcp::tools::{char_cost, string_cost};
 use crate::rest::{Wake, insert_source};
 use crate::state::State;
 
@@ -39,9 +40,11 @@ pub const THROTTLE: Duration = Duration::from_millis(100);
 /// A read of a program's log, as `spawn log` gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogRead {
-    /// Bytes `from` to `to` of its output, as UTF-8, any invalid sequence replaced.
+    /// Bytes `from` to `to` of its output, as UTF-8, each invalid sequence replaced by U+FFFD.
     pub text: String,
-    /// Where the bytes start and end, in bytes since the program started.
+    /// Where the bytes start and end, in bytes since the program started: a read from `to`
+    /// gives the next byte, whatever the text cut; a read of the newest bytes that its text cut
+    /// starts later than `max_bytes` asked, at `from`.
     pub from: u64,
     pub to: u64,
     /// Every byte it wrote.
@@ -139,10 +142,19 @@ impl ProgramLog {
         }
     }
 
-    /// Up to `max_bytes` of the bytes kept from byte `from`, or the newest without. A start in
-    /// the bytes dropped moves to the first kept after; the bytes given never cross what was
-    /// dropped, so that they are whole: the next read starts at their end.
-    pub(super) fn read(&self, from: Option<u64>, max_bytes: u64) -> Result<LogRead, String> {
+    /// Up to `max_bytes` of the bytes kept from byte `from`, or the newest without, as text
+    /// that costs `text_budget` at most in a reply's line ([`string_cost`]). Where the text would
+    /// pass it, a read from `from` stops earlier, at a character's edge, `to` saying where
+    /// ([`decode_within`]); a read of the newest starts later instead, at a character's edge,
+    /// `from` saying where, so that it still ends at the newest byte ([`decode_newest_within`]).
+    /// A start in the bytes dropped moves to the first kept after; the bytes given never cross
+    /// what was dropped, so that they are whole: the next read starts at their end.
+    pub(super) fn read(
+        &self,
+        from: Option<u64>,
+        max_bytes: u64,
+        text_budget: usize,
+    ) -> Result<LogRead, String> {
         let (head_end, tail_start) = self.kept_bounds();
         let mut start = from
             .unwrap_or_else(|| self.written.saturating_sub(max_bytes))
@@ -167,15 +179,116 @@ impl ProgramLog {
             filled += length;
             offset += length as u64;
         }
+        let (text, text_from, text_to) = match from {
+            Some(_) => {
+                let (text, taken) = decode_within(&bytes, text_budget);
+                (text, start, start + taken as u64)
+            }
+            None => {
+                let (text, skipped) = decode_newest_within(&bytes, text_budget);
+                (text, start + skipped as u64, end)
+            }
+        };
         Ok(LogRead {
-            text: String::from_utf8_lossy(&bytes).into_owned(),
-            from: start,
-            to: end,
+            text,
+            from: text_from,
+            to: text_to,
             size: self.size,
             dropped: self.dropped(),
             ended: self.ended,
         })
     }
+}
+
+/// The first of `bytes` as lossy UTF-8, each invalid sequence one U+FFFD as
+/// `String::from_utf8_lossy` makes it, as far as the text costs `budget` at most in a reply's
+/// line ([`string_cost`]); and how many of `bytes` it holds. It stops at a character's edge, and
+/// takes an invalid sequence whole or not at all, so that a read from there neither skips nor
+/// repeats a byte. It walks the bytes themselves, never the lossy text: a U+FFFD stands for one
+/// to three bytes. A budget of 7 bytes or more always takes something: a character costs 7 at
+/// most ([`char_cost`]).
+pub(super) fn decode_within(bytes: &[u8], budget: usize) -> (String, usize) {
+    let mut text = String::new();
+    let mut cost = 0;
+    let mut taken = 0;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        let whole = string_cost(valid);
+        if cost + whole <= budget {
+            text.push_str(valid);
+            cost += whole;
+            taken += valid.len();
+        } else {
+            // The chunk passes the budget: its characters, one by one, up to the one that does.
+            for character in valid.chars() {
+                cost += char_cost(character);
+                if cost > budget {
+                    return (text, taken);
+                }
+                text.push(character);
+                taken += character.len_utf8();
+            }
+        }
+        let invalid = chunk.invalid();
+        if !invalid.is_empty() {
+            cost += char_cost(char::REPLACEMENT_CHARACTER);
+            if cost > budget {
+                return (text, taken);
+            }
+            text.push(char::REPLACEMENT_CHARACTER);
+            taken += invalid.len();
+        }
+    }
+    (text, taken)
+}
+
+/// The last of `bytes` as lossy UTF-8, as [`decode_within`] decodes them, as far back as the
+/// text costs `budget` at most in a reply's line ([`string_cost`]); and how many of `bytes` it
+/// leaves out at their start. It starts at a character's edge, an invalid sequence left out whole
+/// or taken whole, so that a read of the bytes before it neither skips nor repeats one. It walks
+/// the bytes twice: once for what the whole text would cost, then to leave out, from the start,
+/// the characters that pay for what passes the budget, and take the rest.
+pub(super) fn decode_newest_within(bytes: &[u8], budget: usize) -> (String, usize) {
+    let replacement = char_cost(char::REPLACEMENT_CHARACTER);
+    let whole: usize = bytes
+        .utf8_chunks()
+        .map(|chunk| {
+            let replaced = if chunk.invalid().is_empty() {
+                0
+            } else {
+                replacement
+            };
+            string_cost(chunk.valid()) + replaced
+        })
+        .sum();
+    // What the characters left out must cost together, at least.
+    let mut excess = whole.saturating_sub(budget);
+    let mut text = String::new();
+    let mut skipped = 0;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        let mut kept_from = 0;
+        for character in valid.chars() {
+            if excess == 0 {
+                break;
+            }
+            excess = excess.saturating_sub(char_cost(character));
+            kept_from += character.len_utf8();
+        }
+        skipped += kept_from;
+        text.push_str(&valid[kept_from..]);
+        let invalid = chunk.invalid();
+        if invalid.is_empty() {
+            continue;
+        }
+        if excess == 0 {
+            text.push(char::REPLACEMENT_CHARACTER);
+        } else {
+            excess = excess.saturating_sub(replacement);
+            skipped += invalid.len();
+        }
+    }
+    (text, skipped)
 }
 
 /// The tokens of the output sources waiting for the end of a [`THROTTLE`]. A source holds this

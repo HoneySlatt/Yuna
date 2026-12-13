@@ -280,7 +280,7 @@ impl Server {
                 let read = programs
                     .program(seat, program)
                     .ok_or_else(|| format!("no program {program} on seat {}", seat.0))
-                    .and_then(|found| found.read_log(from, max_bytes));
+                    .and_then(|found| found.read_log(from, max_bytes, tools::log_text_budget()));
                 match read {
                     Ok(read) => ToolResult::done(tools::log_json(&read)),
                     Err(reason) => ToolResult::failed(reason),

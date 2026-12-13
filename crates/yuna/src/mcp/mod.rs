@@ -14,12 +14,16 @@
 //! `clock` names it, `rest` when it is to name only that seat's, and an id of another seat's
 //! output, window or program is unknown there.
 //!
-//! Bounds: a line over [`MAX_LINE`] ends the connection; while more than
-//! [`MAX_QUEUED_OUTPUT`] of replies wait, because the client does not read them, no further
-//! request is answered and its input is not read, and the answer of a call that waited is held,
-//! as its result, until the client has read enough (`Server::answer_waited`): the replies
-//! waiting pass the bound by one reply at most. The calls that wait and the captures being
-//! encoded have bounds of their own (`waits.rs`, `captures.rs`).
+//! Bounds: a line over [`MAX_LINE`] ends the connection; a reply line takes [`MAX_REPLY`] at
+//! most, each tool's bounded by construction, and every reply is queued through one place that
+//! replaces one past it by a failure that says so (`Server::queue_reply`,
+//! `Server::queue_tool_reply`,
+//! [ADR-0179](../../../../docs/adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md));
+//! while more than [`MAX_QUEUED_OUTPUT`] of replies wait, because the client does not read them,
+//! no further request is answered and its input is not read, and the answer of a call that
+//! waited is held, as its result, until the client has read enough (`Server::answer_waited`):
+//! the replies waiting pass the bound by one reply at most. The calls that wait and the captures
+//! being encoded have bounds of their own (`waits.rs`, `captures.rs`).
 //!
 //! With `--rest-audit`, each round's end logs the rest audit's second that ended, each client's
 //! program named.
@@ -117,7 +121,8 @@ pub use programs::{
 pub use protocol::{LEGACY_REVISION, MODERN_REVISION};
 pub use tools::{
     DEFAULT_CLIPBOARD_BYTES, DEFAULT_LOG_READ, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES,
-    MAX_LOG_READ, MAX_WAIT, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE,
+    MAX_CLOSING_PIDS, MAX_LOG_READ, MAX_REPLY, MAX_TEXT_REPLY, MAX_WAIT, MAX_WAITING_CALLS,
+    MAX_WINDOWS_PER_PAGE,
 };
 // The bounds on what an agent's seat asks are the dispatch's, whoever asks (ADR-0183); MCP's
 // schemas state them.
@@ -196,13 +201,12 @@ pub struct Server {
     /// request is answered while one is held, so that no call starts meanwhile: they are those
     /// of the [`MAX_WAITING_CALLS`] calls that wait, of the captures, one a seat, 16 at most
     /// since a seat keeps one of Yuna's [`MAX_OUTPUTS`](crate::MAX_OUTPUTS) outputs, and of the
-    /// seats that close, a few bytes a process each. They are bounded in number, not in bytes:
-    /// each holds its tool's result. A capture's image takes up to [`MAX_IMAGE_BYTES`], and a
-    /// `clipboard get`'s data with its JSON about 3 MiB, so that 64 clipboard reads and 16
-    /// captures hold about 280 MB. An `accessibility` call's 256 nodes and 128 applications, their
-    /// texts cut, an application's failure among them, take up to about 10 MB; a `windows`
-    /// wait's takes every window it matches, up to
-    /// [`MAX_WINDOWS`](crate::MAX_WINDOWS).
+    /// seats that close, [`MAX_CLOSING_PIDS`] pids of each list at most. They are bounded in
+    /// number, not in bytes: each holds its tool's result, which becomes a reply of
+    /// [`MAX_REPLY`] at most once queued. A capture's image takes up to [`MAX_IMAGE_BYTES`], and
+    /// a `clipboard get`'s data with its JSON about 3 MiB, so that 64 clipboard reads and 16
+    /// captures hold about 280 MB. A `windows` wait's windows, and an `accessibility` call's
+    /// applications and nodes, stop where their text block would pass [`MAX_TEXT_REPLY`].
     held: VecDeque<HeldAnswer>,
     events: Rc<RefCell<Events>>,
     waits: Vec<WindowWait>,
@@ -616,10 +620,7 @@ impl Server {
         // Stopping, Yuna reads nothing more: what it holds is written with the rest, for a
         // second at most.
         for held in std::mem::take(&mut self.held) {
-            self.queue.push(&protocol::response(
-                held.id,
-                held.result.into_result(held.revision),
-            ));
+            self.queue_tool_reply(held.id, held.revision, held.result);
         }
         let until = Instant::now() + LAST_WRITE_WAIT;
         while !self.queue.is_empty() && self.queue.write_to(&self.output).is_ok() {
@@ -709,8 +710,7 @@ impl Server {
     /// calls answered in one round, never passes the replies that may wait by more than one.
     pub(super) fn answer_waited(&mut self, id: Value, revision: Revision, result: ToolResult) {
         if self.has_room() {
-            self.queue
-                .push(&protocol::response(id, result.into_result(revision)));
+            self.queue_tool_reply(id, revision, result);
         } else {
             self.held.push_back(HeldAnswer {
                 id,
@@ -726,16 +726,28 @@ impl Server {
         while self.queue.len() < MAX_QUEUED_OUTPUT
             && let Some(held) = self.held.pop_front()
         {
-            self.queue.push(&protocol::response(
-                held.id,
-                held.result.into_result(held.revision),
-            ));
+            self.queue_tool_reply(held.id, held.revision, held.result);
         }
+    }
+
+    /// Queues the reply to request `id` that gives a tool's `result`, shaped for `revision`: one
+    /// of the two ways every reply is queued, the other [`Server::queue_reply`]. Past
+    /// [`MAX_REPLY`], it is replaced by a failure that says so
+    /// ([`ToolResult::into_reply`]).
+    fn queue_tool_reply(&mut self, id: Value, revision: Revision, result: ToolResult) {
+        self.queue.push(&result.into_reply(id, revision));
+    }
+
+    /// Queues `reply`, a reply that is not a tool's result: an error, the discovery, the list of
+    /// tools, a ping's answer. Past [`MAX_REPLY`], it is replaced by an error that says so
+    /// ([`tools::bounded_reply`]).
+    fn queue_reply(&mut self, reply: Value) {
+        self.queue.push(&tools::bounded_reply(reply));
     }
 
     fn answer_line(&mut self, line: &[u8]) {
         match protocol::read_message(line) {
-            Err(response) => self.queue.push(&response),
+            Err(response) => self.queue_reply(response),
             Ok(Message::Response) => {}
             Ok(Message::Notification { method, params }) => {
                 if method == "notifications/cancelled"
@@ -748,7 +760,7 @@ impl Server {
             Ok(Message::Request { id, method, params }) => {
                 match self.session.route(&method, &params) {
                     Ok((revision, call)) => self.answer(id, revision, call),
-                    Err(error) => self.queue.push(&protocol::error_response(id, &error)),
+                    Err(error) => self.queue_reply(protocol::error_response(id, &error)),
                 }
             }
         }
@@ -816,14 +828,15 @@ impl Server {
                             message: format!("Unknown tool: {name}"),
                             data: None,
                         };
-                        self.queue.push(&protocol::error_response(id, &error));
+                        self.queue_reply(protocol::error_response(id, &error));
                         return;
                     }
                 };
-                result.into_result(revision)
+                self.queue_tool_reply(id, revision, result);
+                return;
             }
         };
-        self.queue.push(&protocol::response(id, result));
+        self.queue_reply(protocol::response(id, result));
     }
 
     /// Panics when [`PANIC_ON_TOOL`] names `tool`: the state thread's panic that the tests of

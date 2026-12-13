@@ -6,7 +6,9 @@
 //! an event is written to JSON once, in the seat's log, and read back from there.
 //!
 //! Its neighbours: the server's modules make the results (`../mod.rs` names them);
-//! `protocol.rs` shapes each for its revision.
+//! `protocol.rs` shapes each for its revision; `bounds.rs` holds the bounds in bytes a reply
+//! keeps, which the results that list records, a program's command, a log's text and a seat's
+//! closing keep by construction.
 
 use std::time::Duration;
 
@@ -15,6 +17,9 @@ use yuna_process::Containment;
 use yuna_types::{SeatId, WindowId};
 
 use super::arguments::Button;
+use super::bounds::{
+    MAX_REPLY, MAX_TEXT_REPLY, TextBudget, line_length, text_block_cost, too_long,
+};
 use crate::colour::SurfaceColourDescription;
 use crate::colour::description::Chromaticities;
 use crate::compositor::WindowDescription;
@@ -64,6 +69,26 @@ impl ToolResult {
             image: None,
             failed: true,
         }
+    }
+
+    /// The JSON-RPC reply to request `id` that gives it, shaped for `revision`: how every
+    /// tool's result is queued. One whose line would pass [`MAX_REPLY`] is replaced by a failure
+    /// that gives its size, the bound and how to ask less: the backstop, which Yuna's own tools,
+    /// their replies bounded by construction, reach only in the cases `docs/debt.md` names
+    /// ([ADR-0179](../../../../../docs/adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
+    pub fn into_reply(self, id: Value, revision: Revision) -> Value {
+        let reply = protocol::response(id, self.into_result(revision));
+        let length = line_length(&reply);
+        if length <= MAX_REPLY {
+            return reply;
+        }
+        tracing::error!(
+            bytes = length,
+            bound = MAX_REPLY,
+            "a tool's reply passes the bound: replaced by a failure"
+        );
+        let failure = ToolResult::failed(too_long(length));
+        protocol::response(reply["id"].clone(), failure.into_result(revision))
     }
 
     /// `tools/call`'s result, shaped for `revision`.
@@ -208,7 +233,39 @@ pub fn containment_name(containment: Containment) -> &'static str {
     }
 }
 
-/// A program, as the tools give it.
+/// The most of a program's command its description gives: 4 KiB of its arguments' UTF-8, each
+/// argument counted with one byte more, the NUL that ends it among the program's arguments, so
+/// that empty arguments count too. A command is bounded only by the 128 KiB of a request to its
+/// seat's init, and `spawn list` describes up to [`MAX_KEPT`](crate::mcp::MAX_KEPT) programs:
+/// given whole, their commands made a reply of up to 110 MB. Cut, a command costs 28,671 bytes at
+/// most in the line, one argument of control characters (`a_programs_command_is_cut_to_4_kib`),
+/// and `spawn list` of 128 programs whose commands hold 120 KiB of them took 3,714,557 bytes, under
+/// [`MAX_REPLY`] (`tests/mcp.rs`, `a_program_list_of_long_commands_stays_under_the_bound`).
+pub const MAX_COMMAND_BYTES: usize = 4 << 10;
+
+/// The arguments of `command` a program's description gives: whole while they take
+/// [`MAX_COMMAND_BYTES`], each with its NUL; the one at the edge cut at a character's edge, and
+/// left out when nothing of it fits; the rest left out.
+pub(super) fn command_given(command: &[String]) -> Vec<&str> {
+    let mut room = MAX_COMMAND_BYTES;
+    let mut given = Vec::new();
+    for argument in command {
+        if argument.len() < room {
+            given.push(argument.as_str());
+            room -= argument.len() + 1;
+            continue;
+        }
+        let cut = &argument[..argument.floor_char_boundary(room.saturating_sub(1))];
+        if !cut.is_empty() {
+            given.push(cut);
+        }
+        break;
+    }
+    given
+}
+
+/// A program, as the tools give it: its command cut to [`MAX_COMMAND_BYTES`], and
+/// `command_bytes`, its arguments' bytes together, whole.
 pub fn program_json(program: &Program) -> Value {
     let state = match program.end {
         None => "running",
@@ -221,7 +278,8 @@ pub fn program_json(program: &Program) -> Value {
         "id": program.id,
         "seat": program.seat.0,
         "pid": program.pid.map(|pid| pid.as_raw_nonzero().get()),
-        "command": program.command,
+        "command": command_given(&program.command),
+        "command_bytes": program.command.iter().map(String::len).sum::<usize>(),
         "accessibility": program.accessible,
         "containment": containment_name(program.containment),
         "state": state,
@@ -234,6 +292,21 @@ pub fn program_json(program: &Program) -> Value {
         "log_bytes": program.log_kept(),
         "log_dropped": program.log_dropped(),
     })
+}
+
+/// What a `spawn log`'s text may cost in its reply's line
+/// ([`string_cost`](super::string_cost)): what [`MAX_TEXT_REPLY`] leaves once the read's other
+/// fields take their most, every number at its widest, so that its text block stays within it.
+pub fn log_text_budget() -> usize {
+    let widest = LogRead {
+        text: String::new(),
+        from: u64::MAX,
+        to: u64::MAX,
+        size: u64::MAX,
+        dropped: u64::MAX,
+        ended: false,
+    };
+    MAX_TEXT_REPLY - text_block_cost(&log_json(&widest))
 }
 
 /// A read of a program's log, as `spawn log` gives it.
@@ -255,9 +328,38 @@ pub fn program_exited_json(program: u64, end: End) -> Value {
     json!({ "program": program, "exit_code": exit_code, "signal": signal })
 }
 
+/// How many pids a seat's closing gives at most in each of `ended` and `left_running`: 4,096,
+/// more than a seat's programs run in use. A pid takes 8 bytes at most in the line, 7 digits
+/// under Linux's largest `pid_max` and a comma, so that a list costs 32,769 bytes at most, where
+/// a seat may hold a million processes.
+pub const MAX_CLOSING_PIDS: usize = 4_096;
+
+/// What `seat close` answers: the seat closed, and the pids of its processes that `ended` and
+/// that were `left_running`, as Yuna sees them, [`MAX_CLOSING_PIDS`] of each at most, with their
+/// whole counts.
+pub fn seat_closed_json(seat: SeatId, ended: &[i32], left_running: &[i32]) -> Value {
+    let first = |pids: &[i32]| pids[..pids.len().min(MAX_CLOSING_PIDS)].to_vec();
+    json!({
+        "closed": seat.0,
+        "ended": first(ended),
+        "ended_count": ended.len(),
+        "left_running": first(left_running),
+        "left_running_count": left_running.len(),
+    })
+}
+
 /// What `counts` holds, as `rest` answers: of `seat` and Yuna's own parts when given, else of
 /// every seat; each program of `programs` that woke Yuna, and each client's program, as
 /// `program_of` names it from the client's number. Only what woke Yuna or drew is listed.
+///
+/// Its lists of programs, clients and X11 clients, in that order, stop before the record that
+/// would take its text block past [`MAX_TEXT_REPLY`], the lists after it giving none
+/// ([`TextBudget`]), each list's count of records left out given as `left_out_programs`,
+/// `left_out_clients` and `left_out_x11_clients` when it is not 0. Their
+/// worst case passes it: 16 seats, one an output each, of 256 clients and their Xwayland each,
+/// cost 810,064 bytes at 197 a client, every number at its widest; 256 X11 clients a seat,
+/// Xwayland's own limit, 335,872 at 82 a client; 128 programs 17,793
+/// (`a_rest_answer_stays_under_the_bound`).
 pub fn rest_json(
     counts: &RestCounts,
     seat: Option<SeatId>,
@@ -323,14 +425,14 @@ pub fn rest_json(
             (frames > 0).then(|| json!({ "cause": cause.name(), "frames": frames }))
         })
         .collect();
-    json!({
+    let mut answer = json!({
         "seat": seat.map(|seat| seat.0),
         "since_ns": counts.since.as_nanos() as u64,
         "now_ns": counts.at.as_nanos() as u64,
         "wait_ms": wait_ms,
         "wakes": counts.woke,
         "sources": sources,
-        "clients": clients,
+        "clients": [],
         "clients_gone": {
             "clients": scope.gone_clients,
             "wakes": scope.gone.wakes,
@@ -338,11 +440,29 @@ pub fn rest_json(
             "draws": scope.gone.draws,
         },
         "unnamed_client_wakes": counts.unnamed_client_wakes,
-        "x11_clients": x11_clients,
-        "programs": programs,
+        "x11_clients": [],
+        "programs": [],
         "frames": scope.frames,
         "draw_causes": draw_causes,
-    })
+    });
+    let lists = [
+        ("programs", "left_out_programs", programs),
+        ("clients", "left_out_clients", clients),
+        ("x11_clients", "left_out_x11_clients", x11_clients),
+    ];
+    let mut widest = answer.clone();
+    for (_, left_out, _) in &lists {
+        widest[*left_out] = json!(u64::MAX);
+    }
+    let mut budget = TextBudget::new(text_block_cost(&widest));
+    for (key, left_out_key, records) in lists {
+        let (given, left_out) = budget.take_list(records.into_iter());
+        answer[key] = Value::Array(given);
+        if left_out > 0 {
+            answer[left_out_key] = json!(left_out);
+        }
+    }
+    answer
 }
 
 /// What `events` answers: the events read, the cursor to give next, the events the log dropped

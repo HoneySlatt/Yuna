@@ -236,6 +236,10 @@ fn log_in(name: &str) -> (ProgramLog, PathBuf) {
     (ProgramLog::new(file), path)
 }
 
+/// A text budget no read passes: the reads of the ring, whose text's cut by its cost in a reply
+/// is tested apart.
+const UNCUT: usize = usize::MAX;
+
 /// The bytes `start..end` of an output where byte `n` is `n % 251`: a prime, so that bytes
 /// read at a wrong place in the ring differ.
 fn output(start: u64, end: u64) -> Vec<u8> {
@@ -260,19 +264,19 @@ fn a_log_keeps_its_head_and_its_newest_bytes_by_offset() {
     assert_eq!(log.dropped(), size - LOG_HEAD - LOG_TAIL);
     // The text is the bytes as UTF-8, the invalid ones replaced.
     let text = |start, end| String::from_utf8_lossy(&output(start, end)).into_owned();
-    let head = log.read(Some(0), 1_000).expect("a read");
+    let head = log.read(Some(0), 1_000, UNCUT).expect("a read");
     assert_eq!((head.from, head.to), (0, 1_000));
     assert_eq!(head.text, text(0, 1_000));
-    let edge = log.read(Some(LOG_HEAD - 10), 1_000).expect("a read");
+    let edge = log.read(Some(LOG_HEAD - 10), 1_000, UNCUT).expect("a read");
     assert_eq!((edge.from, edge.to), (LOG_HEAD - 10, LOG_HEAD));
     let tail_start = size - LOG_TAIL;
-    let gap = log.read(Some(LOG_HEAD + 5), 4_000).expect("a read");
+    let gap = log.read(Some(LOG_HEAD + 5), 4_000, UNCUT).expect("a read");
     assert_eq!((gap.from, gap.to), (tail_start, tail_start + 4_000));
     assert_eq!(gap.text, text(tail_start, tail_start + 4_000));
-    let newest = log.read(None, LOG_TAIL).expect("a read");
+    let newest = log.read(None, LOG_TAIL, UNCUT).expect("a read");
     assert_eq!((newest.from, newest.to), (tail_start, size));
     assert_eq!(newest.text, text(tail_start, size));
-    let past = log.read(Some(size * 2), 10).expect("a read");
+    let past = log.read(Some(size * 2), 10, UNCUT).expect("a read");
     assert_eq!((past.from, past.to, past.text.as_str()), (size, size, ""));
 }
 
@@ -281,13 +285,221 @@ fn a_short_log_keeps_everything_and_reads_across_head_and_tail() {
     let (mut log, path) = log_in("short");
     let size = LOG_HEAD + 1_000;
     log.append(&vec![b'a'; size as usize]);
-    let whole = log.read(Some(0), LOG_HEAD + LOG_TAIL).expect("a read");
+    let whole = log
+        .read(Some(0), LOG_HEAD + LOG_TAIL, UNCUT)
+        .expect("a read");
     let _ = fs::remove_file(&path);
     assert_eq!((whole.from, whole.to, whole.dropped), (0, size, 0));
     assert_eq!(whole.text.len(), size as usize);
     assert!(!whole.ended);
-    let newest = log.read(None, 2_000).expect("a read");
+    let newest = log.read(None, 2_000, UNCUT).expect("a read");
     assert_eq!((newest.from, newest.to), (size - 2_000, size));
+}
+
+/// What `text` takes in a reply's line as a string of a result's JSON, its quotes apart, as
+/// serde_json writes it: escaped in the JSON, then again in the text block.
+fn written_cost(text: &str) -> usize {
+    let once = serde_json::to_string(text).expect("a string serialises");
+    let twice = serde_json::to_string(&once).expect("a string serialises");
+    twice.len() - 6
+}
+
+/// The bytes of the first unit `decode_within` takes or leaves at the start of `bytes`: a
+/// character, or an invalid sequence, which one U+FFFD stands for.
+fn first_unit(bytes: &[u8]) -> usize {
+    let chunk = bytes.utf8_chunks().next().expect("bytes left");
+    chunk
+        .valid()
+        .chars()
+        .next()
+        .map_or(chunk.invalid().len(), char::len_utf8)
+}
+
+/// Pieces of a log that a cut may get wrong: control characters, quotes, a terminal's colour
+/// codes, characters of 2 to 4 bytes, invalid bytes and sequences cut short.
+fn hard_piece() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+    use proptest::prelude::*;
+    prop_oneof![
+        3 => any::<u8>().prop_map(|byte| vec![byte]),
+        1 => Just(b"\x1b[31m".to_vec()),
+        1 => Just(b"\"\\\n".to_vec()),
+        1 => Just("é€😀".as_bytes().to_vec()),
+        1 => Just(vec![0xF0, 0x9F, 0x98]),
+        1 => Just(vec![0xE2, 0x82]),
+        1 => Just(vec![0xED, 0xA0, 0x80]),
+        1 => Just(vec![0xFF, 0xFE]),
+        1 => Just("\u{2028}\u{FFFD}".as_bytes().to_vec()),
+    ]
+}
+
+proptest::proptest! {
+    /// The text is the bytes taken as lossy UTF-8, it costs its budget at most as serde_json
+    /// writes it, the next character or invalid sequence would pass it, and reading on from
+    /// where it stopped gives every byte once.
+    #[test]
+    fn a_logs_text_stops_where_its_cost_would_pass_its_budget(
+        pieces in proptest::collection::vec(hard_piece(), 0..200),
+        budget in 0_usize..600,
+    ) {
+        let bytes: Vec<u8> = pieces.concat();
+        let (text, taken) = log::decode_within(&bytes, budget);
+        proptest::prop_assert_eq!(&text, &String::from_utf8_lossy(&bytes[..taken]));
+        proptest::prop_assert!(written_cost(&text) <= budget);
+        if taken < bytes.len() {
+            let next = taken + first_unit(&bytes[taken..]);
+            let more = String::from_utf8_lossy(&bytes[..next]);
+            proptest::prop_assert!(written_cost(&more) > budget, "{more:?}");
+        }
+        // A budget of 7 takes one character at least, the costliest: each read moves on.
+        let budget = budget.max(7);
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let (piece, taken) = log::decode_within(&bytes[offset..], budget);
+            proptest::prop_assert!(taken > 0);
+            proptest::prop_assert_eq!(
+                piece,
+                String::from_utf8_lossy(&bytes[offset..offset + taken]).into_owned()
+            );
+            offset += taken;
+        }
+    }
+}
+
+/// `spawn log` of 1 MiB of a terminal's colour codes, and of 1 MiB with invalid UTF-8, read
+/// with the most `max_bytes`: each read's text block stays within 1 MiB, and reading on from each
+/// `to` gives back every byte once, as lossy UTF-8.
+#[test]
+fn a_logs_reads_stay_within_their_reply_and_read_on_from_to() {
+    use crate::mcp::tools::{
+        MAX_LOG_READ, MAX_TEXT_REPLY, log_json, log_text_budget, text_block_cost,
+    };
+    let colours = b"\x1b[31m".repeat((1 << 20) / 5 + 1)[..1 << 20].to_vec();
+    let invalid: Vec<u8> = (0..1_u32 << 20)
+        .map(|n| match n % 7 {
+            0 => 0xFF,
+            1 => 0xC3,
+            2 => b'"',
+            3 => 0x01,
+            4 => 0xE2,
+            5 => 0x82,
+            _ => b'a',
+        })
+        .collect();
+    for (name, bytes) in [("colours", colours), ("invalid", invalid)] {
+        let (mut log, path) = log_in(name);
+        log.append(&bytes);
+        let mut from = 0;
+        let mut reads = 0;
+        while from < bytes.len() as u64 {
+            let read = log
+                .read(Some(from), MAX_LOG_READ, log_text_budget())
+                .expect("a read");
+            let block = text_block_cost(&log_json(&read));
+            assert!(block <= MAX_TEXT_REPLY, "{name}: {block}");
+            assert_eq!(read.from, from, "{name}");
+            assert!(read.to > from, "{name}");
+            let range = from as usize..read.to as usize;
+            assert_eq!(read.text, String::from_utf8_lossy(&bytes[range]), "{name}");
+            if reads == 0 {
+                eprintln!(
+                    "{name}: the first read of {MAX_LOG_READ} bytes gives {}, a text block of {block}",
+                    read.to - read.from
+                );
+                assert!(
+                    read.to - read.from < MAX_LOG_READ,
+                    "{name}: cut by its cost"
+                );
+            }
+            from = read.to;
+            reads += 1;
+        }
+        let _ = fs::remove_file(&path);
+        assert_eq!(from, bytes.len() as u64);
+        assert!(reads > 1, "{name}");
+    }
+}
+
+/// The edges of the units `decode_within` takes in `bytes`, from their start: each character's,
+/// and each invalid sequence's, `bytes.len()` the last.
+fn unit_edges(bytes: &[u8]) -> Vec<usize> {
+    let mut edges = vec![0];
+    let mut edge = 0;
+    while edge < bytes.len() {
+        edge += first_unit(&bytes[edge..]);
+        edges.push(edge);
+    }
+    edges
+}
+
+proptest::proptest! {
+    /// The newest text is the bytes from a character's or an invalid sequence's edge to the
+    /// end, as lossy UTF-8; it costs its budget at most as serde_json writes it, and starting
+    /// one unit earlier would pass it.
+    #[test]
+    fn a_logs_newest_text_starts_where_the_rest_fits_its_budget(
+        pieces in proptest::collection::vec(hard_piece(), 0..200),
+        budget in 0_usize..600,
+    ) {
+        let bytes: Vec<u8> = pieces.concat();
+        let (text, skipped) = log::decode_newest_within(&bytes, budget);
+        let edges = unit_edges(&bytes);
+        let at = edges.binary_search(&skipped);
+        proptest::prop_assert!(at.is_ok(), "{skipped} is no unit's edge: {edges:?}");
+        proptest::prop_assert_eq!(&text, &String::from_utf8_lossy(&bytes[skipped..]));
+        proptest::prop_assert!(written_cost(&text) <= budget);
+        if let Ok(index) = at
+            && index > 0
+        {
+            let more = String::from_utf8_lossy(&bytes[edges[index - 1]..]);
+            proptest::prop_assert!(written_cost(&more) > budget, "{more:?}");
+        }
+    }
+}
+
+/// `spawn log` without `from` asks for the newest bytes: when its text would pass its reply's
+/// budget, it starts later, at a character's edge, and still ends at the newest byte, so that
+/// a program's last line is never cut away by the colour codes before it. 1 MiB of a terminal's
+/// colour codes, then the line, read with the most `max_bytes`; and the same with a character
+/// of two bytes after each code, so that a character's edge is not every byte's.
+#[test]
+fn a_read_of_the_newest_bytes_keeps_their_end() {
+    use crate::mcp::tools::{
+        MAX_LOG_READ, MAX_TEXT_REPLY, log_json, log_text_budget, text_block_cost,
+    };
+    let colours = b"\x1b[31m".repeat((1 << 20) / 5 + 1)[..1 << 20].to_vec();
+    let wide = "\x1b[31m\u{e9}".repeat((1 << 20) / 7).into_bytes();
+    for (name, mut bytes) in [("newest-colours", colours), ("newest-wide", wide)] {
+        bytes.extend_from_slice(b"error: X\n");
+        let size = bytes.len() as u64;
+        let (mut log, path) = log_in(name);
+        log.append(&bytes);
+        let read = log
+            .read(None, MAX_LOG_READ, log_text_budget())
+            .expect("a read");
+        let block = text_block_cost(&log_json(&read));
+        eprintln!(
+            "{name}: the newest {MAX_LOG_READ} bytes give {}, a text block of {block}",
+            read.to - read.from
+        );
+        assert_eq!(read.to, size, "{name}");
+        assert!(read.text.ends_with("error: X\n"), "{name}");
+        assert!(written_cost(&read.text) <= log_text_budget(), "{name}");
+        assert!(block <= MAX_TEXT_REPLY, "{name}: {block}");
+        assert!(read.from > size - MAX_LOG_READ, "{name}: cut by its cost");
+        let kept = &bytes[read.from as usize..];
+        assert!(
+            std::str::from_utf8(kept).is_ok(),
+            "{name}: {} is no character's edge",
+            read.from
+        );
+        assert_eq!(read.text, String::from_utf8_lossy(kept), "{name}");
+        // A read from its `from` gives the same, cut at its end only where it would pass.
+        let again = log
+            .read(Some(read.from), MAX_LOG_READ, log_text_budget())
+            .expect("a read");
+        let _ = fs::remove_file(&path);
+        assert_eq!((again.from, again.to), (read.from, size), "{name}");
+    }
 }
 
 #[test]

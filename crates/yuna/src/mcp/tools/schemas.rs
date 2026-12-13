@@ -53,7 +53,9 @@ pub fn definitions() -> Value {
                 or clipboard of one seat reaches another. Create one first: every other tool but clock takes its \
                 handle, rest when it is to name only that seat's. Closing it releases what it holds, disconnects its windows, ends its \
                 programs and every process they started (SIGTERM and SIGCONT, then SIGKILL 2 s later) and removes its outputs; it answers \
-                once they are gone, in 3 s at most. A Yuna on a manual clock holds one seat. \
+                once they are gone, in 3 s at most, with the pids it ended and those left \
+                running, 4096 of each at most, and ended_count and left_running_count, their \
+                whole counts. A Yuna on a manual clock holds one seat. \
                 A seat, as create and list give it, names its containment from its first \
                 program on, while its programs' init runs: namespace or tree, as spawn's \
                 programs say; null before.",
@@ -176,11 +178,16 @@ pub fn definitions() -> Value {
                 run_percent (100 free, 0 frozen) and protocol_error: the last Wayland protocol \
                 error one of its connections was ended for (interface, object, code, message), \
                 null for none. pid is null for a program that ended before Yuna read it, \
-                exit_code and signal both null when its end is unknown. stop sends its whole \
+                exit_code and signal both null when its end is unknown. A program's command \
+                gives its arguments while they take 4 KiB, a NUL counted after each, the last \
+                one given cut, and command_bytes their whole length in bytes. stop sends its whole \
                 tree SIGTERM then SIGCONT, or SIGKILL with force. log gives text, the \
                 bytes from to to of its output as UTF-8, invalid bytes replaced: max_bytes of \
                 them, 64 KiB by default, 1 MiB at most, from the byte offset from since it \
-                started, or its newest without from; size is every byte it wrote, dropped \
+                started, or its newest without from. Where the reply would pass 1 MiB, a \
+                control character taking up to 7 bytes there, the text stops earlier, at a \
+                character's edge: read on from to; without from, it starts later instead, \
+                still ending at the newest byte. size is every byte it wrote, dropped \
                 those its log did not keep: a log keeps its first 256 KiB and its newest 1 MiB; \
                 ended is true once its output has closed. freeze stops its whole tree \
                 (SIGSTOP), answered once every process is stopped, until thaw continues it \
@@ -254,10 +261,12 @@ pub fn definitions() -> Value {
                 match after it: give it as after for the next page; null on the last page, \
                 where there is none (an after of null is no after). A window opened meanwhile \
                 comes on a later page; one closed meanwhile is not listed. Without either, \
-                every window, and no next: past a few hundred windows, more than an agent's \
-                tool output takes. With wait_ms, waits up to that long for a window that \
-                matches the filters, after included, when none does yet, and for one that \
-                matches to be placed by the layout.",
+                every window, next given only when the reply stops: past a few hundred windows, \
+                more than an agent's tool output takes. A reply, paged or not, stops before the \
+                window that would take it past 1 MiB, some ten times Claude Code's 25,000 tokens \
+                of tool output, and gives next then. With wait_ms, waits up to that long for a \
+                window that matches the filters, after included, when none does yet, and for one \
+                that matches to be placed by the layout.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -417,7 +426,9 @@ pub fn definitions() -> Value {
                 pid limit the walk to that program's tree. A walk visits max_nodes nodes at \
                 most, 10000 by default, and gives 256 nodes at most, more true past them; each \
                 program has 3 s to answer, and one that does not is told so in apps, never \
-                holding the others. With wait_ms, waits up to that long for a node that matches, \
+                holding the others. A reply gives apps first, then nodes, and stops before the \
+                program or the node that would take it past 1 MiB, more true then, and \
+                left_out_apps the programs left out of apps, when some are. With wait_ms, waits up to that long for a node that matches, \
                 walking again as the programs change. A program started without accessibility \
                 is not on the bus.",
             "inputSchema": {
@@ -655,7 +666,10 @@ pub fn definitions() -> Value {
                 the manager told Yuna of its windows), named while it has a window. programs: \
                 each program whose output (output_wakes) or pace (pace_wakes) woke Yuna. \
                 frames: the frames drawn; draw_causes: each cause with its frames, a frame \
-                counted under each of its causes: {}. With seat, only that seat's clients, \
+                counted under each of its causes: {}. programs, clients and x11_clients stop, \
+                in that order, before the entry that would take the reply past 1 MiB, \
+                left_out_programs, left_out_clients and left_out_x11_clients then counting \
+                those left out. With seat, only that seat's clients, \
                 programs, sockets, outputs' refreshes, Xwayland, accessibility bus and \
                 clipboard reads and writes, beside Yuna's own parts: \
                 signals, a test seam's waker, MCP's input and output, encoders, waiting calls, \

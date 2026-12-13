@@ -15,10 +15,14 @@
 //! - `results.rs`: a tool's result, and how each thing a tool tells is given as JSON.
 //!
 //! They are cut by layer rather than by tool: the definitions are one list in a fixed order,
-//! and the results share their parts across tools, a rectangle or a program's end. This module
-//! holds the bounds the layers name, and the tests of all three.
+//! and the results share their parts across tools, a rectangle or a program's end. `bounds.rs`
+//! holds the bounds in bytes of a reply and what each part of one costs in its line, which the
+//! results and the server's modules keep
+//! ([ADR-0179](../../../../../docs/adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
+//! This module holds the bounds the layers name, and the tests of the other three.
 
 mod arguments;
+mod bounds;
 mod results;
 mod schemas;
 
@@ -29,10 +33,13 @@ pub use arguments::{
     KeyboardCall, OutputsCall, PointerCall, RestCall, SeatCall, SpawnCall, WindowsCall,
     WorkspacesCall, advance_length, arguments, clipboard_bytes, first_text_type,
 };
+pub use bounds::{
+    MAX_REPLY, MAX_TEXT_REPLY, TextBudget, bounded_reply, char_cost, string_cost, text_block_cost,
+};
 pub use results::{
-    ClipboardData, CopiedCapture, ToolResult, capture_json, clipboard_json, containment_name,
-    events_json, frames_json, log_json, pointer_json, program_exited_json, program_json, rest_json,
-    window_json,
+    ClipboardData, CopiedCapture, MAX_CLOSING_PIDS, ToolResult, capture_json, clipboard_json,
+    containment_name, events_json, frames_json, log_json, log_text_budget, pointer_json,
+    program_exited_json, program_json, rest_json, seat_closed_json, window_json,
 };
 // An output's shape is the IPC socket's (ADR-0180), as a window's and a workspace's are.
 pub(crate) use crate::ipc::output_json;
@@ -65,15 +72,17 @@ pub const MAX_RECORDS_PER_REPLY: usize = 256;
 /// How many bytes of a log `spawn log` gives by default.
 pub const DEFAULT_LOG_READ: u64 = 64 << 10;
 
-/// How many bytes of a log `spawn log` gives at most.
+/// How many bytes of a log `spawn log` reads at most. Its text stops earlier, at a character's
+/// edge, where its reply's text block would pass [`MAX_TEXT_REPLY`]
+/// (`log_text_budget`): a byte costs up to 7 in the line, a control character.
 pub const MAX_LOG_READ: u64 = 1 << 20;
 
 /// The most bytes of data `clipboard get` gives: 1 MiB. Its reply gives it once, in its text
 /// block, the result's JSON escaped again as a string: data in base64 takes 4/3 of its bytes;
 /// text holds no control character JSON writes in six bytes, `\u00XX`, which goes in base64
 /// (`clipboard_json`), so that a byte takes 4 at most, a quote or a backslash escaped once then
-/// twice: 4 MiB, under the replies that may wait ([`MAX_QUEUED_OUTPUT`](super::MAX_QUEUED_OUTPUT)),
-/// 16 MiB.
+/// twice: 4 MiB, under the [`MAX_REPLY`] a reply may take, 7 MiB, and the replies that may wait
+/// ([`MAX_QUEUED_OUTPUT`](super::MAX_QUEUED_OUTPUT)), 16 MiB.
 pub const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
 
 /// The most bytes of text `clipboard set` takes: 256 KiB, a quarter of a request's line
@@ -976,5 +985,188 @@ mod tests {
             assert_eq!(given["data"], json!(base64(text.as_bytes())), "{text:?}");
             assert_eq!(given["bytes"], json!(3));
         }
+    }
+
+    /// A program's command is given whole while its arguments take 4 KiB with their NULs, the
+    /// argument at the edge cut at a character's edge; empty arguments count, so that the
+    /// command's cost in the line has a bound: a single argument of control characters, the
+    /// worst.
+    #[test]
+    fn a_programs_command_is_cut_to_4_kib() {
+        let strings = |arguments: &[&str]| -> Vec<String> {
+            arguments
+                .iter()
+                .map(|argument| (*argument).to_owned())
+                .collect()
+        };
+        let given = |arguments: &[String]| -> Vec<String> {
+            results::command_given(arguments)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        };
+        let short = strings(&["sh", "-c", "echo \"ok\""]);
+        assert_eq!(given(&short), short);
+        // "true" and its NUL take 5 bytes: 4,090 of the argument fit with its own.
+        let long = vec!["true".to_owned(), "\u{1}".repeat(120 << 10)];
+        assert_eq!(given(&long), ["true".to_owned(), "\u{1}".repeat(4_090)]);
+        // A character of two bytes is not split: 4,095 bytes fit, 2,047 characters.
+        let wide = vec!["é".repeat(3_000)];
+        assert_eq!(given(&wide), ["é".repeat(2_047)]);
+        // Arguments that fill it exactly are whole; the next is left out, not given empty.
+        let exact = vec!["a".repeat(2_047), "b".repeat(2_047), "c".to_owned()];
+        assert_eq!(given(&exact), exact[..2]);
+        let empty = vec![String::new(); 10_000];
+        assert_eq!(given(&empty).len(), results::MAX_COMMAND_BYTES);
+
+        let cost =
+            |arguments: &[String]| text_block_cost(&json!(results::command_given(arguments)));
+        let worst = cost(&["\u{1}".repeat(results::MAX_COMMAND_BYTES)]);
+        assert_eq!(worst, 28_671);
+        for other in [&long, &wide, &exact, &empty] {
+            assert!(cost(other) <= worst, "{}", cost(other));
+        }
+        assert_eq!(cost(&empty), 20_481);
+    }
+
+    /// A seat's closing gives 4,096 pids of each list at most, and their whole counts.
+    #[test]
+    fn a_seats_closing_caps_its_pid_lists_and_counts_them() {
+        let ended: Vec<i32> = (1..=5_000).collect();
+        let left: Vec<i32> = vec![7, 8, 9];
+        let answer = seat_closed_json(SeatId(2), &ended, &left);
+        assert_eq!(answer["closed"], json!(2));
+        assert_eq!(answer["ended"], json!(ended[..MAX_CLOSING_PIDS]));
+        assert_eq!(answer["ended_count"], json!(5_000));
+        assert_eq!(answer["left_running"], json!([7, 8, 9]));
+        assert_eq!(answer["left_running_count"], json!(3));
+        let at_cap: Vec<i32> = (1..=4_096).collect();
+        let answer = seat_closed_json(SeatId(2), &[], &at_cap);
+        assert_eq!(answer["left_running"], json!(at_cap));
+        assert_eq!(answer["left_running_count"], json!(4_096));
+        assert_eq!(answer["ended"], json!([]));
+        // Pids at Linux's largest pid_max, a million in each list: 32 KiB a list at most.
+        let widest = vec![4_194_304; 1_000_000];
+        let answer = seat_closed_json(SeatId(2), &widest, &widest);
+        assert_eq!(text_block_cost(&answer["ended"]), 32_769);
+        assert!(text_block_cost(&answer) <= 2 * 32_769 + 100);
+    }
+
+    /// `rest`'s lists, every seat's at their worst, pass 1 MiB: they stop before the record that
+    /// would pass it, in their order, each with the count left out. The figures its
+    /// documentation gives are these.
+    #[test]
+    fn a_rest_answer_stays_under_the_bound() {
+        let seats: Vec<SeatId> = (0..16).map(|n| SeatId(u64::MAX - n)).collect();
+        let widest_tally = || crate::rest::Tally {
+            wakes: [u64::MAX; Source::COUNT],
+            causes: [u64::MAX; crate::rest::Cause::COUNT],
+            frames: u64::MAX,
+            gone_clients: u64::MAX,
+            gone: crate::rest::ClientTally {
+                wakes: u64::MAX,
+                commits: u64::MAX,
+                draws: u64::MAX,
+            },
+        };
+        let counts_of = |seats: &[SeatId]| {
+            let mut counts = RestCounts {
+                since: Duration::from_secs(u64::MAX / 1_000_000_000),
+                at: Duration::from_secs(u64::MAX / 1_000_000_000),
+                woke: u64::MAX,
+                unnamed_client_wakes: u64::MAX,
+                whole: widest_tally(),
+                ..RestCounts::default()
+            };
+            let mut number = 0;
+            for &seat in seats {
+                counts.seats.insert(seat, widest_tally());
+                // 256 clients and the seat's Xwayland.
+                for client in 0..=256 {
+                    number += 1;
+                    counts.clients.insert(
+                        number,
+                        crate::rest::ClientCount {
+                            seat,
+                            process: ClientProcess::unread(Some(i32::MAX)),
+                            xwayland: client == 256,
+                            tally: crate::rest::ClientTally {
+                                wakes: u64::MAX,
+                                commits: u64::MAX,
+                                draws: u64::MAX,
+                            },
+                        },
+                    );
+                }
+                for client in 0..256 {
+                    counts.x11_clients.insert(
+                        (seat.0, client),
+                        crate::rest::X11ClientCount {
+                            number: u64::from(client),
+                            seat,
+                            pid: Some(i32::MAX),
+                            wakes: u64::MAX,
+                        },
+                    );
+                }
+            }
+            counts
+        };
+        let programs: Vec<ProgramWakes> = (0..128)
+            .map(|n| ProgramWakes {
+                seat: seats[n % seats.len()],
+                program: u64::MAX - n as u64,
+                output: u64::MAX,
+                pace: u64::MAX,
+            })
+            .collect();
+        let named = |_: u64| Some(u64::MAX);
+        let list_cost = |answer: &Value, key: &str| text_block_cost(&answer[key]);
+
+        // One seat's lists are whole: what a record costs.
+        let one = rest_json(
+            &counts_of(&seats[..1]),
+            None,
+            Some(u64::MAX),
+            &programs,
+            &named,
+        );
+        assert!(one.get("left_out_clients").is_none(), "{one}");
+        let client = (list_cost(&one, "clients") - 1) / 257;
+        let x11_client = (list_cost(&one, "x11_clients") - 1) / 256;
+        assert_eq!((client, x11_client), (197, 82));
+        assert_eq!(list_cost(&one, "programs"), 17_793);
+
+        let every = rest_json(&counts_of(&seats), None, Some(u64::MAX), &programs, &named);
+        let whole = 16 * 257 * client + 16 * 256 * x11_client;
+        assert_eq!(whole, 1_145_936);
+        eprintln!(
+            "rest at its worst: {whole} bytes of clients and X11 clients, {} of programs; given: {}",
+            list_cost(&one, "programs"),
+            text_block_cost(&every)
+        );
+        assert!(text_block_cost(&every) <= MAX_TEXT_REPLY);
+        let length = |key: &str| every[key].as_array().map_or(0, Vec::len);
+        let left_out = |key: &str| every[key].as_u64().unwrap_or(0) as usize;
+        assert_eq!(length("programs"), 128);
+        assert!(every.get("left_out_programs").is_none());
+        assert_eq!(length("clients") + left_out("left_out_clients"), 16 * 257);
+        assert_eq!(
+            length("x11_clients") + left_out("left_out_x11_clients"),
+            16 * 256
+        );
+        assert!(
+            left_out("left_out_x11_clients") > 0,
+            "{}",
+            length("x11_clients")
+        );
+        // Not one record more would have fitted beside the widest counts the budget keeps room
+        // for.
+        let counts_room = text_block_cost(&json!({
+            "left_out_programs": u64::MAX,
+            "left_out_clients": u64::MAX,
+            "left_out_x11_clients": u64::MAX,
+        }));
+        assert!(text_block_cost(&every) + x11_client + counts_room > MAX_TEXT_REPLY);
     }
 }

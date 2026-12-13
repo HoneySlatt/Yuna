@@ -36,8 +36,8 @@ use super::events::{Kind, MAX_EVENTS_PER_REPLY};
 use super::programs::ProgramWakes;
 use super::protocol::Revision;
 use super::tools::{
-    self, EventsCall, MAX_WAIT, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE, RestCall, ToolResult,
-    WindowsCall,
+    self, EventsCall, MAX_WAIT, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE, RestCall, TextBudget,
+    ToolResult, WindowsCall, text_block_cost,
 };
 use crate::compositor::{Compositor, PageAsk, WindowDescription, WindowPage};
 use crate::rest::{RestCounts, Source, Wake, insert_source};
@@ -84,13 +84,17 @@ pub(super) struct RestWait {
 struct WindowsPage {
     windows: Vec<Value>,
     next: Option<u64>,
+    /// Whether it stopped before a window that would take its text block past
+    /// [`MAX_TEXT_REPLY`](tools::MAX_TEXT_REPLY): it then gives `next`, whether the call pages or
+    /// not.
+    cut: bool,
 }
 
 impl WindowsPage {
-    /// The reply to `call`: its windows, with `next` when the call pages.
+    /// The reply to `call`: its windows, with `next` when the call pages or the page was cut.
     fn json(self, call: &WindowsCall) -> Value {
         let mut reply = json!({ "windows": self.windows });
-        if call.pages() {
+        if call.pages() || self.cut {
             reply["next"] = json!(self.next);
         }
         reply
@@ -111,20 +115,29 @@ fn page_ask(call: &WindowsCall) -> PageAsk<'_> {
 }
 
 /// `page`, the compositor's answer to `call`, as `call`'s reply gives it: its windows, and the
-/// last one's id as the next page's cursor when more windows match after it.
+/// last one's id as the next page's cursor when more windows match after it. It stops before the
+/// window that would take the reply's text block past [`MAX_TEXT_REPLY`](tools::MAX_TEXT_REPLY),
+/// its first window apart ([`TextBudget`]), and gives the last window's id as the cursor then:
+/// titles of control characters cost 7 bytes each in the line, so that a page of 128 windows
+/// may pass it, and a call without a page lists every window of its seat.
 fn page_reply(compositor: &Compositor, call: &WindowsCall, page: &WindowPage) -> WindowsPage {
-    let next = page
-        .more
-        .then(|| page.windows.last().map(|last| last.id.0))
-        .flatten();
-    WindowsPage {
-        windows: page
-            .windows
-            .iter()
-            .map(|window| window_json(compositor, call, window))
-            .collect(),
-        next,
+    // The reply with no window, `next` at its widest: what each window adds to.
+    let mut budget = TextBudget::new(text_block_cost(&json!({ "windows": [], "next": u64::MAX })));
+    let mut windows = Vec::new();
+    let mut last_given = None;
+    let mut cut = false;
+    for window in &page.windows {
+        let described = window_json(compositor, call, window);
+        let comma = usize::from(!windows.is_empty());
+        if !budget.take(text_block_cost(&described) + comma) {
+            cut = true;
+            break;
+        }
+        windows.push(described);
+        last_given = Some(window.id.0);
     }
+    let next = if cut || page.more { last_given } else { None };
+    WindowsPage { windows, next, cut }
 }
 
 /// `window` as `call` asks for it: with its surfaces' colours when it asks for them.

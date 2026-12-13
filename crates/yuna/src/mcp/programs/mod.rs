@@ -186,9 +186,16 @@ impl Program {
         }
     }
 
-    /// Up to `max_bytes` of its log from byte `from` of its output, or its newest without.
-    pub fn read_log(&self, from: Option<u64>, max_bytes: u64) -> Result<LogRead, String> {
-        self.log_state.borrow().read(from, max_bytes)
+    /// Up to `max_bytes` of its log from byte `from` of its output, or its newest without, its
+    /// text cut where it would cost more than `text_budget` in a reply's line: at its end from
+    /// `from`, at its start for the newest (`ProgramLog::read`).
+    pub fn read_log(
+        &self,
+        from: Option<u64>,
+        max_bytes: u64,
+        text_budget: usize,
+    ) -> Result<LogRead, String> {
+        self.log_state.borrow().read(from, max_bytes, text_budget)
     }
 }
 

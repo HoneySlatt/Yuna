@@ -141,6 +141,157 @@ fn a_walk_cut_by_the_waits_end_is_not_called_complete() {
     );
 }
 
+/// A walk whose `count` nodes match, each with a name and a description of `text`, clipped as
+/// a walk keeps them, under its one application's root.
+fn walk_of_matches(count: usize, text: &str) -> Walk {
+    let mut walk = Walk::new(vec![app()], Filter::default(), MAX_NODES);
+    for index in 0..count {
+        let mut node = reader::Node::default();
+        node.path = format!("/node/{index}");
+        node.depth = 2;
+        node.name = Some(clipped(text));
+        node.description = Some(clipped(text));
+        node.candidate = true;
+        walk.apps[0].nodes.push(node);
+    }
+    walk
+}
+
+/// The matching nodes stop before the one that would take the result's text block past
+/// 1 MiB, `more` then true: 256 nodes of 1,000 control characters in each text cost some 3.6 MB.
+/// Fewer, or shorter, are given whole.
+#[test]
+fn a_calls_nodes_stop_before_their_text_passes_its_bound() {
+    use crate::mcp::tools::{MAX_TEXT_REPLY, text_block_cost};
+    let call = tree_call(1);
+    let worst = "\u{1}".repeat(2 * MAX_TEXT);
+    let found = call_result(&call, &walk_of_matches(256, &worst), &[], &[]).value;
+    let given = found["nodes"].as_array().map_or(0, Vec::len);
+    let cost = text_block_cost(&found);
+    let node = text_block_cost(&found["nodes"][0]);
+    eprintln!("{given} nodes of {node} bytes, a text block of {cost}");
+    assert!(cost <= MAX_TEXT_REPLY, "{cost}");
+    assert!(
+        cost + node + 1 > MAX_TEXT_REPLY,
+        "{cost}: one more node would have fitted"
+    );
+    assert!((1..256).contains(&given), "{given}");
+    assert_eq!(found["more"], json!(true));
+    assert_eq!(found["apps"][0]["nodes_visited"], json!(257));
+    // Each node given is whole, its texts as the walk kept them.
+    assert_eq!(found["nodes"][given - 1]["name"], json!(clipped(&worst)));
+
+    let few = call_result(&call, &walk_of_matches(50, &worst), &[], &[]).value;
+    assert_eq!(few["nodes"].as_array().map(Vec::len), Some(50));
+    assert_eq!(few["more"], json!(false));
+    let short = call_result(&call, &walk_of_matches(256, "Run"), &[], &[]).value;
+    assert_eq!(short["nodes"].as_array().map(Vec::len), Some(256));
+    assert_eq!(short["more"], json!(false));
+    assert!(short.get("left_out_apps").is_none(), "{short}");
+}
+
+/// `count` windows of seat 2, all of process 42, the application's, their ids at their widest.
+fn windows_of_the_app(count: u64) -> Vec<WindowDescription> {
+    (0..count)
+        .map(|n| WindowDescription {
+            id: WindowId(u64::MAX - n),
+            shell: yuna_types::WindowShell::Xdg,
+            app_id: None,
+            title: None,
+            pid: Some(42),
+            seat: SeatId(2),
+            output: None,
+            workspace_id: None,
+            workspace: None,
+            rect: None,
+            place: None,
+            motion_ends: None,
+            focused: false,
+            floating: false,
+            fullscreen: false,
+            minimised: false,
+            unresponsive: false,
+        })
+        .collect()
+}
+
+/// A call's applications are cut by bytes too, given before its nodes: at their worst, 128
+/// applications, each named, its toolkit and its failure 1,000 control characters, each listing
+/// its process's 10,000 windows, Yuna's most, of the widest ids. They stop before the one that
+/// would take the text block past 1 MiB, `left_out_apps` counting the rest, `more` true; the
+/// nodes that match get no room left and are left out, the call still told a node matched.
+#[test]
+fn a_calls_applications_stop_before_their_text_passes_its_bound() {
+    use crate::mcp::tools::{MAX_TEXT_REPLY, text_block_cost};
+    let call = tree_call(1);
+    let worst = "\u{1}".repeat(2 * MAX_TEXT);
+    let mut walk = Walk::new(
+        vec![app(); registry::MAX_APPS],
+        Filter::default(),
+        MAX_NODES,
+    );
+    for app_walk in &mut walk.apps {
+        app_walk.nodes[0].name = Some(clipped(&worst));
+        app_walk.toolkit = Some(clipped(&worst));
+        app_walk.failed = Some(clipped(&worst));
+    }
+    for index in 0..256 {
+        let mut node = reader::Node::default();
+        node.path = format!("/node/{index}");
+        node.depth = 2;
+        node.name = Some(clipped(&worst));
+        node.candidate = true;
+        walk.apps[0].nodes.push(node);
+    }
+    let windows = windows_of_the_app(crate::MAX_WINDOWS as u64);
+    let found = call_result(&call, &walk, &windows, &[]);
+    let value = &found.value;
+    let given = value["apps"].as_array().map_or(0, Vec::len);
+    let left_out = value["left_out_apps"].as_u64().unwrap_or(0) as usize;
+    let cost = text_block_cost(value);
+    let one_app = text_block_cost(&value["apps"][0]);
+    eprintln!(
+        "{given} applications of {one_app} bytes, a text block of {cost}; all of them would cost \
+         {}",
+        registry::MAX_APPS * (one_app + 1)
+    );
+    assert!(cost <= MAX_TEXT_REPLY, "{cost}");
+    assert!((1..registry::MAX_APPS).contains(&given), "{given}");
+    assert_eq!(given + left_out, registry::MAX_APPS);
+    assert_eq!(value["more"], json!(true));
+    assert_eq!(value["nodes"], json!([]));
+    assert!(found.matched);
+    // Each application given is whole: its windows, its texts as the walk kept them.
+    let last = &value["apps"][given - 1];
+    assert_eq!(
+        last["windows"].as_array().map(Vec::len),
+        Some(crate::MAX_WINDOWS)
+    );
+    assert_eq!(
+        last["status"],
+        json!(format!("failed: {}", clipped(&worst)))
+    );
+
+    // 128 applications of short texts and no window are given whole, beside their nodes.
+    let mut plain = walk_of_matches(10, "Run");
+    plain.apps.extend(
+        Walk::new(
+            vec![app(); registry::MAX_APPS - 1],
+            Filter::default(),
+            MAX_NODES,
+        )
+        .apps,
+    );
+    let whole = call_result(&call, &plain, &[], &[]).value;
+    assert_eq!(
+        whole["apps"].as_array().map(Vec::len),
+        Some(registry::MAX_APPS)
+    );
+    assert_eq!(whole["nodes"].as_array().map(Vec::len), Some(10));
+    assert_eq!(whole["more"], json!(false));
+    assert!(whole.get("left_out_apps").is_none(), "{whole}");
+}
+
 #[test]
 fn a_long_name_is_clipped_on_a_characters_boundary() {
     assert_eq!(clipped("Run"), "Run");

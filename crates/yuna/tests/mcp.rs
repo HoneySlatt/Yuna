@@ -1223,12 +1223,26 @@ fn a_programs_log_is_read_by_offsets_and_keeps_its_head_and_tail() {
     let gap = read(&mut yuna, json!({"from": LOG_HEAD}));
     assert_eq!(gap["from"], json!(size - LOG_TAIL));
     assert_eq!(gap["to"], json!(size - LOG_TAIL + DEFAULT_LOG_READ));
+    // The whole tail, read with the most max_bytes, in two: its text block would pass 1 MiB with
+    // its line ends, 3 bytes each in the reply's line, and the read's other fields, so that the
+    // newest read starts later, still ending at the last byte, and a read from the tail's start
+    // gives the bytes before it (ADR-0179).
     let whole_tail = read(&mut yuna, json!({"max_bytes": MAX_LOG_READ}));
-    assert_eq!(whole_tail["from"], json!(size - LOG_TAIL));
-    assert_eq!(
-        whole_tail["text"].as_str().map(str::len),
-        Some(LOG_TAIL as usize)
+    assert_eq!(whole_tail["to"], json!(size));
+    let newest_from = whole_tail["from"].as_u64().expect("from");
+    assert!(newest_from > size - LOG_TAIL, "{newest_from}");
+    let before = read(
+        &mut yuna,
+        json!({"from": size - LOG_TAIL, "max_bytes": newest_from - (size - LOG_TAIL)}),
     );
+    assert_eq!(before["to"], json!(newest_from));
+    let tail_text = format!(
+        "{}{}",
+        before["text"].as_str().expect("a text"),
+        whole_tail["text"].as_str().expect("a text")
+    );
+    assert_eq!(tail_text.len(), LOG_TAIL as usize);
+    assert!(tail_text.ends_with("xxx\nlast line\n"), "{tail_text:.40}");
     let past = read(&mut yuna, json!({"from": size + 10}));
     assert_eq!(
         (past["from"].clone(), past["text"].clone()),
@@ -1243,6 +1257,133 @@ fn a_programs_log_is_read_by_offsets_and_keeps_its_head_and_tail() {
     let listed = program(&mut yuna, 0);
     assert_eq!(listed["log_bytes"], json!(LOG_HEAD + LOG_TAIL));
     assert_eq!(listed["log_dropped"], tail["dropped"]);
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// The bytes a reply line takes, its newline included, written again from `result`, a
+/// `tools/call`'s result as `Yuna::call` gives it: serde_json writes a value one way, so that it
+/// is the line Yuna wrote.
+fn reply_line_length(id: u64, result: &Value) -> usize {
+    let mut result = result.clone();
+    if let Some(fields) = result.as_object_mut() {
+        fields.remove("json");
+    }
+    let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+    serde_json::to_vec(&reply).expect("a reply").len() + 1
+}
+
+/// The bytes a result's text block takes in its reply's line, its quotes apart.
+fn text_block_length(result: &Value) -> usize {
+    let text = result["content"][0]["text"].as_str().expect("a text block");
+    serde_json::to_string(text).expect("a string").len() - 2
+}
+
+/// `spawn log` of 1 MiB of a terminal's colour codes, and of 1 MiB with invalid UTF-8, read with
+/// the most `max_bytes` from its start: each reply's text block stays within 1 MiB, its line
+/// within 1 MiB and its envelope, and reading on from each `to` until the end gives back every
+/// byte the program wrote, once, as lossy UTF-8 (ADR-0179).
+#[test]
+fn a_logs_reads_stay_within_1_mib_and_read_on_from_to() {
+    use yuna::mcp::{MAX_LOG_READ, MAX_TEXT_REPLY};
+    let mut yuna = Yuna::start("log-bounded");
+    let colours = b"\x1b[31m".repeat((1 << 20) / 5 + 1)[..1 << 20].to_vec();
+    let invalid: Vec<u8> = (0..1_u32 << 20)
+        .map(|n| match n % 7 {
+            0 => 0xFF,
+            1 => 0xC3,
+            2 => b'"',
+            3 => 0x01,
+            4 => 0xE2,
+            5 => 0x82,
+            _ => b'a',
+        })
+        .collect();
+    for (name, bytes) in [("colours", colours), ("invalid", invalid)] {
+        let file = yuna.folder.join(name);
+        fs::write(&file, &bytes).expect("the program's output");
+        let started = yuna.call(
+            "spawn",
+            json!({"action": "start", "seat": SEAT, "command": ["cat", file]}),
+        );
+        let id = program_id(&started);
+        let size = bytes.len() as u64;
+        let log = |yuna: &mut Yuna, from: u64| {
+            let arguments = json!({"action": "log", "seat": SEAT, "program": id, "from": from,
+                                   "max_bytes": MAX_LOG_READ});
+            let call = yuna.next_id;
+            let result = yuna.call("spawn", arguments);
+            assert_eq!(result["isError"], json!(false), "{result:.300}");
+            (call, result)
+        };
+        wait_for("the program's whole output", || {
+            let (_, result) = log(&mut yuna, size);
+            (result["json"]["ended"] == json!(true) && result["json"]["size"] == json!(size))
+                .then_some(())
+        });
+        let mut from = 0;
+        let mut reads = 0;
+        while from < size {
+            let (call, result) = log(&mut yuna, from);
+            let block = text_block_length(&result);
+            let line = reply_line_length(call, &result);
+            if reads == 0 {
+                eprintln!("{name}: a text block of {block} bytes, a line of {line}");
+            }
+            assert!(block <= MAX_TEXT_REPLY, "{name}: {block}");
+            assert!(line <= MAX_TEXT_REPLY + 512, "{name}: {line}");
+            let read = &result["json"];
+            assert_eq!(read["from"], json!(from), "{name}");
+            let to = read["to"].as_u64().expect("to");
+            assert!(to > from, "{name}");
+            let text = String::from_utf8_lossy(&bytes[from as usize..to as usize]);
+            assert_eq!(read["text"], json!(text), "{name} from {from}");
+            from = to;
+            reads += 1;
+        }
+        assert!(reads > 1, "{name}: cut by its cost");
+    }
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// `spawn list` of the 128 programs Yuna keeps, each started with an argument of 120 KiB of
+/// control characters, stays under `MAX_REPLY`: each command is cut to its first 4 KiB, and
+/// `command_bytes` gives its whole length (ADR-0179).
+#[test]
+fn a_program_list_of_long_commands_stays_under_the_bound() {
+    use yuna::mcp::{MAX_KEPT, MAX_REPLY};
+    let mut yuna = Yuna::start("long-commands");
+    let argument = "\u{1}".repeat(120 << 10);
+    for _ in 0..MAX_KEPT {
+        wait_for("a start under the bound of programs running", || {
+            let started = yuna.call(
+                "spawn",
+                json!({"action": "start", "seat": SEAT, "command": ["true", argument]}),
+            );
+            if started["isError"] == json!(false) {
+                return Some(());
+            }
+            let reason = started["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(reason.contains("run already"), "{reason}\n{}", yuna.log());
+            None
+        });
+    }
+    let call = yuna.next_id;
+    let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
+    let line = reply_line_length(call, &listed);
+    eprintln!("spawn list of {MAX_KEPT} long commands: a line of {line} bytes");
+    assert!(line <= MAX_REPLY, "{line}");
+    let programs = listed["json"]["programs"].as_array().expect("a list");
+    assert_eq!(programs.len(), MAX_KEPT);
+    for program in programs {
+        assert_eq!(
+            program["command_bytes"],
+            json!(4 + (120 << 10)),
+            "{program:.200}"
+        );
+        assert_eq!(program["command"], json!(["true", "\u{1}".repeat(4_090)]));
+    }
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
 }

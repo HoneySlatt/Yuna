@@ -46,6 +46,8 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 /// JSON-RPC's code for parameters a method cannot take; MCP's for an unknown tool, and for a
 /// request without its required `_meta`.
 pub const INVALID_PARAMS: i64 = -32602;
+/// JSON-RPC's code for an error of the server's own: a reply that would pass its bound.
+pub const INTERNAL_ERROR: i64 = -32603;
 /// MCP's code for a revision the server does not speak.
 pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
