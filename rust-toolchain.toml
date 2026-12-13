@@ -3,6 +3,6 @@
 # ADR-0125 and ADR-0171 give the policy: raised on purpose at each field watch, every six weeks,
 # with `rust-version` in Cargo.toml.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 components = ["clippy", "rustfmt", "rust-src", "rust-analyzer"]
 profile = "minimal"
