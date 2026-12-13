@@ -230,8 +230,7 @@ pub struct ProcessStat {
 /// A `/proc/<pid>/stat` line: `pid (name) state ppid pgrp …`, the name possibly holding spaces
 /// and parentheses, so read from its last `)`.
 pub fn read_stat(stat: &str) -> Option<ProcessStat> {
-    let after_name = &stat[stat.rfind(')')? + 1..];
-    let mut fields = after_name.split_whitespace();
+    let mut fields = fields_after_name(stat)?;
     let state = fields.next()?;
     let parent = fields.next()?.parse().ok()?;
     let group = fields.next()?.parse().ok()?;
@@ -242,8 +241,38 @@ pub fn read_stat(stat: &str) -> Option<ProcessStat> {
     })
 }
 
+/// The fields of a `/proc/<pid>/stat` line after the process's name, its state first: the name
+/// may hold spaces and parentheses, so they start after its last `)`.
+pub(crate) fn fields_after_name(stat: &str) -> Option<std::str::SplitWhitespace<'_>> {
+    Some(stat[stat.rfind(')')? + 1..].split_whitespace())
+}
+
+/// The pid of the process `pidfd` names, as this process's `/proc` shows it: the `Pid:` line of
+/// `/proc/self/fdinfo/<pidfd>`, in the PID namespace that mounted `/proc`. None once the process
+/// has been reaped: it has no pid any more. A process outside that namespace, which has no pid
+/// in it, is an error that says so.
+pub fn pid_of_pidfd(pidfd: BorrowedFd<'_>) -> io::Result<Option<i32>> {
+    let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd()))?;
+    let pid = fdinfo
+        .lines()
+        .find_map(|line| line.strip_prefix("Pid:"))
+        .and_then(|pid| pid.trim().parse::<i32>().ok());
+    match pid {
+        Some(pid) if pid > 0 => Ok(Some(pid)),
+        Some(-1) => Ok(None),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the process of a pidfd is outside the PID namespace of /proc",
+        )),
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a pidfd's fdinfo has no Pid: line: not a pidfd",
+        )),
+    }
+}
+
 /// Process `pid` as `/proc` gives it now; none once it is gone and reaped.
-fn stat_of(pid: i32) -> Option<ProcessStat> {
+pub(crate) fn stat_of(pid: i32) -> Option<ProcessStat> {
     read_stat(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
@@ -438,15 +467,6 @@ mod tests {
         assert_eq!(group, shells_group);
     }
 
-    /// The process a pidfd names, from the `Pid:` line of its `/proc/self/fdinfo`.
-    fn pidfd_process(pidfd: BorrowedFd<'_>) -> Option<i32> {
-        let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd())).ok()?;
-        fdinfo
-            .lines()
-            .find_map(|line| line.strip_prefix("Pid:"))
-            .and_then(|pid| pid.trim().parse().ok())
-    }
-
     /// Either end of a socket pair made in this process has this very process as its peer: its
     /// pidfd names it, is close-on-exec, and reads as not exited; a kernel before Linux 6.5
     /// refuses the option.
@@ -457,7 +477,7 @@ mod tests {
             Ok(pidfd) => {
                 eprintln!("the kernel gives a socket pair's peer pidfd");
                 let me = rustix::process::getpid().as_raw_nonzero().get();
-                assert_eq!(pidfd_process(pidfd.as_fd()), Some(me));
+                assert_eq!(pid_of_pidfd(pidfd.as_fd()).expect("its pid"), Some(me));
                 let flags = rustix::io::fcntl_getfd(&pidfd).expect("its flags");
                 assert!(flags.contains(FdFlags::CLOEXEC), "{flags:?}");
                 assert!(!has_exited(pidfd.as_fd()).expect("polled"));

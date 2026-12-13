@@ -1,17 +1,25 @@
 [package]
 name = "yuna-process"
-description = "Yuna's processes: the programs it starts, what it reads of a process, how it ends and reaps one, and random bytes"
+description = "Yuna's processes: the programs it starts, a seat's programs contained under their init, what it reads of a process, how it ends and reaps one, and random bytes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# A seat's init and each program's guardian, one executable with two roles (ADR-0175): Yuna finds
+# it beside its own executable. Its file, `src/bin/yuna-init.rs`, is found by its name; a `path`
+# here would read as a dependency's to `scripts/test_workflows.py`.
+[[bin]]
+name = "yuna-init"
+
 [dependencies]
-# The system calls: poll on a pidfd (`event`); limits, pidfds, waits and signals (`process`); and
-# `getrandom` (`rand`).
-rustix = { workspace = true, features = ["event", "process", "rand"] }
-# The warnings of a process that could not be ended.
+# The system calls: poll on a pidfd (`event`); the seats' namespaces and their `/proc` (`mount`);
+# the socket to a seat's init and the descriptors it passes (`net`); the pipes that wake a process
+# of the init and tell it Yuna lives (`pipe`); limits, pidfds, waits and signals (`process`);
+# `getrandom` (`rand`); ambient capabilities and `unshare` (`thread`).
+rustix = { workspace = true, features = ["event", "mount", "net", "pipe", "process", "rand", "thread"] }
+# The warnings of a process that could not be ended, and of a seat whose namespaces were refused.
 tracing.workspace = true
 
 [lints]

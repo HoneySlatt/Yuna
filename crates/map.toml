@@ -119,7 +119,11 @@ tracing-subscriber = { owner = "yuna" }
 "crates/yuna/tests/common/dies_with_test.rs" = { count = 1 }
 "crates/yuna-bench/src/sandbox.rs" = { count = 1 }
 "crates/yuna-bench/src/wlcs/running.rs" = { count = 1 }
+"crates/yuna-process/src/child.rs" = { count = 2 }
+"crates/yuna-process/src/guardian.rs" = { count = 1 }
+"crates/yuna-process/src/init.rs" = { count = 2 }
 "crates/yuna-process/src/process.rs" = { count = 6 }
+"crates/yuna-process/src/signals.rs" = { count = 3 }
 "crates/yuna-wlcs/src/abi.rs" = { count = 5 }
 "crates/yuna-wlcs/src/hooks.rs" = { count = 43 }
 
@@ -148,6 +152,14 @@ NO_CLIENT_STATE = { kind = "library", until = "M2.19", reason = "Smithay's `clie
 
 [globals."crates/yuna-process/src/process.rs"]
 STARTING_OPEN_FILES_LIMIT = { kind = "process", reason = "the limit of open files the process started with, before Yuna raised the whole process's: each program Yuna starts gets it back" }
+
+[globals."crates/yuna-process/src/signals.rs"]
+WAKE_PIPE = { kind = "fatal-or-signal", reason = "the pipe the signal handlers of yuna-init's processes write to, so that their loop wakes; never set in Yuna's process" }
+CHILD_ENDED = { kind = "fatal-or-signal", reason = "set by SIGCHLD's handler in a process of yuna-init, so that its loop reaps; never set in Yuna's process" }
+PARENT_SIGNALLED = { kind = "fatal-or-signal", reason = "set by the parent-death signal's handler in a process of yuna-init, so that it checks its parent and ends its tree; never set in Yuna's process" }
+
+[globals."crates/yuna-process/src/seat.rs"]
+NAMESPACES_REFUSED = { kind = "process", reason = "the kernel's refusal of a seat's namespaces, which holds for the whole process: its later seats start in tree mode at once, and it is logged once" }
 
 [globals."crates/yuna-wlcs/src/hooks.rs"]
 WLCS_SERVER_INTEGRATION = { kind = "constant", reason = "the structure WLCS looks the module up by, exported as `wlcs_server_integration`" }
