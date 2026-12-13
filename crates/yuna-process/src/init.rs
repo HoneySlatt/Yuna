@@ -324,7 +324,7 @@ fn run_first_process(
                     Signal::KILL,
                     Setup::MountProc,
                 )
-                .map_err(|error| format!("its pid 1 cannot start: {error}"))
+                .map_err(|error| refusal(format!("its pid 1 cannot start: {error}"), &error))
             });
             match started {
                 Ok(pid_one) => {
@@ -332,11 +332,12 @@ fn run_first_process(
                     drop(socket);
                     watch_pid_one(pid_one, &yuna, &wake)
                 }
-                Err(why) => {
+                Err((why, lasting)) => {
                     send_up(
                         socket.as_fd(),
                         &Message::Refused {
                             reason: reason(why.clone()),
+                            lasting,
                         },
                         &[],
                         &yuna,
@@ -352,17 +353,34 @@ fn run_first_process(
 /// themselves, as an unprivileged process may: `setgroups` denied first, which the gid's map
 /// needs. The PID namespace holds this process's children, not itself. Returns why the kernel
 /// refused, at the step it did.
-fn enter_namespaces() -> Result<(), String> {
+/// A refusal of the namespaces, with whether it would last: the kernel's policy (EPERM,
+/// EACCES, EINVAL, ENOSYS), which every later seat would meet, against a limit or a resource
+/// short for a moment (ENOSPC, EUSERS, EAGAIN, ENOMEM), which the next seat may not.
+fn refusal(why: String, error: &io::Error) -> (String, bool) {
+    let lasting = matches!(
+        error.raw_os_error().map(Errno::from_raw_os_error),
+        Some(Errno::PERM | Errno::ACCESS | Errno::INVAL | Errno::NOSYS)
+    );
+    (why, lasting)
+}
+
+fn enter_namespaces() -> Result<(), (String, bool)> {
     let uid = rustix::process::geteuid().as_raw();
     let gid = rustix::process::getegid().as_raw();
     let namespaces = UnshareFlags::NEWUSER | UnshareFlags::NEWPID | UnshareFlags::NEWNS;
     // SAFETY: `unshare` is `unsafe` for `CLONE_FILES` alone, which could leave another thread
     // with descriptors of a table it no longer shares; it is not among these flags, and this
     // process has one thread.
-    unsafe { rustix::thread::unshare_unsafe(namespaces) }
-        .map_err(|error| format!("unshare of user, PID and mount namespaces: {error}"))?;
+    unsafe { rustix::thread::unshare_unsafe(namespaces) }.map_err(|error| {
+        let error = io::Error::from(error);
+        refusal(
+            format!("unshare of user, PID and mount namespaces: {error}"),
+            &error,
+        )
+    })?;
     let write = |file: &str, content: String| {
-        fs::write(file, content).map_err(|error| format!("writing {file}: {error}"))
+        fs::write(file, content)
+            .map_err(|error| refusal(format!("writing {file}: {error}"), &error))
     };
     write("/proc/self/setgroups", "deny".to_owned())?;
     write("/proc/self/uid_map", format!("{uid} {uid} 1\n"))?;
@@ -876,4 +894,23 @@ struct Ready {
     parent: bool,
     /// The programs whose guardian has written.
     guardians: Vec<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The kernel's policy refuses the namespaces for good; a limit or a resource short for a
+    /// moment does not, so that the next seat tries them again.
+    #[test]
+    fn a_policy_refusal_lasts_and_a_limit_reached_does_not() {
+        let lasts = |errno: Errno| refusal(String::new(), &io::Error::from(errno)).1;
+        for policy in [Errno::PERM, Errno::ACCESS, Errno::INVAL, Errno::NOSYS] {
+            assert!(lasts(policy), "{policy:?}");
+        }
+        for moment in [Errno::NOSPC, Errno::USERS, Errno::AGAIN, Errno::NOMEM] {
+            assert!(!lasts(moment), "{moment:?}");
+        }
+        assert!(!refusal(String::new(), &io::Error::other("no errno")).1);
+    }
 }

@@ -109,8 +109,8 @@ expect_stopped map "a static not listed" ".static NEXT_RUN. is a global" \
 expect_stopped map "a static mut not listed" ".static mut HITS. is a global" \
     "printf '\n/// A count.\npub static mut HITS: u32 = 0;\n' >> crates/yuna/src/lib.rs"
 # The program's root expects clippy's lint for fatal.rs's `thread_local!` (crates/yuna/src/main.rs).
-expect_stopped map "a second thread_local! in yuna's program" "stop_signal.rs:[0-9]+: .static SECOND_MARK. is a global" \
-    "printf '\nthread_local! {\n    /// A second mark.\n    static SECOND_MARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };\n}\n' >> crates/yuna/src/stop_signal.rs"
+expect_stopped map "a second thread_local! in yuna's program" "fatal.rs:[0-9]+: .static SECOND_MARK. is a global" \
+    "printf '\nthread_local! {\n    /// A second mark.\n    static SECOND_MARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };\n}\n' >> crates/yuna/src/fatal.rs"
 expect_stopped map "a global's entry that matches nothing" "the global GONE .* matches nothing" \
     "sed -i 's|^\\[globals.\"crates/yuna-process/src/process.rs\"\\]$|&\nGONE = { kind = \"process\", reason = \"a case of test-check.sh\" }|' crates/map.toml"
 expect_stopped map "a new file of yuna naming Smithay" "named.rs:1 names Smithay without its entry" \
@@ -134,8 +134,8 @@ expect_stopped map "an unsafe entry that matches nothing" "\\[unsafe-code\\] .cr
     "sed -i 's|^\\[unsafe-code\\]$|&\n\"crates/yuna/src/frames.rs\" = { count = 1 }|' crates/map.toml"
 expect_stopped map "an unsafe entry in a pure crate" "in the .src/. of yuna-layout, which may not" \
     "sed -i 's|^\\[unsafe-code\\]$|&\n\"crates/yuna-layout/src/area.rs\" = { count = 1 }|' crates/map.toml"
-expect_stopped map "two statics of one name in a file" "two statics named STOP_PIPE in crates/yuna/src/stop_signal.rs" \
-    "printf '\n/// Nothing.\npub(crate) fn again() {\n    static STOP_PIPE: u8 = 0;\n    let _ = STOP_PIPE;\n}\n' >> crates/yuna/src/stop_signal.rs"
+expect_stopped map "two statics of one name in a file" "two statics named STARTING_OPEN_FILES_LIMIT in crates/yuna-process/src/process.rs" \
+    "printf '\n/// Nothing.\npub(crate) fn again() {\n    static STARTING_OPEN_FILES_LIMIT: u8 = 0;\n    let _ = STARTING_OPEN_FILES_LIMIT;\n}\n' >> crates/yuna-process/src/process.rs"
 expect_stopped map "a static named by a macro's argument" "is named by a macro's argument" \
     "printf '\nmacro_rules! counted {\n    (\$name:ident) => {\n        static \$name: u8 = 0;\n    };\n}\n' >> crates/yuna/src/lib.rs"
 expect_stopped map "a Smithay entry for a file that no longer names it" "command.rs is listed under \\[smithay\\] but no longer names Smithay" \

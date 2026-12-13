@@ -167,9 +167,10 @@ pub fn definitions() -> Value {
                 so that a pid a program prints is its namespace's while pid here is the one Yuna \
                 and the agent's shell see, and a setuid program such as sudo does not elevate; \
                 tree, where the kernel refuses namespaces (Ubuntu's AppArmor, a container), the \
-                same tree on the machine's own pids, where a setuid program elevates and the \
-                seat's init, should it be killed at the same moment as Yuna, leaves its programs \
-                running. A seat's init that does not answer within 5 s ends every program of the \
+                same tree on the machine's own pids, where a setuid program elevates, a \
+                program's kill -9 -1 reaches every process of the user's, the user's session \
+                included, and the seat's init, should it be killed at the same moment as Yuna, \
+                leaves its programs running. A seat's init that does not answer within 5 s ends every program of the \
                 seat. list gives each program's state, \
                 group_running, whether any process of its tree still runs, its log's size, its \
                 run_percent (100 free, 0 frozen) and protocol_error: the last Wayland protocol \

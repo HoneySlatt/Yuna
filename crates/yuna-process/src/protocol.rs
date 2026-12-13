@@ -55,7 +55,7 @@ use crate::seat::Containment;
 /// The init's hello: the first message it sends, which names its build. The protocol's number
 /// is raised with any change of the messages' layout, so that two builds of one version that
 /// differ there refuse each other too.
-pub(crate) const HELLO: &str = concat!("yuna-init ", env!("CARGO_PKG_VERSION"), ", protocol 2");
+pub(crate) const HELLO: &str = concat!("yuna-init ", env!("CARGO_PKG_VERSION"), ", protocol 3");
 
 /// What every hello starts with, of any build.
 pub(crate) const HELLO_PREFIX: &str = "yuna-init ";
@@ -111,8 +111,10 @@ pub(crate) enum Message {
     Acknowledged { program: u64 },
     /// The init runs, contained as said; in namespace mode, the pidfd of its pid 1 beside it.
     Ready { containment: Containment },
-    /// The namespaces were refused, for this reason: the init has ended.
-    Refused { reason: String },
+    /// The namespaces were refused, for this reason: the init has ended. `lasting` when the
+    /// kernel's policy refused them (EPERM, EACCES, EINVAL, ENOSYS), which the next seats would
+    /// meet again; not when a limit or a resource ran short for a moment (ENOSPC, EAGAIN, …).
+    Refused { reason: String, lasting: bool },
     /// The program runs: its guardian's and its own pidfds beside the message, in that order.
     Started { request: u64, program: u64 },
     /// A request failed, for this reason.
@@ -252,8 +254,9 @@ pub(crate) fn encode(message: &Message) -> io::Result<Vec<u8>> {
                 Containment::Tree => 1,
             });
         }
-        Message::Refused { reason } => {
+        Message::Refused { reason, lasting } => {
             out.u8(REFUSED);
+            out.u8(u8::from(*lasting));
             out.bytes(reason.as_bytes())?;
         }
         Message::Started { request, program } => {
@@ -364,6 +367,11 @@ pub(crate) fn decode(bytes: &[u8], descriptors: &[OwnedFd]) -> io::Result<Messag
             },
         },
         REFUSED => Message::Refused {
+            lasting: match input.u8()? {
+                0 => false,
+                1 => true,
+                other => return Err(malformed(format!("a refusal's lasting {other}"))),
+            },
             reason: input.string()?,
         },
         STARTED => Message::Started {
@@ -658,6 +666,11 @@ mod tests {
             },
             Message::Refused {
                 reason: "unshare: EPERM".into(),
+                lasting: true,
+            },
+            Message::Refused {
+                reason: "unshare: ENOSPC".into(),
+                lasting: false,
             },
             Message::Started {
                 request: 1,

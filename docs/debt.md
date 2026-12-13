@@ -411,13 +411,15 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   its end, up to 2 s in namespace mode and 6 s in tree mode, before the programs' 2 s of grace
   and 1 s of SIGKILL; a seat's `close` answers within 3 s only while its init answers at once.
   An MCP client may kill Yuna sooner (Claude Code does after 0.5 s), which ends the programs all
-  the same. A seat's init that does not answer within 5 s ends every program of its seat. Kept:
-  an init answers in milliseconds on a machine that is not starved; the waits are bounds.
+  the same. A seat's init that does not answer within 5 s ends every program of its seat. Paid at
+  Stage 2a, M2.17
+  ([ADR-0177](adr/0177-a-seats-init-answered-on-the-state-thread-until-m2-17.md)).
 - In tree mode, where the kernel refuses a seat's namespaces (Ubuntu's AppArmor, Docker's
   seccomp, Flatpak), a seat's init SIGKILLed, or ended by the OOM killer, at the same moment as
   Yuna leaves its programs running, unless their guardians live to end them; the programs see the
-  machine's `/proc`, and a setuid program elevates. Kept: ADR-0174 states it; namespace mode
-  closes it, and each program's `containment` says which applies.
+  machine's `/proc`, a setuid program elevates, and a program's `kill -9 -1` reaches every
+  process of the user's, Yuna, its MCP client and the user's session included. Kept: ADR-0174
+  states it; namespace mode closes it, and each program's `containment` says which applies.
 - `windows` pages by window id, 128 windows a page at most, but a call that gives neither
   `after` nor `limit` lists every window of its seat, as before: past a few hundred, its reply
   passes Claude Code's 25,000 tokens of tool output. Each page describes every window to choose
@@ -508,8 +510,8 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   machine's in tree mode, since a `children` file may skip a process as its siblings end
   (`yuna-process`'s `tree.rs`); a slowed program's steps read the `children` files alone. On a
   kernel built without them (`CONFIG_PROC_CHILDREN`), every walk reads the whole of `/proc`, and
-  a slowed program's stops come late. Kept: each wait is bounded, and short on a machine at rest;
-  answers read from the loop would free the state thread, which no call needs yet.
+  a slowed program's stops come late. Paid at Stage 2a, M2.17, where the inits' answers are read
+  in Yuna's loop ([ADR-0177](adr/0177-a-seats-init-answered-on-the-state-thread-until-m2-17.md)).
 - A panic of Yuna's state waits `END_GRACE` before SIGKILL whenever a seat has an init, its
   programs ended or not: the inits and the guardians ignore SIGTERM, and the panic hook, given no
   state, cannot tell them from a program that ignores it. Kept: the fatal path stays within its

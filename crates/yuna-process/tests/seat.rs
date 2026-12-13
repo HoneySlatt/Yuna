@@ -1517,7 +1517,7 @@ fn helper_fake_init(kind: FakeInit) -> Option<Seat> {
 
     let stdin = std::io::stdin();
     let socket = stdin.as_fd();
-    let hello = format!("yuna-init {}, protocol 2", env!("CARGO_PKG_VERSION"));
+    let hello = format!("yuna-init {}, protocol 3", env!("CARGO_PKG_VERSION"));
     let me = pidfd_open(rustix::process::getpid(), PidfdFlags::empty()).expect("its pidfd");
     let mut hello_pidfd = me;
     if matches!(kind, FakeInit::MalformedWithChild | FakeInit::ForeignPidfd) {

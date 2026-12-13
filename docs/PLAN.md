@@ -12,11 +12,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - Stage 1 is done, 0.1 tagged `v0.1.0` on 2026-11-19 ([history](history.md)); Stage 2's opening
   design on 2026-11-19 (ADR-0133 to ADR-0141).
 - **Done**: M2.1 to M2.5 (2026-11-21 to 2026-12-12); M2.6 on 2026-12-13 (ADR-0161 to ADR-0167);
-  M2.6b on 2026-12-13 (ADR-0168, ADR-0169).
+  M2.6b on 2026-12-13 (ADR-0168, ADR-0169); M2.18a on 2026-12-13 (ADR-0174 to ADR-0177).
   Waiting for the owner's go: the timed parity runs of M2.4b to M2.6b, `events_look`'s release
-  figures, and M2.6's worst cases at the bounds.
+  figures, M2.6's worst cases at the bounds, and the namespace's cost at a seat's first `spawn`.
 - M2.6b and M2.6c, inserted on 2026-12-13 for SlimeEngine, uwui and Pluto. **Next: M2.6c**,
-  then M2.7. **M2.18a runs beside them** (ADR-0174, ADR-0175).
+  then M2.7. M2.18b and M2.18c may run beside them.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -123,12 +123,12 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   recorded request streams give the same results in both and memory a window meets its budget.
 - **M2.17 The X11 manager, a task.** Its watchdog, bounds and restacking; its round trips
   answered without blocking, so that it runs inline on the manual clock, and the state thread no
-  longer locks its inbox nor waits on its reap (ADR-0152). *Done when* its debt's stories pass on
+  longer locks its inbox nor waits on its reap (ADR-0152), nor on a seat's init's answer
+  (ADR-0177). *Done when* its debt's stories pass on
   the own core, the two retry stories without retrying.
-- **M2.18a The programs contained.** `yuna-process`, `yuna-init` (ADR-0175); a namespace per seat
-  with its init, a guardian per program, the same tree where namespaces are refused (ADR-0174);
-  capabilities cleared; folders swept. *Done when* no program outlives a `yuna mcp` killed by
-  SIGKILL or by its group, both paths tested in CI.
+- **M2.18a The programs contained.** Done: `yuna-process`, `yuna-init`, a namespace per seat,
+  a tree where refused (ADR-0174 to ADR-0177). *Done when* no program outlives a killed `yuna mcp`
+  or its group, both paths tested in CI.
 - **M2.18b Replies bounded, other clients.** Replies bounded in bytes; clients' MCP revisions
   recorded. *Done when* Codex and OpenCode run the story.
 - **M2.18c Accessibility.** AccessKit read; Chromium's and GTK 3's coordinates corrected; no wake
@@ -144,7 +144,7 @@ M2.18a to M2.18c, split on 2026-12-13, may run any time after M2.4d. A milestone
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6b done; M2.6c next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6b and M2.18a done; M2.6c next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

@@ -79,8 +79,9 @@ pub const NO_ACCESSIBILITY_VARIABLES: &[(&str, &str)] =
 
 /// A program's environment: the variables of `inherited` that [`PROGRAM_VARIABLES`] and those
 /// everything Yuna starts keeps name, then its own runtime folder, its seat's socket, the
-/// session's type, `wayland`, and its seat's X display, `x11`, when it has one, then the agent's `added`, which
-/// win, then `YUNA_SEAT`, which names its seat for its closing.
+/// session's type, `wayland`, and its seat's X display, `x11`, when it has one, then the agent's
+/// `added`, which win, then `YUNA_SEAT`, which names its seat for the program's own use: Yuna
+/// finds a seat's processes by its init, never by this variable.
 pub fn program_environment(
     inherited: impl Iterator<Item = (OsString, OsString)>,
     runtime_dir: &Path,
@@ -138,7 +139,7 @@ pub fn add_accessibility_variables(
 }
 
 /// The environment of a seat's `dbus-daemon`: Yuna's kept variables, no session bus, and its
-/// seat's `YUNA_SEAT`, which finds it among the seat's processes.
+/// seat's `YUNA_SEAT`; Yuna ends the daemon through its pidfd, never by this variable.
 pub fn daemon_environment(
     inherited: impl Iterator<Item = (OsString, OsString)>,
     seat: SeatId,

@@ -48,14 +48,16 @@
 //!   guardians subreapers, so that a double fork stays in their tree. A seat asked in namespace
 //!   mode runs in tree mode when the kernel refuses any step (Ubuntu's AppArmor, Docker's seccomp,
 //!   Flatpak, a `/proc` it will not mount again); [`Seat::containment`] says which, and
-//!   [`Seat::refusal`] why. The refusal is remembered for the process's life and logged once:
-//!   a refusing kernel costs one try, not one per seat. Tests ask for tree mode.
+//!   [`Seat::refusal`] why. A refusal by the kernel's policy is remembered for the process's
+//!   life and logged once: a refusing kernel costs one try, not one per seat; a limit reached
+//!   for a moment puts that seat alone in tree mode. Tests ask for tree mode.
 //!
 //! What tree mode leaves open: an init SIGKILLed, or ended by the OOM killer, at the same moment
 //! as Yuna leaves its programs running, unless their guardians live to end them; a program that
 //! sends the init SIGUSR1, its parent-death signal, ends the seat, as SIGKILL to it would;
-//! programs see the machine's `/proc`, setuid programs elevate, and the init cannot signal a
-//! process of another user's.
+//! programs see the machine's `/proc`, setuid programs elevate, a program's `kill(-1)` reaches
+//! every process of the user's, the session's included, and the init cannot signal a process
+//! of another user's.
 //!
 //! # What it promises
 //!

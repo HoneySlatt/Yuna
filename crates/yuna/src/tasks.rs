@@ -6,8 +6,8 @@
 //! Yuna's own threads by that name. Clippy's `disallowed-methods` (`clippy.toml`) refuses
 //! `std::thread`'s spawns anywhere else in Yuna's sources; tests, examples and `yuna-bench` allow
 //! it at their roots, and test modules inside `src/` expect it at theirs: their threads are not
-//! Yuna's. Programs Yuna starts are not tasks: their spawner, which clears their capabilities,
-//! comes at M2.18a (ADR-0175).
+//! Yuna's. Programs Yuna starts are not tasks: they start through `yuna-process`, which clears
+//! their capabilities and ties them to the state thread (ADR-0174, ADR-0175).
 //!
 //! The table, a task at a time. Each gives its owner; its inbox, its bound and what happens when
 //! it is full; its place in the stop order at exit; whether its failure is contained or fatal;

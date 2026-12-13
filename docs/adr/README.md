@@ -197,6 +197,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0174](0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md) | An agent's programs in a namespace per seat, its init `yuna-init` | Accepted; supersedes in part 0093 and 0117; superseded in part by 0176 |
 | [0175](0175-yuna-process-and-its-second-executable-yuna-init.md) | `yuna-process`, and its second executable `yuna-init` | Accepted |
 | [0176](0176-a-gone-yunas-folders-swept-whole-a-seats-nested-namespaces-its-own.md) | A gone Yuna's folders swept whole; a seat's nested namespaces its own | Accepted; supersedes in part 0093 and 0174 |
+| [0177](0177-a-seats-init-answered-on-the-state-thread-until-m2-17.md) | A seat's init answered on the state thread, within bounds, until M2.17 | Accepted |
 | [0180](0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md) | The IPC's wire: JSON lines, its shapes written once in `yuna`, shared with MCP | Accepted |
 | [0181](0181-the-ipcs-contract-in-0-x-examples-checked-both-ways-a-protocol-revision.md) | The IPC's contract in 0.x: examples checked both ways, a protocol revision | Accepted |
 | [0182](0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md) | The IPC's events: the seat's log read by a cursor, the state first | Accepted |

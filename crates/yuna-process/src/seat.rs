@@ -232,8 +232,8 @@ fn check_init(path: &Path) -> io::Result<()> {
 
 /// Why an attempt to start a seat failed.
 enum Attempt {
-    /// The kernel refused the namespaces, for this reason: tree mode may do.
-    Refused(String),
+    /// The kernel refused the namespaces, for this reason, lasting or not: tree mode may do.
+    Refused(String, bool),
     Failed(io::Error),
 }
 
@@ -277,10 +277,11 @@ impl Seat {
     /// missing, of another build, or that does not answer within [`START_BOUND`] is refused,
     /// with its reason.
     ///
-    /// The kernel's refusal of the namespaces is remembered for the process's life: the next
-    /// seats asked in namespace mode start in tree mode at once, with the same reason, and the
-    /// refusal is logged once. A refusal that would not last, a limit reached (ENOSPC) or a
-    /// fork refused for a moment, lasts the process's life all the same.
+    /// The kernel's policy refusing the namespaces (EPERM, EACCES, EINVAL, ENOSYS) is remembered
+    /// for the process's life: the next seats asked in namespace mode start in tree mode at
+    /// once, with the same reason, and the refusal is logged once. A refusal that may not last,
+    /// a limit reached (ENOSPC, EUSERS) or a fork refused for a moment (EAGAIN, ENOMEM), puts
+    /// this seat alone in tree mode, with a warning: the next seat tries the namespaces again.
     pub fn start_with_init(init: &Path, wanted: Containment) -> io::Result<Seat> {
         check_init(init)?;
         let known_refusal = match wanted {
@@ -296,10 +297,17 @@ impl Seat {
                 seat.refusal = known_refusal.cloned();
                 return Ok(seat);
             }
-            Err(Attempt::Refused(reason)) => reason,
+            Err(Attempt::Refused(reason, lasting)) => (reason, lasting),
             Err(Attempt::Failed(error)) => return Err(error),
         };
-        if NAMESPACES_REFUSED.set(reason.clone()).is_ok() {
+        let (reason, lasting) = reason;
+        if !lasting {
+            tracing::warn!(
+                %reason,
+                "a seat's namespaces could not be made for now: this seat runs in tree mode, the \
+                 next one tries them again"
+            );
+        } else if NAMESPACES_REFUSED.set(reason.clone()).is_ok() {
             tracing::warn!(
                 %reason,
                 "the kernel refuses a seat's namespaces: this process's seats run in tree mode, \
@@ -312,7 +320,7 @@ impl Seat {
                 seat.refusal = Some(reason);
                 Ok(seat)
             }
-            Err(Attempt::Refused(reason)) => Err(io::Error::other(format!(
+            Err(Attempt::Refused(reason, _)) => Err(io::Error::other(format!(
                 "yuna-init at {} refused tree mode: {reason}",
                 init.display()
             ))),
@@ -449,11 +457,11 @@ impl Seat {
                     })?;
                 Some((pidfd, pid, namespace))
             }
-            (Message::Refused { reason }, Containment::Namespace) => {
+            (Message::Refused { reason, lasting }, Containment::Namespace) => {
                 // It ends by itself once it has said why; killed in case, and reaped, within a
                 // second.
                 kill_and_reap(&first);
-                return Err(Attempt::Refused(reason));
+                return Err(Attempt::Refused(reason, lasting));
             }
             (message, _) => {
                 return Err(ending_first(protocol::malformed(format!(
