@@ -14,6 +14,10 @@
 //! workspace leaves its windows' records true. [`Layout::check_invariants`] checks the index both
 //! ways.
 //!
+//! A minimised window stays in its workspace, out of its layout, and its record keeps naming that
+//! workspace: minimising and bringing it back move it within one workspace. Its record says it is
+//! minimised too, so that asking costs no walk of the workspace.
+//!
 //! A window's state (floating, fullscreen, full width, pinned) is where it lies in its workspace,
 //! so [`Layout::window`] reads it there, at a cost of that workspace's windows. A caller that needs
 //! every window's state reads them in one walk ([`Layout::window_states`]); one that needs only
@@ -68,6 +72,9 @@ pub(crate) struct WindowRecord {
     floating_rect: Option<Rect>,
     /// It floated before going fullscreen, and floats again when it leaves fullscreen.
     float_after_fullscreen: bool,
+    /// Its workspace holds it minimised, out of its layout: kept here too, so that asking whether
+    /// a window is minimised costs a lookup, never a walk of its workspace's minimised windows.
+    minimised: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -335,10 +342,11 @@ impl Layout {
     }
 
     /// Closes the special workspace in `slot` if its last window just left it, as Hyprland does
-    /// (`misc:close_special_on_empty`); one toggled on empty stays until toggled off.
+    /// (`misc:close_special_on_empty`), or was minimised there; one toggled on empty stays until
+    /// toggled off.
     fn close_special_if_emptied(&mut self, si: usize, slot: Slot) {
         if let Slot::ShownSpecial { output } = slot
-            && self.workspace(si, slot).is_empty()
+            && self.workspace(si, slot).arranges_nothing()
         {
             self.hide_special(si, output);
         }
@@ -1050,7 +1058,7 @@ impl Layout {
                     s.set_full_width(moving.window, true, area.as_ref());
                 }
                 if moving.fullscreen {
-                    set_tiled_fullscreen(workspace, moving.window, true, area.as_ref(), ids);
+                    workspace.set_tiled_fullscreen(moving.window, true, area.as_ref(), ids);
                 }
             }
         }
@@ -1114,6 +1122,7 @@ impl Layout {
                 fake_fullscreen: false,
                 floating_rect: None,
                 float_after_fullscreen: false,
+                minimised: false,
             },
         );
         let home = match slot {
@@ -1161,7 +1170,7 @@ impl Layout {
             let width = options.width.unwrap_or(default_width);
             workspace.add_tiled(window, width, area.as_ref(), ids);
             if fullscreen {
-                set_tiled_fullscreen(workspace, window, true, area.as_ref(), ids);
+                workspace.set_tiled_fullscreen(window, true, area.as_ref(), ids);
             }
         }
         if let Some(record) = self.windows.get_mut(&window) {
@@ -1326,7 +1335,9 @@ impl Layout {
         let back_to =
             parent.filter(|&p| workspace.focused() == Some(window) && workspace.is_fullscreen(p));
         let (workspace, area) = self.workspace_mut(si, slot);
-        workspace.remove(window, area.as_ref());
+        if !workspace.forget_minimised(window) {
+            workspace.remove(window, area.as_ref());
+        }
         if let Some(parent) = back_to {
             workspace.focus_window(parent, area.as_ref());
         }
@@ -1343,7 +1354,9 @@ impl Layout {
 
     /// Gives a window its seat's focus, showing its workspace and making its output active. A
     /// hidden special workspace is shown on the seat's active output; a special workspace shown
-    /// over the window's own is hidden. Refused for a window on a workspace without an output.
+    /// over the window's own is hidden. A minimised window comes back to its place first
+    /// ([`Layout::minimise`]). Refused for a window on a workspace without an output, which stays
+    /// minimised if it was.
     pub fn focus_window(&mut self, window: WindowId) -> Result<(), LayoutError> {
         let (si, slot) = self.find_window(window)?;
         if matches!(slot, Slot::Detached(_)) || self.seats[si].outputs.is_empty() {
@@ -1354,17 +1367,81 @@ impl Layout {
         }
         self.show_slot(si, slot);
         let (_, slot) = self.find_window(window)?;
-        let (workspace, area) = self.workspace_mut(si, slot);
+        let width = self.options.default_width;
+        let follows_commit = self
+            .windows
+            .get(&window)
+            .filter(|record| !record.sizing.floating_size_set)
+            .and_then(|record| record.sizing.committed);
+        let (workspace, area, ids) = self.workspace_and_ids_mut(si, slot);
+        let restored = workspace.restore(window, width, area.as_ref(), ids);
+        if restored && let Some(size) = follows_commit {
+            // Its commits while minimised moved no rectangle: a floating one takes the last.
+            workspace
+                .floating
+                .follow_commit(window, size, area.as_ref());
+        }
         workspace.focus_window(window, area.as_ref());
+        if let (true, Some(record)) = (restored, self.windows.get_mut(&window)) {
+            record.minimised = false;
+        }
         self.tidy(si);
         Ok(())
+    }
+
+    /// Minimises a window
+    /// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)):
+    /// it leaves the layout, as it would close, and is drawn nowhere, but its workspace keeps it
+    /// with its place, which [`Layout::focus_window`] puts it back in. The focus goes to its
+    /// neighbour; a fullscreen window's dialog minimised with the focus gives the focus back to
+    /// it, as when it closes; a special workspace it leaves with no window shown is hidden. Its
+    /// dialogs stay where they are. Nothing happens to a window already minimised.
+    pub fn minimise(&mut self, window: WindowId) -> Result<(), LayoutError> {
+        let (si, slot) = self.find_window(window)?;
+        if self.is_minimised(window) {
+            return Ok(());
+        }
+        let parent = self.windows.get(&window).and_then(|r| r.parent);
+        let workspace = self.workspace(si, slot);
+        let back_to =
+            parent.filter(|&p| workspace.focused() == Some(window) && workspace.is_fullscreen(p));
+        let (workspace, area) = self.workspace_mut(si, slot);
+        workspace.minimise(window, area.as_ref());
+        if let Some(parent) = back_to {
+            workspace.focus_window(parent, area.as_ref());
+        }
+        if let Some(record) = self.windows.get_mut(&window) {
+            record.minimised = true;
+        }
+        self.close_special_if_emptied(si, slot);
+        self.tidy(si);
+        Ok(())
+    }
+
+    /// Whether `window` is minimised; false for an unknown window. Its cost is a lookup of its
+    /// record, whatever the windows.
+    pub fn is_minimised(&self, window: WindowId) -> bool {
+        self.windows
+            .get(&window)
+            .is_some_and(|record| record.minimised)
+    }
+
+    /// [`Layout::find_window`] for an operation that moves or reshapes a window in its layout:
+    /// refused for a minimised one, which [`Layout::focus_window`] brings back first.
+    fn find_placed_window(&self, window: WindowId) -> Result<(usize, Slot), LayoutError> {
+        let found = self.find_window(window)?;
+        if self.is_minimised(window) {
+            return Err(LayoutError::WindowMinimised);
+        }
+        Ok(found)
     }
 
     /// Floats a tiled window, at the rectangle it last floated at or centred at its tiled size;
     /// or tiles a floating window, where a new window would go. A fullscreen window leaves
     /// fullscreen first; a pinned one is unpinned.
+    /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
     pub fn set_floating(&mut self, window: WindowId, floating: bool) -> Result<(), LayoutError> {
-        let (si, slot) = self.find_window(window)?;
+        let (si, slot) = self.find_placed_window(window)?;
         let default_width = self.options.default_width;
         let default_size = self.options.default_floating_size;
         let saved_rect = self.windows.get(&window).and_then(|r| r.floating_rect);
@@ -1373,7 +1450,7 @@ impl Layout {
         let mut new_rect = None;
         if floating && is_tiled {
             // Out of fullscreen first, so that its tiled size, not the output's, is measured.
-            set_tiled_fullscreen(workspace, window, false, area.as_ref(), ids);
+            workspace.set_tiled_fullscreen(window, false, area.as_ref(), ids);
             let size = area
                 .as_ref()
                 .and_then(|area| drawn_rect(workspace, window, area))
@@ -1403,11 +1480,12 @@ impl Layout {
     /// corner; enough of the window stays on it to grab it. A new size is asked of its client and
     /// kept from then on, rather than following its commits; a move alone keeps it following
     /// them. Refused for a tiled window.
+    /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
     pub fn set_floating_rect(&mut self, window: WindowId, rect: Rect) -> Result<(), LayoutError> {
         if !(valid_coordinate(rect.x) && valid_coordinate(rect.y) && valid_size(rect.size())) {
             return Err(LayoutError::InvalidValue);
         }
-        let (si, slot) = self.find_window(window)?;
+        let (si, slot) = self.find_placed_window(window)?;
         let (workspace, area) = self.workspace_mut(si, slot);
         let Some(before) = workspace.floating.rect(window) else {
             return Err(LayoutError::WindowTiled);
@@ -1533,12 +1611,13 @@ impl Layout {
     /// other, and a client asking to leave fullscreen leaves both (niri). Refused for a pinned
     /// window, as in Hyprland: unpin it first; and in dwindle while another window's fullscreen
     /// holds the focus, so that no client takes a game's screen (the owner's choice, ADR-0019).
+    /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
     pub fn set_fullscreen(
         &mut self,
         window: WindowId,
         fullscreen: bool,
     ) -> Result<(), LayoutError> {
-        let (si, slot) = self.find_window(window)?;
+        let (si, slot) = self.find_placed_window(window)?;
         if fullscreen && self.workspace(si, slot).floating.is_pinned(window) {
             return Err(LayoutError::PinnedNotFullscreen);
         }
@@ -1561,9 +1640,9 @@ impl Layout {
                 }
                 workspace.add_tiled(window, default_width, area.as_ref(), ids);
             }
-            set_tiled_fullscreen(workspace, window, true, area.as_ref(), ids);
+            workspace.set_tiled_fullscreen(window, true, area.as_ref(), ids);
         } else if workspace.is_fullscreen(window) {
-            set_tiled_fullscreen(workspace, window, false, area.as_ref(), ids);
+            workspace.set_tiled_fullscreen(window, false, area.as_ref(), ids);
             if float_after {
                 let was_focused = workspace.focused() == Some(window);
                 workspace.remove(window, area.as_ref());
@@ -1584,8 +1663,9 @@ impl Layout {
 
     /// Tells a window it is fullscreen, or not, without changing its place (fake fullscreen). A
     /// really fullscreen window leaves fullscreen first (niri).
+    /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
     pub fn set_fake_fullscreen(&mut self, window: WindowId, fake: bool) -> Result<(), LayoutError> {
-        let (si, slot) = self.find_window(window)?;
+        let (si, slot) = self.find_placed_window(window)?;
         if fake && self.workspace(si, slot).is_fullscreen(window) {
             self.set_fullscreen(window, false)?;
         }
@@ -1598,12 +1678,13 @@ impl Layout {
     /// Makes a tiled window's column full width (scrolling), or maximises it over the working
     /// area (dwindle), or neither. Nothing happens to a floating window. Maximising is refused in
     /// dwindle while another window's fullscreen holds the focus (ADR-0019).
+    /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
     pub fn set_full_width(
         &mut self,
         window: WindowId,
         full_width: bool,
     ) -> Result<(), LayoutError> {
-        let (si, slot) = self.find_window(window)?;
+        let (si, slot) = self.find_placed_window(window)?;
         if full_width && screen_held_by_another(self.workspace(si, slot), window) {
             return Err(LayoutError::ScreenHeld);
         }
@@ -1625,12 +1706,13 @@ impl Layout {
 
     /// Sets a tiled window's column to the next preset width (`forward`) or the previous one.
     /// Only scrolling columns on an output have widths; elsewhere nothing happens.
+    /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
     pub fn cycle_preset_width(
         &mut self,
         window: WindowId,
         forward: bool,
     ) -> Result<(), LayoutError> {
-        let (si, slot) = self.find_window(window)?;
+        let (si, slot) = self.find_placed_window(window)?;
         let presets = self.options.preset_widths.clone();
         let (workspace, area) = self.workspace_mut(si, slot);
         if let (TilingLayout::Scrolling(s), Some(area)) = (&mut workspace.tiling, area) {
@@ -1642,11 +1724,12 @@ impl Layout {
 
     /// Widens a tiled window's column by `delta`, a share of the working area; negative narrows.
     /// Only scrolling columns on an output have widths; elsewhere nothing happens.
+    /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
     pub fn change_width(&mut self, window: WindowId, delta: f64) -> Result<(), LayoutError> {
         if !delta.is_finite() {
             return Err(LayoutError::InvalidValue);
         }
-        let (si, slot) = self.find_window(window)?;
+        let (si, slot) = self.find_placed_window(window)?;
         let (workspace, area) = self.workspace_mut(si, slot);
         if let (TilingLayout::Scrolling(s), Some(area)) = (&mut workspace.tiling, area) {
             s.change_width(window, delta, &area);
@@ -1658,8 +1741,9 @@ impl Layout {
     /// Pins a floating window over every workspace of its output, or unpins it. Refused, as in
     /// Hyprland, for a tiled window (fullscreen ones included), and for a window that is not on the
     /// workspace its output shows (a special one, a hidden one).
+    /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
     pub fn set_pinned(&mut self, window: WindowId, pinned: bool) -> Result<(), LayoutError> {
-        let (si, slot) = self.find_window(window)?;
+        let (si, slot) = self.find_placed_window(window)?;
         let Slot::Output { output, index } = slot else {
             return Err(LayoutError::PinnedOutsideShownWorkspace);
         };
@@ -1837,8 +1921,9 @@ impl Layout {
             .map(|(si, _)| self.seats[si].id)
     }
 
-    /// Where a window is, without its state: found from the window's record, at a cost that grows
-    /// with its seat's workspaces, never with their windows.
+    /// Where a window is, without its state: found from the window's record, whether it is
+    /// minimised included, at a cost that grows with its seat's workspaces, never with their
+    /// windows.
     pub fn window_place(&self, window: WindowId) -> Option<WindowPlace> {
         let (si, slot) = self.find_window(window).ok()?;
         let seat = &self.seats[si];
@@ -1847,6 +1932,7 @@ impl Layout {
             output: slot.output().map(|output| seat.outputs[output].id),
             workspace: self.workspace(si, slot).id,
             special: matches!(slot, Slot::ShownSpecial { .. } | Slot::HiddenSpecial(_)),
+            minimised: self.is_minimised(window),
         })
     }
 
@@ -1888,6 +1974,7 @@ impl Layout {
                             fake_fullscreen,
                             full_width: state.full_width,
                             pinned: state.pinned,
+                            minimised: state.minimised,
                         },
                     ));
                 });
@@ -1899,7 +1986,8 @@ impl Layout {
     /// Where a window is and its state. Its workspace is found from the window's record, at a
     /// cost that grows with its seat's workspaces, never with their windows; its state is read
     /// from that workspace, at a cost that grows with that workspace's floating windows and, in
-    /// scrolling columns, its tiled windows.
+    /// scrolling columns, its tiled windows, and for a minimised window with its workspace's
+    /// minimised windows.
     pub fn window(&self, window: WindowId) -> Option<WindowInfo> {
         let (si, slot) = self.find_window(window).ok()?;
         let seat = &self.seats[si];
@@ -1911,7 +1999,7 @@ impl Layout {
             Slot::Detached(_) => (None, false),
             Slot::HiddenSpecial(_) => (None, true),
         };
-        Some(WindowInfo {
+        let mut info = WindowInfo {
             seat: seat.id,
             output,
             workspace: workspace.name.clone(),
@@ -1921,7 +2009,16 @@ impl Layout {
             fake_fullscreen: record.fake_fullscreen,
             full_width: workspace.is_full_width(window),
             pinned: workspace.floating.is_pinned(window),
-        })
+            minimised: false,
+        };
+        if let Some(state) = workspace.minimised_state(window) {
+            info.floating = state.floating;
+            info.fullscreen = state.fullscreen;
+            info.full_width = state.full_width;
+            info.pinned = state.pinned;
+            info.minimised = true;
+        }
+        Some(info)
     }
 
     /// The workspaces of an output, in order.
@@ -2115,6 +2212,7 @@ impl Layout {
                 output: state.output,
                 workspace: self.windows[&window].workspace,
                 special: state.special,
+                minimised: state.minimised,
             };
             if place != Some(expected) {
                 return Err(format!("window_place gives {window:?} {place:?}"));
@@ -2123,7 +2221,8 @@ impl Layout {
         Ok(())
     }
 
-    /// Checks the index of each window's workspace both ways, against `seen`, the seat and the
+    /// Checks the index of each window's workspace both ways, and each record's minimised flag
+    /// against its workspace, against `seen`, the seat and the
     /// workspace each window was found in by walking every workspace: each window's record names
     /// the workspace that holds it, which `find_window` finds; and every window a workspace holds
     /// is indexed there. A record left stale by a move would send operations on that window to a
@@ -2142,6 +2241,15 @@ impl Layout {
                 return Err(format!(
                     "{window:?} is indexed on {:?}, found on {found:?}, but held by {holder:?}",
                     record.workspace
+                ));
+            }
+            let held_minimised = self
+                .find_window(*window)
+                .is_ok_and(|(si, slot)| self.workspace(si, slot).is_minimised(*window));
+            if record.minimised != held_minimised {
+                return Err(format!(
+                    "{window:?}'s record says minimised {}, its workspace {held_minimised}",
+                    record.minimised
                 ));
             }
         }
@@ -2380,29 +2488,6 @@ fn record_windows(
         }
     }
     Ok(())
-}
-
-/// Makes a tiled window fullscreen or not in whichever layout holds it, focus kept on the floating
-/// side only while no fullscreen window covers. A column it leaves for one of its own takes its id
-/// from `ids`.
-fn set_tiled_fullscreen(
-    workspace: &mut Workspace,
-    window: WindowId,
-    on: bool,
-    area: Option<&Area>,
-    ids: &mut Ids,
-) {
-    match &mut workspace.tiling {
-        TilingLayout::Scrolling(s) => {
-            s.set_fullscreen(window, on, area, ids);
-        }
-        TilingLayout::Dwindle(d) => {
-            d.set_fullscreen(window, on);
-        }
-    }
-    if on && workspace.focused_tiled() == Some(window) {
-        workspace.focus_floating = false;
-    }
 }
 
 /// Where `window` is drawn on `area`, if it is.

@@ -239,6 +239,18 @@ fn asked_width(given: f64, sizings: &[Sizing]) -> f64 {
     whole_floor(given.min(max.max(min)).max(min))
 }
 
+/// Where a window was on the strip, for [`Scrolling::restore_window`] to put it back: its column,
+/// that column's index on the strip, the window's index in the column, and the column's width and
+/// full width, kept for a column gone by then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StripPlace {
+    pub column: ColumnId,
+    pub column_index: usize,
+    pub in_column: usize,
+    pub width: ColumnWidth,
+    pub full_width: bool,
+}
+
 /// The columns of one workspace and the view onto them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Scrolling {
@@ -497,6 +509,69 @@ impl Scrolling {
         }
         self.fit_view(area);
         true
+    }
+
+    /// Where `window` is on the strip, for [`Scrolling::restore_window`] to put it back there.
+    pub fn place_of(&self, window: WindowId) -> Option<StripPlace> {
+        let (ci, wi) = self.locate(window)?;
+        let column = &self.columns[ci];
+        Some(StripPlace {
+            column: column.id,
+            column_index: ci,
+            in_column: wi,
+            width: column.width,
+            full_width: column.full_width,
+        })
+    }
+
+    /// Puts `window` back at `place`, where [`Scrolling::place_of`] read it before it left, and
+    /// focuses it: into its column, at its index there clamped to the column's windows, if that
+    /// column is still here and not fullscreen; else in a new column of its width and full width,
+    /// its id from `ids`, at its column's index clamped to the columns now. The columns already
+    /// there stay where they are on screen; then the view comes to the window.
+    pub fn restore_window(
+        &mut self,
+        window: WindowId,
+        place: StripPlace,
+        area: Option<&Area>,
+        ids: &mut Ids,
+    ) {
+        self.forget_before_open();
+        let held = area
+            .filter(|_| !self.columns.is_empty())
+            .map(|area| self.view_from_focused(area));
+        let joined = self
+            .columns
+            .iter()
+            .position(|c| c.id == place.column && !c.fullscreen);
+        let (ci, wi) = match joined {
+            Some(ci) => {
+                let column = &mut self.columns[ci];
+                let wi = place.in_column.min(column.windows.len());
+                column.windows.insert(wi, window);
+                if column.focused >= wi {
+                    column.focused += 1;
+                }
+                (ci, wi)
+            }
+            None => {
+                let ci = place.column_index.min(self.columns.len());
+                let mut column = Column::new(ids.new_column(), window, place.width);
+                column.full_width = place.full_width;
+                let was_empty = self.columns.is_empty();
+                self.columns.insert(ci, column);
+                if !was_empty && ci <= self.focused {
+                    self.focused += 1;
+                }
+                (ci, 0)
+            }
+        };
+        if let (Some(held), Some(area)) = (held, area) {
+            self.set_view_from_focused(held, area);
+        }
+        self.focused = ci;
+        self.columns[ci].focused = wi;
+        self.fit_view(area);
     }
 
     /// Focuses `window`; returns whether it is here.

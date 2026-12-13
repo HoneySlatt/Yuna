@@ -4,7 +4,7 @@ use crate::area::Area;
 use crate::dwindle::Dwindle;
 use crate::floating::Floating;
 use crate::ids::Ids;
-use crate::scrolling::{ColumnWidth, Scrolling};
+use crate::scrolling::{ColumnWidth, Scrolling, StripPlace};
 use crate::{ColumnId, Direction, Layer, OutputId, Tiling, WindowId, WorkspaceId, WorkspaceView};
 use yuna_types::{Rect, Size};
 
@@ -38,6 +38,56 @@ pub(crate) struct WindowState {
     /// Its column is full width (scrolling), or it is maximised (dwindle).
     pub full_width: bool,
     pub pinned: bool,
+    /// Out of the layout; the states above are those it comes back with.
+    pub minimised: bool,
+}
+
+/// A window minimised on its workspace, out of its layout, with the place it comes back to
+/// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Minimised {
+    pub window: WindowId,
+    pub place: Place,
+}
+
+/// Where a minimised window comes back to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Place {
+    /// Tiled: its place on the strip in scrolling columns, none in dwindle; whether it was
+    /// fullscreen, and whether its column was full width or it was maximised.
+    Tiled {
+        strip: Option<StripPlace>,
+        fullscreen: bool,
+        full_width: bool,
+    },
+    /// Floating, at `rect`, relative to the working area; `pinned` over its output's workspaces.
+    Floating { rect: Rect, pinned: bool },
+}
+
+impl Place {
+    /// The states a window minimised at this place comes back with.
+    fn state(self) -> WindowState {
+        match self {
+            Place::Tiled {
+                fullscreen,
+                full_width,
+                ..
+            } => WindowState {
+                floating: false,
+                fullscreen,
+                full_width,
+                pinned: false,
+                minimised: true,
+            },
+            Place::Floating { pinned, .. } => WindowState {
+                floating: true,
+                fullscreen: false,
+                full_width: false,
+                pinned,
+                minimised: true,
+            },
+        }
+    }
 }
 
 /// A workspace.
@@ -58,6 +108,9 @@ pub(crate) struct Workspace {
     /// Whether focus is among the floating windows rather than the tiled ones. Only true while a
     /// window floats.
     pub focus_floating: bool,
+    /// Its minimised windows, in the order they were minimised: they hold the workspace as its
+    /// other windows do, but are neither arranged nor focused.
+    pub minimised: Vec<Minimised>,
 }
 
 impl Workspace {
@@ -78,6 +131,7 @@ impl Workspace {
             },
             floating: Floating::default(),
             focus_floating: false,
+            minimised: Vec::new(),
         }
     }
 
@@ -99,7 +153,13 @@ impl Workspace {
         }
     }
 
+    /// Whether it holds no window, minimised ones included.
     pub fn is_empty(&self) -> bool {
+        self.arranges_nothing() && self.minimised.is_empty()
+    }
+
+    /// Whether no window is in its layout, tiled or floating: minimised ones are not.
+    pub fn arranges_nothing(&self) -> bool {
         self.tiled_is_empty() && self.floating.is_empty()
     }
 
@@ -126,15 +186,31 @@ impl Workspace {
         }
     }
 
-    /// Every window: the tiled ones, then the floating ones bottom to top.
+    /// Every window: the tiled ones, then the floating ones bottom to top, then the minimised
+    /// ones in the order they were minimised.
     pub fn windows(&self) -> Vec<WindowId> {
         let mut windows = self.tiled_windows();
         windows.extend(self.floating.windows());
+        windows.extend(self.minimised.iter().map(|m| m.window));
         windows
     }
 
+    /// Whether `window` is in its layout, tiled or floating; a minimised one is not.
     pub fn contains(&self, window: WindowId) -> bool {
         self.is_tiled(window) || self.floating.contains(window)
+    }
+
+    /// Whether `window` is minimised here.
+    pub fn is_minimised(&self, window: WindowId) -> bool {
+        self.minimised.iter().any(|m| m.window == window)
+    }
+
+    /// The states minimised `window` comes back with; none for a window not minimised here.
+    pub fn minimised_state(&self, window: WindowId) -> Option<WindowState> {
+        self.minimised
+            .iter()
+            .find(|m| m.window == window)
+            .map(|m| m.place.state())
     }
 
     /// Every window with its state here, the tiled ones then the floating ones, in one walk:
@@ -146,6 +222,7 @@ impl Workspace {
             fullscreen,
             full_width,
             pinned: false,
+            minimised: false,
         };
         match &self.tiling {
             TilingLayout::Scrolling(s) => {
@@ -171,8 +248,12 @@ impl Workspace {
                     fullscreen: false,
                     full_width: false,
                     pinned,
+                    minimised: false,
                 },
             );
+        }
+        for minimised in &self.minimised {
+            each(minimised.window, minimised.place.state());
         }
     }
 
@@ -306,6 +387,111 @@ impl Workspace {
         };
         self.settle_focus_side();
         removed
+    }
+
+    /// Minimises `window`: it leaves the layout as it would close, the focus going to its
+    /// neighbour, and is kept with its place. Returns whether it was in the layout here.
+    pub fn minimise(&mut self, window: WindowId, area: Option<&Area>) -> bool {
+        let strip = match &self.tiling {
+            TilingLayout::Scrolling(s) => s.place_of(window),
+            TilingLayout::Dwindle(_) => None,
+        };
+        let fullscreen = self.is_fullscreen(window);
+        let full_width = self.is_full_width(window);
+        let place = match self.remove(window, area) {
+            Some(Some((rect, pinned))) => Place::Floating { rect, pinned },
+            Some(None) => Place::Tiled {
+                strip,
+                fullscreen,
+                full_width,
+            },
+            None => return false,
+        };
+        self.minimised.push(Minimised { window, place });
+        true
+    }
+
+    /// Puts minimised `window` back in its place and focuses it: floating at its rectangle,
+    /// pinned again if it was; tiled at its place on the strip (see
+    /// [`Scrolling::restore_window`]), or, in dwindle or in a strip that was dwindle when it
+    /// left, where a new window goes, in a column of `width`; full width or maximised, and
+    /// fullscreen, again if it was. Returns whether it was minimised here.
+    pub fn restore(
+        &mut self,
+        window: WindowId,
+        width: ColumnWidth,
+        area: Option<&Area>,
+        ids: &mut Ids,
+    ) -> bool {
+        let Some(index) = self.minimised.iter().position(|m| m.window == window) else {
+            return false;
+        };
+        match self.minimised.remove(index).place {
+            Place::Floating { rect, pinned } => {
+                self.add_floating(window, Some(rect), rect.size(), area, true);
+                if pinned {
+                    self.floating.set_pinned(window, true);
+                }
+            }
+            Place::Tiled {
+                strip,
+                fullscreen,
+                full_width,
+            } => {
+                match (&mut self.tiling, strip) {
+                    (TilingLayout::Scrolling(s), Some(place)) => {
+                        s.restore_window(window, place, area, ids);
+                    }
+                    (TilingLayout::Scrolling(s), None) => {
+                        s.add_window(window, width, area, ids);
+                        if full_width {
+                            s.set_full_width(window, true, area);
+                        }
+                    }
+                    (TilingLayout::Dwindle(d), _) => {
+                        d.add_window(window);
+                        if full_width {
+                            d.set_maximized(window, true);
+                        }
+                    }
+                }
+                if fullscreen {
+                    self.set_tiled_fullscreen(window, true, area, ids);
+                }
+            }
+        }
+        self.focus_window(window, area);
+        true
+    }
+
+    /// Forgets minimised `window`, which closed; returns whether it was minimised here.
+    pub fn forget_minimised(&mut self, window: WindowId) -> bool {
+        let before = self.minimised.len();
+        self.minimised.retain(|m| m.window != window);
+        self.minimised.len() != before
+    }
+
+    /// Makes a tiled window fullscreen or not in whichever layout holds it, focus kept on the
+    /// floating side only while no fullscreen window covers. A column it leaves for one of its own
+    /// takes its id from `ids`.
+    pub fn set_tiled_fullscreen(
+        &mut self,
+        window: WindowId,
+        on: bool,
+        area: Option<&Area>,
+        ids: &mut Ids,
+    ) {
+        match &mut self.tiling {
+            TilingLayout::Scrolling(s) => {
+                s.set_fullscreen(window, on, area, ids);
+            }
+            TilingLayout::Dwindle(d) => {
+                d.set_fullscreen(window, on);
+            }
+        }
+        if on && self.focused_tiled() == Some(window) {
+            self.focus_floating = false;
+        }
     }
 
     /// Keeps `focus_floating` pointing at a side that has windows.
@@ -498,7 +684,7 @@ impl Workspace {
         if self.focus_floating && self.floating.is_empty() {
             return Err("focus is among floating windows, but none floats".to_owned());
         }
-        if !self.is_empty() && self.focused().is_none() {
+        if !self.arranges_nothing() && self.focused().is_none() {
             return Err("a workspace with windows focuses none".to_owned());
         }
         let windows = self.windows();
@@ -506,7 +692,7 @@ impl Workspace {
         sorted.sort_unstable();
         sorted.dedup();
         if sorted.len() != windows.len() {
-            return Err("a window is both tiled and floating".to_owned());
+            return Err("a window is twice among the tiled, floating and minimised".to_owned());
         }
         Ok(())
     }

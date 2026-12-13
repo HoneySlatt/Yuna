@@ -67,7 +67,8 @@ impl Caller {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Command {
-    /// Focuses a window, showing its workspace on its output.
+    /// Focuses a window, showing its workspace on its output; a minimised window comes back to
+    /// its place first (ADR-0168).
     FocusWindow(WindowId),
     /// Moves the focus to the next window on screen in a direction, or to the next output.
     Focus(Direction),
@@ -90,7 +91,7 @@ pub enum Command {
     /// drops it once it is empty and not shown.
     RemoveWorkspace(String),
     /// Moves a window to a workspace; a window named is focused first, as the move follows the
-    /// focus.
+    /// focus, which brings a minimised one back first.
     MoveWindowToWorkspace {
         /// The window; the focused one when none.
         window: Option<WindowId>,
@@ -99,7 +100,8 @@ pub enum Command {
     },
     /// Shows a special workspace over the focused output's, or hides it.
     ToggleSpecial(String),
-    /// Moves a window to a special workspace; a window named is focused first.
+    /// Moves a window to a special workspace; a window named is focused first, which brings a
+    /// minimised one back first.
     MoveWindowToSpecial {
         /// The window; the focused one when none.
         window: Option<WindowId>,
@@ -233,6 +235,10 @@ pub enum Refusal {
     PinnedOutsideShownWorkspace,
     /// The window to pin or unpin is not floating; a fullscreen window is tiled.
     PinnedNotFloating,
+    /// The window is minimised, where the command moves or reshapes it in its layout
+    /// ([`Command::SetFullscreen`], [`Command::SetFullWidth`], [`Command::SetFloating`]):
+    /// [`Command::FocusWindow`] brings it back first.
+    WindowMinimised,
     /// The window is on no output, where it is placed on its output.
     WindowWithoutOutput,
     /// The window's output does not show it: its workspace is not shown, or a fullscreen window
@@ -271,6 +277,9 @@ impl fmt::Display for Refusal {
                 f.write_str("only a window of a shown workspace can be pinned")
             }
             Refusal::PinnedNotFloating => f.write_str("only a floating window can be pinned"),
+            Refusal::WindowMinimised => {
+                f.write_str("the window is minimised: focus it to bring it back first")
+            }
             Refusal::WindowWithoutOutput => f.write_str("the window is on no output"),
             Refusal::WindowNotShown => f.write_str("the window is not shown"),
             Refusal::UnknownCommand => f.write_str("Yuna does not know this command"),
@@ -354,6 +363,10 @@ mod tests {
                 Refusal::PinnedNotFloating,
                 "only a floating window can be pinned",
             ),
+            (
+                Refusal::WindowMinimised,
+                "the window is minimised: focus it to bring it back first",
+            ),
             (Refusal::WindowWithoutOutput, "the window is on no output"),
             (Refusal::WindowNotShown, "the window is not shown"),
             (Refusal::UnknownCommand, "Yuna does not know this command"),
@@ -380,6 +393,7 @@ mod tests {
                 | Refusal::ScreenHeld
                 | Refusal::PinnedOutsideShownWorkspace
                 | Refusal::PinnedNotFloating
+                | Refusal::WindowMinimised
                 | Refusal::WindowWithoutOutput
                 | Refusal::WindowNotShown
                 | Refusal::UnknownCommand => {}

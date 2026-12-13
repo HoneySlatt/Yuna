@@ -16,7 +16,9 @@
 //!   [`Layout::arrange`], a pinned one on the main one; its layer is its workspace's tiling, and
 //!   it has a column exactly on a strip;
 //! - no workspace or column id comes back once gone, nor changes its seat or its workspace;
-//! - moving the focus moves no window of a strip along its strip ([`yuna_layout::WorkspaceView`]).
+//! - moving the focus moves no window of a strip along its strip ([`yuna_layout::WorkspaceView`]);
+//! - a minimised window is drawn, peeked at and focused nowhere; one minimised is minimised, one
+//!   focused or activated is back and focused.
 //!
 //! Clients are random too: they ask minimum and maximum sizes, commit sizes other than the ones
 //! they are asked, and open dialogs, with sizes of 1, small, typical, huge and nonsense.
@@ -151,6 +153,7 @@ enum Op {
         max: Size,
     },
     RequestActivation(u64),
+    Minimise(u64),
 }
 
 fn seat() -> impl Strategy<Value = u64> {
@@ -286,6 +289,7 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (window(), length(), length()).prop_map(|(window, w, h)| Op::CommitSize { window, w, h }),
         2 => (window(), limits()).prop_map(|(window, (min, max))| Op::SetSizeLimits { window, min, max }),
         2 => window().prop_map(Op::RequestActivation),
+        3 => window().prop_map(Op::Minimise),
     ]
 }
 
@@ -348,7 +352,8 @@ fn acting_seat(layout: &Layout, op: &Op) -> Option<SeatId> {
         | Op::SetPinned(w, _)
         | Op::CommitSize { window: w, .. }
         | Op::SetSizeLimits { window: w, .. }
-        | Op::RequestActivation(w) => window_seat(w),
+        | Op::RequestActivation(w)
+        | Op::Minimise(w) => window_seat(w),
     }
 }
 
@@ -744,6 +749,7 @@ fn apply(layout: &mut Layout, op: &Op) -> Result<(), NotDone> {
         Op::SetSizeLimits { window, min, max } => {
             layout.set_size_limits(WindowId(window), min, max)
         }
+        Op::Minimise(w) => layout.minimise(WindowId(w)),
         // A declined activation is checked like a refused operation: it must change nothing.
         Op::RequestActivation(w) => {
             return match layout.request_activation(WindowId(w)) {
@@ -796,6 +802,60 @@ fn predicted_size(layout: &Layout, op: &Op) -> Option<Result<Size, LayoutError>>
         return None;
     }
     Some(layout.size_on_open(SeatId(seat), &open_options(op)?))
+}
+
+/// Each minimised window is drawn on no output, peeked at on none, and focused by no seat; each
+/// window its seat focuses or an output draws is not minimised. After an operation done on one
+/// window: a window minimised is minimised, and a window focused or activated is back, focused.
+fn check_minimised(layout: &Layout, op: &Op, result: &Result<(), NotDone>) -> Result<(), String> {
+    let mut drawn = HashSet::new();
+    for seat in SEATS.map(SeatId) {
+        for output in layout.outputs(seat).unwrap_or_default() {
+            drawn.extend(
+                layout
+                    .arrange(output)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|p| p.window),
+            );
+            for workspace in layout.workspaces(output).unwrap_or_default() {
+                let peeked = layout
+                    .arrange_workspace(output, workspace.id)
+                    .unwrap_or_default();
+                drawn.extend(peeked.iter().map(|p| p.window));
+            }
+        }
+    }
+    let focused: HashSet<WindowId> = SEATS
+        .map(SeatId)
+        .into_iter()
+        .filter_map(|seat| layout.focused(seat))
+        .collect();
+    for window in (1..=8u64).map(WindowId) {
+        let Some(info) = layout.window(window) else {
+            continue;
+        };
+        if info.minimised != layout.is_minimised(window) {
+            return Err(format!("{window:?} is minimised and not alike: {info:?}"));
+        }
+        if info.minimised && (drawn.contains(&window) || focused.contains(&window)) {
+            return Err(format!("minimised {window:?} is drawn or focused"));
+        }
+    }
+    if result.is_ok() {
+        match *op {
+            Op::Minimise(w) if !layout.is_minimised(WindowId(w)) => {
+                return Err(format!("window {w} is not minimised"));
+            }
+            Op::FocusWindow(w) | Op::RequestActivation(w)
+                if layout.is_minimised(WindowId(w)) || !focused.contains(&WindowId(w)) =>
+            {
+                return Err(format!("window {w} is not back, focused"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Checks that a window just opened is asked the size predicted, if its output shows it.
@@ -855,6 +915,7 @@ fn run(options: Options, ops: &[Op]) -> Result<(), TestCaseError> {
             .and_then(|()| check_layers(&layout))
             .and_then(|()| ids_seen.update(&layout))
             .and_then(|()| strip_before.map_or(Ok(()), |b| check_strip_kept(&b, &layout)))
+            .and_then(|()| check_minimised(&layout, op, &result))
             .map_err(|e| TestCaseError::fail(format!("step {step}, {op:?}: {e}")))?;
         if result.is_err() {
             prop_assert_eq!(

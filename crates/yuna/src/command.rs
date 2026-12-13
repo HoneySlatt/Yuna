@@ -185,6 +185,7 @@ pub(crate) fn refusal(error: LayoutError) -> Refusal {
         LayoutError::ScreenHeld => Refusal::ScreenHeld,
         LayoutError::PinnedOutsideShownWorkspace => Refusal::PinnedOutsideShownWorkspace,
         LayoutError::PinnedNotFloating => Refusal::PinnedNotFloating,
+        LayoutError::WindowMinimised => Refusal::WindowMinimised,
     }
 }
 
@@ -238,6 +239,7 @@ mod tests {
                 Refusal::PinnedOutsideShownWorkspace,
             ),
             (LayoutError::PinnedNotFloating, Refusal::PinnedNotFloating),
+            (LayoutError::WindowMinimised, Refusal::WindowMinimised),
         ];
         for (error, expected) in reasons {
             // Lists every variant, so that a reason added to the layout is added above too.
@@ -256,7 +258,8 @@ mod tests {
                 | LayoutError::PinnedNotFullscreen
                 | LayoutError::ScreenHeld
                 | LayoutError::PinnedOutsideShownWorkspace
-                | LayoutError::PinnedNotFloating => {}
+                | LayoutError::PinnedNotFloating
+                | LayoutError::WindowMinimised => {}
             }
             assert_eq!(refusal(error), expected);
         }

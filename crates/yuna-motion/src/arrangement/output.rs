@@ -236,11 +236,12 @@ impl OutputMotion {
     ) {
         let now = self.updated;
         // A window of a special workspace fading out is drawn while it stays hidden: once
-        // closed or shown elsewhere, it is not.
+        // closed, shown elsewhere or minimised, it is not: a minimised window is drawn nowhere
+        // (ADR-0168).
         let still_hidden = |window| {
             layout
                 .window_place(window)
-                .is_some_and(|place| place.special && place.output.is_none())
+                .is_some_and(|place| place.special && place.output.is_none() && !place.minimised)
         };
         if settings.reduced_motion {
             self.follow_fade(previous, settings.special_fade.halved(), still_hidden);

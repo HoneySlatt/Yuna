@@ -849,6 +849,26 @@ fn a_workspace_removed_elsewhere_starts_no_switch() {
 
 // ----- 5. The special workspace -----
 
+/// The last window shown of a special workspace minimised: the workspace hides, and the window,
+/// minimised, is neither drawn in its fade nor told visible, at any time
+/// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
+#[test]
+fn a_window_minimised_out_of_a_special_workspace_is_not_drawn_in_its_fade() {
+    let mut rig = Rig::scrolling(Settings::default());
+    rig.open(1);
+    rig.op(|l| l.toggle_special(SEAT, "s"));
+    rig.open(5);
+    rig.instant();
+    rig.wait(ms(5));
+    rig.op(|l| l.minimise(w(5)));
+    rig.animated();
+    assert_eq!(rig.layout.shown_special(OUTPUT).unwrap(), None);
+    for at in samples(rig.now, rig.now + ms(250)) {
+        assert!(rig.find(5, at).is_none(), "drawn at {at:?}");
+        assert!(!rig.told(at).contains(&5), "told visible at {at:?}");
+    }
+}
+
 #[test]
 fn the_special_workspace_fades_in_and_out_between_the_main_one_and_pinned_windows() {
     let settings = Settings::default();

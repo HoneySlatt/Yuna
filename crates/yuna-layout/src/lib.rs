@@ -25,6 +25,12 @@
 //! window, column and workspace from one arrangement to the next, and tell a strip that moved
 //! under the view from a view that moved over the strip ([`WorkspaceView`]).
 //!
+//! A window can be minimised ([`Layout::minimise`],
+//! [ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)):
+//! it leaves its workspace's layout as it would close, and is neither arranged nor focused, but
+//! its workspace keeps it with its place, which [`Layout::focus_window`] puts it back in. A
+//! workspace that holds a minimised window is not empty.
+//!
 //! Clients do not always take the size they are given. The compositor passes on what each one
 //! asks and does: its minimum and maximum sizes ([`Layout::set_size_limits`]) and the size it
 //! commits ([`Layout::commit_size`]). [`Layout::arrange`] gives each window the size it is asked,
@@ -202,6 +208,9 @@ pub enum LayoutError {
     /// The window to pin or unpin is not floating, fullscreen ones included
     /// ([`Layout::set_pinned`]).
     PinnedNotFloating,
+    /// The window is minimised, where the operation moves or reshapes it in its layout:
+    /// [`Layout::focus_window`] brings it back first ([`Layout::minimise`]).
+    WindowMinimised,
 }
 
 /// A window placed on an output, as [`Layout::arrange`] and [`Layout::arrange_workspace`] give it.
@@ -250,6 +259,8 @@ pub struct WindowPlace {
     pub workspace: WorkspaceId,
     /// Whether its workspace is a special one.
     pub special: bool,
+    /// Whether it is minimised: its workspace holds it, out of its layout.
+    pub minimised: bool,
 }
 
 /// Where a window is and what state it is in, as [`Layout::window`] gives it.
@@ -273,6 +284,9 @@ pub struct WindowInfo {
     pub full_width: bool,
     /// Whether it is pinned over every workspace of its output.
     pub pinned: bool,
+    /// Whether it is minimised ([`Layout::minimise`]): out of its layout, drawn nowhere. The
+    /// states above are then those it comes back with.
+    pub minimised: bool,
 }
 
 /// A workspace of an output, as [`Layout::workspaces`] gives it.
@@ -286,7 +300,8 @@ pub struct WorkspaceInfo {
     pub shown: bool,
     /// Its tiling.
     pub tiling: Tiling,
-    /// Its windows: the tiled ones in reading order, then the floating ones bottom to top.
+    /// Its windows: the tiled ones in reading order, then the floating ones bottom to top, then
+    /// the minimised ones in the order they were minimised.
     pub windows: Vec<WindowId>,
 }
 
