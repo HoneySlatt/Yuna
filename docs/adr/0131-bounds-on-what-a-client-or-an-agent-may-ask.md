@@ -2,7 +2,8 @@
 
 - Status: Accepted; supersedes [0028](0028-bounds-on-what-one-client-may-ask.md) and [0070](0070-bounds-on-what-one-x11-client-may-ask.md);
   superseded in part by [0164](0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md)
-  (the rule, and what it left unbounded)
+  (the rule, and what it left unbounded), and by [0183](0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)
+  (the bounds on what an agent asks)
 - Date: 2026-11-18
 
 ## Context

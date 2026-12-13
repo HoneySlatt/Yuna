@@ -82,9 +82,9 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 - **M2.6b Minimising and a floating agent's seat.** ADR-0168: minimised, a state of the layout
   model, sent nothing, back in its place; X11 too. ADR-0169: `--floating`. *Done when* a window that minimises gets nothing for 10 s on an agent's seat, then
   comes back in its place, and a window of 8,692 × 64 opens at its size with `--floating`.
-- **M2.6c The IPC.** ADR-0170: its design first, put to the owner; then the socket, `yuna msg`,
-  the window tree and events, the commands, outputs, a floating window's size, minimising. *Done
-  when* SlimeEngine's `resized` runs through `yuna msg`.
+- **M2.6c The IPC.** Designed on 2026-12-13 (ADR-0180 to ADR-0184); now built: the socket,
+  `yuna msg`, reads, events, commands. *Done when* a story of SlimeEngine's `resized` passes
+  through `yuna msg`, and uwui's and Pluto's queries through `yuna msg --json`.
 - **M2.7 The scene, alone.**
   [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md) whole: batches,
   views, latches, the lock, cursors and drag icons, output transforms, the colour steps' shape.

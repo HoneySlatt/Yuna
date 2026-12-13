@@ -151,7 +151,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0128](0128-hdr-virtual-outputs-and-when-colour-is-chosen.md) | HDR virtual outputs, and when Yuna's colour pipeline is chosen | Accepted; supersedes 0048; superseded in part by 0134 |
 | [0129](0129-configuration-in-kdl-its-includes-and-variants.md) | Configuration in KDL, its includes and variants | Accepted; supersedes 0008 and 0057; supersedes in part 0064 |
 | [0130](0130-oled-care-chosen-at-stage-5s-design.md) | OLED care chosen at Stage 5's design, from a survey | Accepted; supersedes in part 0062 |
-| [0131](0131-bounds-on-what-a-client-or-an-agent-may-ask.md) | Bounds on what a client or an agent may ask | Accepted; supersedes 0028 and 0070; superseded in part by 0164 |
+| [0131](0131-bounds-on-what-a-client-or-an-agent-may-ask.md) | Bounds on what a client or an agent may ask | Accepted; supersedes 0028 and 0070; superseded in part by 0164 and 0183 |
 | [0132](0132-an-agents-clipboard-data-with-control-characters-in-base64.md) | An agent's clipboard: data with control characters in base64 | Accepted; supersedes in part 0101 |
 | [0133](0133-yunas-scene-retained-its-damage-found-at-each-latch.md) | Yuna's scene: retained, changed by batches, its damage found at each latch | Accepted |
 | [0134](0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md) | Blending: gamma 2.2 everywhere, its precision set by the content | Accepted; supersedes in part 0128 |
@@ -196,3 +196,8 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0173](0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md) | The window manager's capabilities: fullscreen and maximise, not yet minimise | Accepted |
 | [0174](0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md) | An agent's programs in a namespace per seat, its init `yuna-init` | Accepted; supersedes in part 0093 and 0117 |
 | [0175](0175-yuna-process-and-its-second-executable-yuna-init.md) | `yuna-process`, and its second executable `yuna-init` | Accepted |
+| [0180](0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md) | The IPC's wire: JSON lines, its shapes written once in `yuna`, shared with MCP | Accepted |
+| [0181](0181-the-ipcs-contract-in-0-x-examples-checked-both-ways-a-protocol-revision.md) | The IPC's contract in 0.x: examples checked both ways, a protocol revision | Accepted |
+| [0182](0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md) | The IPC's events: the seat's log read by a cursor, the state first | Accepted |
+| [0183](0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md) | The IPC's reads and commands: minimise, a floating window's size, outputs, `yuna msg` | Accepted; supersedes in part 0131 |
+| [0184](0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md) | The IPC's socket: one per seat, the user's alone, its bounds MCP's | Accepted |
