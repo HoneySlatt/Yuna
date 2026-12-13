@@ -1401,6 +1401,92 @@ fn a_program_list_of_long_commands_stays_under_the_bound() {
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
 
+/// The `_meta` Codex 0.174.0 sends with every request, as it was seen on the wire on 2026-12-13
+/// ([survey](../../../docs/survey.md#the-clients-on-the-wire)).
+fn codex_meta() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo":
+            {"name": "codex-mcp-client", "title": "Codex", "version": "0.174.0"},
+        "io.modelcontextprotocol/clientCapabilities": {
+            "experimental": {"codex/auth-change": {}},
+            "extensions": {"codex/connection-lease": {}},
+            "elicitation": {"form": {}, "url": {}},
+        },
+    })
+}
+
+/// Codex 0.174.0's requests, replayed as it sends them, are served as it reads them: it opens
+/// with `server/discover` and stays in 2026-07-28 only if the server lists that revision; it
+/// gives its model a result's `structuredContent` alone when there is one, so a capture's image
+/// reaches it only in a result without it (ADR-0178); and it closes its connection on a line
+/// over 8 MiB (ADR-0179). Its name is logged. Codex itself was not run: its model needs an
+/// account the owner does not have now.
+#[test]
+fn codex_0_174s_requests_are_served_as_it_reads_them() {
+    const CODEX_LINE_LIMIT: usize = 8 << 20;
+    let mut yuna = Yuna::start_without_seat("codex-replay");
+    let line_of = |yuna: &mut Yuna, id: u64, method: &str, mut params: Value| {
+        params["_meta"] = codex_meta();
+        if method == "tools/list" {
+            params["_meta"]["progressToken"] = json!(0);
+        }
+        yuna.send_message(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let reply = yuna.reply_to(id, method);
+        let length = serde_json::to_vec(&reply).expect("a reply").len() + 1;
+        assert!(length <= CODEX_LINE_LIMIT, "{method}: {length} bytes");
+        assert!(reply.get("error").is_none(), "{method}: {reply}");
+        reply["result"].clone()
+    };
+    let discovered = line_of(&mut yuna, 0, "server/discover", json!({}));
+    assert!(
+        discovered["supportedVersions"]
+            .as_array()
+            .is_some_and(|versions| versions.contains(&json!("2026-07-28"))),
+        "{discovered}"
+    );
+    let listed = line_of(&mut yuna, 1, "tools/list", json!({}));
+    assert!(
+        listed["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "{listed}"
+    );
+    let created = line_of(
+        &mut yuna,
+        2,
+        "tools/call",
+        json!({"name": "seat", "arguments": {"action": "create"}}),
+    );
+    assert_eq!(
+        tool_result::result_json(&created)["seat"],
+        json!(SEAT),
+        "{created}"
+    );
+    let captured = line_of(
+        &mut yuna,
+        3,
+        "tools/call",
+        json!({"name": "capture", "arguments": {"seat": SEAT}}),
+    );
+    assert_eq!(captured["isError"], json!(false), "{captured}");
+    assert!(captured.get("structuredContent").is_none(), "{captured}");
+    assert_eq!(captured["content"][0]["type"], json!("text"));
+    assert_eq!(captured["content"][1]["type"], json!("image"));
+    assert_eq!(captured["content"][1]["mimeType"], json!("image/png"));
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+    let log = yuna.log();
+    let told: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("the MCP client"))
+        .collect();
+    assert_eq!(told.len(), 1, "{log}");
+    assert!(told[0].contains("\"codex-mcp-client\""), "{}", told[0]);
+    assert!(told[0].contains("\"0.174.0\""), "{}", told[0]);
+    assert!(told[0].contains("\"2026-07-28\""), "{}", told[0]);
+}
+
 /// The client's identity is logged once, at the first request that carries one with a name,
 /// `initialize`'s `clientInfo` here: its name and version, each cut to 128 bytes and escaped, so
 /// that a client's text cannot forge a line of Yuna's log, and the revision the request names.
