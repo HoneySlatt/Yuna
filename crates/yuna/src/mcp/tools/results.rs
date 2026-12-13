@@ -3,7 +3,7 @@
 //! read, what the rest audit counted, a selection's data. A window, an output, a workspace and the
 //! compositor's events are given in the IPC socket's shapes (`crate::ipc`), which MCP shares
 //! ([ADR-0180](../../../../../docs/adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md)):
-//! an event is written to JSON once, as the seat's log records it.
+//! an event is written to JSON once, in the seat's log, and read back from there.
 //!
 //! Its neighbours: the server's modules make the results (`../mod.rs` names them);
 //! `protocol.rs` shapes each for its revision.
@@ -351,7 +351,7 @@ pub fn rest_json(
 /// after the cursor, and, when its wait ran out, `timed_out`.
 pub fn events_json(reading: &Reading<'_>, timed_out: bool) -> Value {
     let mut answer = json!({
-        "events": reading.events.iter().map(|event| event.json.clone()).collect::<Vec<Value>>(),
+        "events": reading.events.iter().map(|event| event.value()).collect::<Vec<Value>>(),
         "next": reading.next,
         "missed": reading.missed,
     });

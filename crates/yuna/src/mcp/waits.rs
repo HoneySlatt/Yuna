@@ -296,8 +296,9 @@ impl Server {
     /// it is now; with each client that left, the program it belonged to, as resolved when Yuna
     /// accepted it (`Server::resolve_arrivals`), which keeps the protocol error it was ended for
     /// while it is remembered; and the programs that ended, as their seats' inits told. Each
-    /// event is written to JSON once, here. Each agent seat has a log from the first call after
-    /// it was made; a closed seat's went with it, and its events are not told.
+    /// event is written to JSON once, a program's exit here, the compositor's when `events`
+    /// first reads it (`ipc/log.rs`). Each agent seat has a log from the first call after it was
+    /// made; a closed seat's went with it, and its events are not told.
     pub(super) fn record_events(&mut self) {
         for seat in self.compositor.seats() {
             if seat != OWNER_SEAT {
@@ -309,8 +310,8 @@ impl Server {
         self.resolve_arrivals();
         let events = self.compositor.take_events();
         let outputs = crate::ipc::outputs_described_for(&events, &self.compositor);
-        for event in &events {
-            let program = match event {
+        for event in events {
+            let program = match &event {
                 Event::ClientLeft {
                     seat,
                     client,

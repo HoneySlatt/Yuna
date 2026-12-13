@@ -4,6 +4,40 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.6c — The seats' event log and `motion`'s heap growth (2026-12-13)
+
+On the owner's second machine (AMD Custom APU 0932), loaded by other sessions (load average 2.7
+to 49): counts alone, which the load moves not. The parity script's CI tier, in
+`nix develop .#parity`, `cargo run --release -p yuna-bench -- parity run --tier ci` and:
+
+- **`--base a555f9b --head e7aee64 --scenario motion`**: `motion`'s heap growth a frame, 1.57
+  bytes and 118. Over the 96 frames the long run adds, `e7aee64` keeps 11.3 KB more: twelve
+  events a cycle, eight `window_placed` and four `focus`, each kept as a `serde_json::Value`, 16
+  `BTreeMap` leaves of 632 bytes and their keys (DHAT's sites: `shapes::event_fields`, serde_json's
+  `to_value`, `EventLog::record`). Its allocations a frame, 64.68 blocks against 63.08: worse too.
+- **`--head-path . --before HEAD`**, every scenario, the log keeping each event as the compositor
+  gave it, its JSON written when first read (`ipc/log.rs`): every figure no worse against the
+  pinned baseline but `motion`'s heap growth, 5.16 bytes against 1.57; its allocations a frame
+  63.09 blocks against 65.06. The events now keep 24 bytes over those 96 frames, the workspaces'
+  names, as the baseline's do. The 352 bytes left are one rehash of Mesa's set of GL sync objects
+  (`_mesa_fence_sync`), in the long run alone, which `e7aee64` has too and the baseline and
+  `a555f9b` have not; every run makes the same fences otherwise.
+- **`--base-path . --head-path . --canary leak --scenario motion`**: the tree alone has that
+  rehash, 5.32 bytes; built with the canary, which keeps 64 bytes every 16 frames, it has none,
+  5.57 bytes with the canary's 4: when the set rehashes moves with the heap's layout. So the leak
+  canary, which this figure must flag, was not flagged.
+- **Written as logged, a line each**, the events would keep 13 to 16 bytes a frame in `motion`:
+  estimated from the lines' lengths below, not measured.
+- **An event's heap**, beyond its 192-byte place in the ring, counted with a counting allocator in
+  a test not kept, glibc's chunks included: unread, a `focus` holds nothing, a `window_placed` 32
+  bytes, an `output_added` 208, a `window_opened` with its texts at the cut 1,056; read, add its
+  line: a `focus` 64 bytes, a `window_placed` 144 to 176, a `window_opened` with short texts 160,
+  an `output_added` 288, a `window_opened` with texts at the cut 1,152, 6,272 if they are all
+  control characters. A ring of 1,024 events takes 196,624 bytes.
+- **serde_json's floats**, version 1.0.157, by a program outside the tree: of 1,000,000 random
+  floats in [0, 4000) written and read back, 115,389 came back a unit of the last place off
+  without `float_roundtrip`, none with it.
+
 ## M2.6b — Minimising and a floating agent's seat (2026-12-13)
 
 On the owner's second machine, loaded by other sessions (load average 20 to 43): nothing timed.

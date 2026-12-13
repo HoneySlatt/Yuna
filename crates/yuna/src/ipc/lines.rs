@@ -77,6 +77,13 @@ impl OutputQueue {
         }
     }
 
+    /// Queues `line` as it is: JSON in compact form, written by serde_json, which holds no raw
+    /// newline.
+    pub fn push_line(&mut self, line: &str) {
+        self.bytes.extend_from_slice(line.as_bytes());
+        self.bytes.push(b'\n');
+    }
+
     /// Bytes waiting to be written.
     pub fn len(&self) -> usize {
         self.bytes.len() - self.written

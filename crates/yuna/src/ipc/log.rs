@@ -12,32 +12,35 @@
 //! cursor, `missed`, is exact. The bound is the resync ADR-0082 asks for: a reader told it missed
 //! events reads the state again.
 //!
-//! **Written once.** An event is written to JSON as it is logged ([`EventLog::record`]), never
-//! for each reader: its `seq`, `time_ns`, `kind` and fields, the compositor's in the shapes of
-//! `shapes.rs` ([`EventLog::record_compositor_event`]), kept as one `serde_json::Value`. MCP's
-//! `events` gives that value; a socket's subscriber is sent it as one line, serialised as it is
-//! queued, one at a time. An `output_added` or `output_changed` carries the output as described
-//! when it is logged.
+//! **Written once.** An event is kept as it was recorded, and written to JSON the first time a
+//! reader reads it ([`LoggedEvent::json`]), then kept: once for every reader, never for each. Its
+//! line holds its `seq`, `time_ns`, `kind` and fields, the compositor's in the shapes of
+//! `shapes.rs`, in compact JSON: a socket's subscriber is sent it as it is; MCP's `events` reads it
+//! back ([`LoggedEvent::value`]). An event no reader reads costs no JSON: MCP keeps a log for each
+//! agent's seat, whether or not its agent calls `events`. A program's exit, MCP's own, comes as
+//! JSON and is written as it is logged ([`EventLog::record`]). An `output_added` or
+//! `output_changed` keeps the output as described when it is logged.
 //!
-//! **Bounds.** An event's value holds, on 64-bit Linux, serde_json's objects being `BTreeMap`s
-//! (its `preserve_order` is off):
-//! - its objects: the event's own, and within it an output's description, its logical rectangle
-//!   and its VRR range, a window's place, or a protocol error. Each fits one `BTreeMap` leaf, 632
-//!   bytes: eleven slots of a 24-byte key and a 32-byte `Value`, and their header;
-//! - its keys, a heap allocation each, of the key's length: 32 bytes with glibc's header;
-//! - its texts, kept as they are, not escaped: a title, an application id or a workspace's name,
-//!   each cut to [`MAX_EVENT_TEXT`](yuna_ipc::MAX_EVENT_TEXT), 512 bytes. A `client_left`'s
-//!   protocol error, Yuna's own sentence or wayland-server's, is not cut;
-//! - its place in the log's ring, 72 bytes ([`LoggedEvent`]).
+//! **Bounds.** An event holds, on 64-bit Linux:
+//! - its place in the log's ring, 192 bytes ([`LoggedEvent`]), the compositor's event within it;
+//! - the event's texts, as they came: a title, an application id or a workspace's name, each cut
+//!   to [`MAX_EVENT_TEXT`](yuna_ipc::MAX_EVENT_TEXT), 512 bytes; a `client_left`'s protocol error,
+//!   Yuna's own sentence or wayland-server's, not cut; an output's description, 168 bytes and its
+//!   name;
+//! - once read, its line, its texts escaped there, a byte six at most (`\u0001`).
 //!
-//! Counted with a counting allocator, glibc's chunks included: an output added or changed, the
-//! largest, four objects and 21 keys, takes 3.4 KB; with its texts at the cut, a `window_placed`
-//! takes 2.3 KB and a `window_opened` 2.1 KB; a `focus`, or a short title changed, about 0.9 KB.
-//! A seat's log of [`MAX_EVENTS`] holds some 3.5 MB at the very worst, about 1 MB in practice.
-//! JSON's escaping is paid only in the line a subscriber is sent, a text's byte six at most
-//! (`\u0001`): a `window_opened` line is 6.3 KB at the very worst, and a subscriber holds one
-//! message beyond its socket's buffer.
+//! Counted with a counting allocator, glibc's chunks included
+//! ([measurements](../../../../docs/measurements.md)), beyond an event's place in the ring:
+//! unread, a `focus`, a `window_closed` or a `client_refused` holds nothing, a `window_placed` its
+//! workspace's name, 32 bytes for a short one, an `output_added` 208 bytes; read, a `focus` adds a
+//! line of 64 bytes, a `window_placed` 144 to 176, a `window_opened` with short texts 160, an
+//! `output_added` 288. A `window_opened` with both texts at the cut holds 1 KB, and 2.2 KB read;
+//! 7.3 KB read at the very worst, its texts all control characters. A seat's log of
+//! [`MAX_EVENTS`] holds 192 KiB of ring once full, some 7.7 MB at the very worst, every event read,
+//! about 0.4 MB in practice, 0.2 MB unread. A subscriber holds one message beyond its socket's
+//! buffer.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
 
 use serde::Deserialize;
@@ -163,8 +166,9 @@ fn window_told(event: &yuna_ipc::Event) -> Option<WindowId> {
     }
 }
 
-/// An event of a seat's log, written to JSON once.
-#[derive(Debug, Clone, PartialEq)]
+/// An event of a seat's log: what it tells, kept as it was recorded, and its JSON, written once,
+/// when a reader first reads it.
+#[derive(Debug)]
 pub struct LoggedEvent {
     /// Its number in its seat's log, from 1, never reused while the seat lives.
     pub seq: u64,
@@ -175,9 +179,85 @@ pub struct LoggedEvent {
     /// The window whose own fact it tells, for the kinds `window_…`, none for `focus` and the
     /// others: what a subscriber's pages of windows may have told already.
     pub window: Option<WindowId>,
-    /// Its JSON: `seq`, `time_ns`, `kind` and its fields; what MCP's `events` gives, and a
-    /// subscriber is sent as one line.
-    pub json: Value,
+    content: Content,
+}
+
+/// What an event tells.
+#[derive(Debug)]
+enum Content {
+    /// The compositor's event, with what its JSON names beside it: a `client_left`'s client's
+    /// program, MCP's, and an output added or changed's description, as it was when the event
+    /// was logged. Its line is written the first time a reader reads it.
+    Compositor {
+        event: yuna_ipc::Event,
+        program: Option<u64>,
+        description: Option<Box<OutputDescription>>,
+        line: OnceCell<Box<str>>,
+    },
+    /// Its line, written as it was logged from fields given as JSON ([`EventLog::record`]).
+    Written(Box<str>),
+}
+
+impl LoggedEvent {
+    /// Its JSON, one line in compact form, without its newline: `seq`, `time_ns`, `kind` and its
+    /// fields, the compositor's in the shapes of `shapes.rs`. What a subscriber is sent as it is,
+    /// and MCP's `events` reads back ([`LoggedEvent::value`]). Written the first time it is
+    /// asked, and kept: once for every reader.
+    pub fn json(&self) -> &str {
+        match &self.content {
+            Content::Compositor {
+                event,
+                program,
+                description,
+                line,
+            } => line.get_or_init(|| {
+                let fields = shapes::event_fields(event, *program, description.as_deref());
+                write_line(self.seq, self.time_ns, self.kind, fields)
+            }),
+            Content::Written(line) => line,
+        }
+    }
+
+    /// Its JSON ([`LoggedEvent::json`]) read back, as MCP's `events` gives it: every number as
+    /// it was written, serde_json's `float_roundtrip` on (the workspace's `Cargo.toml`). Null,
+    /// and logged as an error, if serde_json could not read what it wrote, which it always can.
+    pub fn value(&self) -> Value {
+        serde_json::from_str(self.json()).unwrap_or_else(|error| {
+            tracing::error!(%error, seq = self.seq, "an event's JSON does not read back");
+            Value::Null
+        })
+    }
+
+    /// An event whose JSON names `window`, for a test of the readers.
+    #[cfg(test)]
+    pub(super) fn for_test(seq: u64, kind: Kind, window: Option<WindowId>) -> LoggedEvent {
+        LoggedEvent {
+            seq,
+            time_ns: 0,
+            kind,
+            window,
+            content: Content::Written(write_line(
+                seq,
+                0,
+                kind,
+                json!({ "window": window.map(|window| window.0) }),
+            )),
+        }
+    }
+}
+
+/// An event's line: `fields`, an object, with its `seq`, `time_ns` and `kind`, in compact JSON,
+/// its keys in order.
+fn write_line(seq: u64, time_ns: u64, kind: Kind, fields: Value) -> Box<str> {
+    // Every caller gives an object; anything else would lose its fields, never the event.
+    let mut object = match fields {
+        Value::Object(object) => object,
+        _ => Map::new(),
+    };
+    object.insert("seq".to_owned(), json!(seq));
+    object.insert("time_ns".to_owned(), json!(time_ns));
+    object.insert("kind".to_owned(), json!(kind.name()));
+    Value::Object(object).to_string().into_boxed_str()
 }
 
 /// A seat's events: the newest kept, the older dropped and counted.
@@ -191,6 +271,22 @@ struct SeatEvents {
 }
 
 impl SeatEvents {
+    /// The number its next event takes.
+    fn next_seq(&self) -> u64 {
+        self.last_seq + 1
+    }
+
+    /// Keeps `event`, numbered [`SeatEvents::next_seq`], and drops the oldest past
+    /// [`MAX_EVENTS`].
+    fn keep(&mut self, event: LoggedEvent) {
+        self.last_seq = event.seq;
+        // The oldest goes first, so that the ring never grows past its bound.
+        if self.kept.len() >= MAX_EVENTS && self.kept.pop_front().is_some() {
+            self.dropped += 1;
+        }
+        self.kept.push_back(event);
+    }
+
     /// How many events with a number above `after` were dropped: exact, since the numbers
     /// dropped are the first ones, with no gap.
     fn missed(&self, after: u64) -> u64 {
@@ -205,7 +301,7 @@ impl SeatEvents {
 }
 
 /// What a read of a seat's log gives ([`EventLog::read`]).
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Reading<'a> {
     /// The events after the cursor that match, oldest first, at most the read's limit.
     pub events: Vec<&'a LoggedEvent>,
@@ -244,8 +340,9 @@ impl EventLog {
     }
 
     /// Records an event of `kind`, of `window`'s own facts when given, with `fields`, an object,
-    /// on `seat`'s log at `time_ns`, with the seat's next number: its JSON written now. Drops the
-    /// seat's oldest past [`MAX_EVENTS`]. Nothing for a seat without a log.
+    /// on `seat`'s log at `time_ns`, with the seat's next number: its JSON written now, and
+    /// `fields` dropped. Drops the seat's oldest past [`MAX_EVENTS`]. Nothing for a seat without
+    /// a log.
     pub fn record(
         &mut self,
         seat: SeatId,
@@ -257,25 +354,13 @@ impl EventLog {
         let Some(log) = self.seats.get_mut(&seat) else {
             return;
         };
-        log.last_seq += 1;
-        // Every caller gives an object; anything else would lose its fields, never the event.
-        let mut object = match fields {
-            Value::Object(object) => object,
-            _ => Map::new(),
-        };
-        object.insert("seq".to_owned(), json!(log.last_seq));
-        object.insert("time_ns".to_owned(), json!(time_ns));
-        object.insert("kind".to_owned(), json!(kind.name()));
-        // The oldest goes first, so that the ring never grows past its bound.
-        if log.kept.len() >= MAX_EVENTS && log.kept.pop_front().is_some() {
-            log.dropped += 1;
-        }
-        log.kept.push_back(LoggedEvent {
-            seq: log.last_seq,
+        let seq = log.next_seq();
+        log.keep(LoggedEvent {
+            seq,
             time_ns,
             kind,
             window,
-            json: Value::Object(object),
+            content: Content::Written(write_line(seq, time_ns, kind, fields)),
         });
     }
 
@@ -289,39 +374,50 @@ impl EventLog {
         }
     }
 
-    /// Records the compositor's `event` on its seat's log, as [`EventLog::record`] does, with
-    /// its fields in the socket's shapes (`shapes::event_fields`): `program`, a `client_left`'s
-    /// client's program, MCP's; `outputs`, the outputs described now
-    /// ([`outputs_described_for`]), from which an output added or changed is described. An event
-    /// of a kind this revision does not know is not recorded, and logged at debug; nothing is
-    /// written for a seat without a log.
+    /// Records the compositor's `event` on its seat's log, with the seat's next number, as it is:
+    /// its JSON, its fields in the socket's shapes (`shapes::event_fields`), is written when a
+    /// reader first reads it ([`LoggedEvent::json`]). `program` is a `client_left`'s client's
+    /// program, MCP's; `outputs`, the outputs described now ([`outputs_described_for`]), from
+    /// which an output added or changed keeps its description. Drops the seat's oldest past
+    /// [`MAX_EVENTS`]. An event of a kind this revision does not know is not recorded, and logged
+    /// at debug; nothing is kept for a seat without a log.
     pub fn record_compositor_event(
         &mut self,
         time_ns: u64,
-        event: &yuna_ipc::Event,
+        event: yuna_ipc::Event,
         program: Option<u64>,
         outputs: &[OutputDescription],
     ) {
-        let seat = event.seat();
-        if !self.has_seat(seat) {
+        let Some(log) = self.seats.get_mut(&event.seat()) else {
             return;
-        }
-        let Some(kind) = Kind::of(event) else {
+        };
+        let Some(kind) = Kind::of(&event) else {
             tracing::debug!(
                 ?event,
                 "an event of a kind the log does not know is not told"
             );
             return;
         };
-        let description = match *event {
+        let description = match event {
             yuna_ipc::Event::OutputAdded { output, .. }
-            | yuna_ipc::Event::OutputChanged { output, .. } => {
-                outputs.iter().find(|described| described.id == output)
-            }
+            | yuna_ipc::Event::OutputChanged { output, .. } => outputs
+                .iter()
+                .find(|described| described.id == output)
+                .map(|described| Box::new(described.clone())),
             _ => None,
         };
-        let fields = shapes::event_fields(event, program, description);
-        self.record(seat, time_ns, kind, window_told(event), fields);
+        log.keep(LoggedEvent {
+            seq: log.next_seq(),
+            time_ns,
+            kind,
+            window: window_told(&event),
+            content: Content::Compositor {
+                event,
+                program,
+                description,
+                line: OnceCell::new(),
+            },
+        });
     }
 
     /// `seat`'s events numbered above `after` whose kind is among `kinds`, any kind without,
@@ -402,13 +498,15 @@ mod tests {
             seat,
             window: Some(WindowId(n)),
         };
-        log.record_compositor_event(n, &focus, None, &[]);
+        log.record_compositor_event(n, focus, None, &[]);
     }
 
-    /// The JSON of the one event `event` makes, logged on its seat's empty log at time 40.
+    /// The JSON of the one event `event` makes, logged on its seat's empty log at time 40, read
+    /// back from its line, which is that value written.
     fn logged(event: yuna_ipc::Event, program: Option<u64>) -> Value {
+        let seat = event.seat();
         let mut log = EventLog::default();
-        log.add_seat(event.seat());
+        log.add_seat(seat);
         let output = OutputDescription {
             id: OutputId(2),
             seat: SEAT,
@@ -421,9 +519,15 @@ mod tests {
                 h: 720.0,
             },
         };
-        log.record_compositor_event(40, &event, program, &[output]);
-        let event = log.after(event.seat(), 0).last().expect("an event logged");
-        event.json.clone()
+        log.record_compositor_event(40, event, program, &[output]);
+        let event = log.after(seat, 0).last().expect("an event logged");
+        let value = event.value();
+        assert_eq!(
+            event.json(),
+            value.to_string(),
+            "its line is its value written"
+        );
+        value
     }
 
     #[test]
@@ -517,7 +621,7 @@ mod tests {
         assert!(
             read.events
                 .iter()
-                .all(|event| event.json["window"].as_u64().is_some_and(|n| n % 2 == 0)),
+                .all(|event| event.value()["window"].as_u64().is_some_and(|n| n % 2 == 0)),
             "a seat's log holds its own events alone"
         );
         // Far past the bound, more than MAX_EVENTS times: still exact, at any cursor.
@@ -539,10 +643,7 @@ mod tests {
         assert_eq!(log.missed(other, 0), other_newest - MAX_EVENTS as u64);
         log.remove_seat(SEAT);
         assert!(!log.has_seat(SEAT));
-        assert_eq!(
-            log.read(SEAT, 0, None, 256).events,
-            Vec::<&LoggedEvent>::new()
-        );
+        assert!(log.read(SEAT, 0, None, 256).events.is_empty());
         assert_eq!(log.last_seq(SEAT), 0);
     }
 
@@ -777,5 +878,68 @@ mod tests {
             removed,
             json!({"seq": 1, "time_ns": 40, "kind": "output_removed", "output": 2})
         );
+    }
+
+    /// The compositor's event is written to JSON when a reader first reads it, never before, and
+    /// once: a log no reader reads holds no JSON. A record's fields are written as they are
+    /// logged.
+    #[test]
+    fn an_event_is_written_when_first_read_and_once() {
+        let mut log = EventLog::default();
+        log.add_seat(SEAT);
+        record_focus(&mut log, SEAT, 7);
+        log.record(SEAT, 8, Kind::ProgramExited, None, json!({ "program": 3 }));
+        let line_written = |event: &LoggedEvent| match &event.content {
+            Content::Compositor { line, .. } => line.get().is_some(),
+            Content::Written(_) => true,
+        };
+        let focus = log.after(SEAT, 0).next().expect("the focus logged");
+        assert!(!line_written(focus), "unread, no JSON");
+        let first = focus.json();
+        assert!(line_written(focus));
+        assert!(std::ptr::eq(first, focus.json()), "written once");
+        assert_eq!(first, r#"{"kind":"focus","seq":1,"time_ns":7,"window":7}"#);
+        let exited = log.after(SEAT, 1).next().expect("the exit logged");
+        assert_eq!(
+            exited.json(),
+            r#"{"kind":"program_exited","program":3,"seq":2,"time_ns":8}"#
+        );
+    }
+
+    /// An event's floats are read back from its line as they were written: a window's place at
+    /// scales 2.25 and 1.1, whose coordinates serde_json reads a unit of the last place off
+    /// without its `float_roundtrip`.
+    #[test]
+    fn an_events_floats_read_back_as_they_were() {
+        let place = Rect {
+            x: 22.0 / 2.25,
+            y: 2.0 / 1.1,
+            w: 1.0 / 1.1,
+            h: 23.0 / 2.25,
+        };
+        let placed = logged(
+            yuna_ipc::Event::WindowPlaced {
+                seat: SEAT,
+                window: WindowId(1),
+                output: Some(OutputId(1)),
+                workspace_id: Some(WorkspaceId(1)),
+                workspace: None,
+                place: Some(place),
+            },
+            None,
+        );
+        for (key, float) in [
+            ("x", place.x),
+            ("y", place.y),
+            ("width", place.w),
+            ("height", place.h),
+        ] {
+            assert_eq!(
+                placed["place"][key].as_f64().map(f64::to_bits),
+                Some(float.to_bits()),
+                "{key}: {float} read back as {}",
+                placed["place"][key]
+            );
+        }
     }
 }

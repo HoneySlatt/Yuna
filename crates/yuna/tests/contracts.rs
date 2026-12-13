@@ -410,11 +410,18 @@ fn every_message_of_a_subscription_is_held() {
     log.add_seat(seat);
     let mut told = BTreeSet::new();
     for event in &events {
-        log.record_compositor_event(1_500_000_000, event, None, std::slice::from_ref(&described));
+        log.record_compositor_event(
+            1_500_000_000,
+            event.clone(),
+            None,
+            std::slice::from_ref(&described),
+        );
         let logged = log.after(seat, 0).last().expect("the event logged");
         let kind = logged.kind.name();
-        assert_eq!(logged.json["kind"], json!(kind));
-        socket_contract::assert_message_held(&logged.json);
+        // The line a subscriber is sent.
+        let message: Value = serde_json::from_str(logged.json()).expect("a JSON line");
+        assert_eq!(message["kind"], json!(kind));
+        socket_contract::assert_message_held(&message);
         assert!(told.insert(kind), "{kind} twice");
     }
     let socket_kinds: BTreeSet<&str> = Kind::ALL

@@ -471,8 +471,8 @@ socket's subscribers today, Hollow later ([ADR-0153](adr/0153-one-event-stream-m
 4. **Each event names its seat.** The core keeps no queue per reader: the seat's log is the bound,
    one type for MCP's `events` and the socket's subscribers
    ([`ipc/log.rs`](../crates/yuna/src/ipc/log.rs)): its last 1,024 events, numbered per seat, each
-   written to JSON once as it is logged, an output added or changed carrying its description as
-   it was then. Each reader holds a cursor in it. MCP's server holds a log for each agent's seat
+   kept as the compositor told it and written to JSON once, when a reader first reads it, an
+   output added or changed carrying its description as it was then. Each reader holds a cursor in it. MCP's server holds a log for each agent's seat
    ([The MCP server](#the-mcp-server)); the IPC socket's server one for its seat, emptied when its
    last subscriber leaves, its numbering kept ([The IPC socket](#the-ipc-socket)).
 
@@ -910,8 +910,8 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   [ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)). Each
   agent seat keeps a log of its last `MAX_EVENTS` events, numbered per seat, so that `missed` is
   exact: the log type the IPC socket's subscribers read too
-  ([`ipc/log.rs`](../crates/yuna/src/ipc/log.rs)), each event written to JSON once, which
-  `events` gives as it is. At each round's end, and at each `events` call, the server records the
+  ([`ipc/log.rs`](../crates/yuna/src/ipc/log.rs)), each event written to JSON once, when first
+  read, which `events` gives as it is. At each round's end, and at each `events` call, the server records the
   events the compositor built from its marks ([The compositor's events](#the-compositors-events)),
   an output added or changed with its description, a client that left with the program kept for
   it, and the programs reaped. The cursor is the agent's: the server keeps no state of a call.
@@ -1011,8 +1011,8 @@ gives the call and its bounds; `bus.rs` the bus's start; `registry.rs` the regis
   that then tells every window is dropped, no subscriber having a cursor before it. Each round's
   end, `Server::serve` logs the round's events in its seat's log
   ([`ipc/log.rs`](../crates/yuna/src/ipc/log.rs), the log type MCP's `events` reads too, 1,024
-  events numbered per seat), each written to JSON once, an output added or changed described as
-  it is then, and sends each subscriber, one message at a time as its socket drains:
+  events numbered per seat), each written to JSON once, when first read, an output added or
+  changed described as it is then, and sends each subscriber, one message at a time as its socket drains:
   1. `state`, once no arrangement is pending, right after a round's events were logged: the
      outputs, the workspaces, the focus, the first page of windows and its `next`, and `seq`, the
      log's position;

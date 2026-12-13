@@ -462,8 +462,13 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
     removed. The comparison before did the same. Kept: `windows` and `output_removed` say it.
 - An event's title, application id or workspace's name is cut to 512 bytes, at a character's
   boundary, and the reads cut them alike (ADR-0182): a change past the cut is not told. Kept: an
-  event holds 1 KiB of text at most (`yuna_ipc::MAX_EVENT_TEXT`), a seat's log some 3.5 MB at the
-  very worst, about 1 MB in practice (`ipc/log.rs`).
+  event holds 1 KiB of text at most (`yuna_ipc::MAX_EVENT_TEXT`), and once read its line, those
+  texts escaped, 6.3 KB at the very worst; a seat's log some 7.7 MB at the very worst, about 0.4 MB
+  in practice (`ipc/log.rs`).
+- An event read keeps its texts twice: as they came, from which its line was written, and escaped
+  in its line, up to 1 KiB more an event than the line alone (`ipc/log.rs`). Kept: the line is
+  written when first read, so that an event no reader reads costs no JSON, and dropping the texts
+  then would need the log's readers to hold it mutably.
 - After any arrangement while a reader watches the events, every window told fullscreen, on every
   seat, is read again with `Layout::window`, whose cost grows with its workspace's windows, and
   every window told minimised that the layout says is back (`events.rs`,

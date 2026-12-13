@@ -31,8 +31,8 @@
 //! - a subscriber holds the kinds it asked, the pages it was sent since its state, ten at most
 //!   ([`MAX_WINDOWS`](crate::MAX_WINDOWS) over [`MAX_WINDOWS_PER_PAGE`](super::MAX_WINDOWS_PER_PAGE)),
 //!   and one message, as a reply; the seat's log, [`MAX_EVENTS`](super::MAX_EVENTS) events, some
-//!   3.5 MB at the very worst (`log.rs`), is shared by every subscriber, and emptied when the
-//!   last leaves.
+//!   7.7 MB at the very worst, 0.4 MB in practice (`log.rs`), is shared by every subscriber, and
+//!   emptied when the last leaves.
 //!
 //! A client that sends what cannot be read is told why and served on; one whose input ends inside
 //! a line is told so, `malformed`, after the lines before it, then closed; one that breaks its
@@ -51,8 +51,8 @@
 //! 2. the further pages of windows, one a round at most, each read when it is sent, once no
 //!    arrangement is pending, as the state is;
 //! 3. `synced`;
-//! 4. each event of the seat's log after `seq` of a kind it asked, its JSON as the log wrote it
-//!    once, serialised as one line when it is queued. An event of a window a later page listed,
+//! 4. each event of the seat's log after `seq` of a kind it asked, its line as the log wrote it
+//!    once, for every reader, queued as it is. An event of a window a later page listed,
 //!    logged before that page was read, is not sent: the page told it already, so a window of
 //!    the state is never told opened.
 //!
@@ -405,7 +405,7 @@ impl Server {
         }
         let outputs = log::outputs_described_for(&events, compositor);
         let time_ns = compositor.now().as_nanos() as u64;
-        for event in &events {
+        for event in events {
             self.log
                 .record_compositor_event(time_ns, event, None, &outputs);
         }
@@ -829,7 +829,7 @@ impl Subscription {
                 .as_ref()
                 .is_none_or(|kinds| kinds.contains(&event.kind));
             if asked && !self.pages.iter().any(|page| page.told(event)) {
-                queue.push(&event.json);
+                queue.push_line(event.json());
                 sent = true;
                 break;
             }
@@ -1264,12 +1264,8 @@ mod tests {
     /// outside its range, nor the focus, which is its seat's.
     #[test]
     fn a_page_told_its_windows_events_up_to_its_read() {
-        let event = |window: Option<u64>, seq: u64| LoggedEvent {
-            seq,
-            time_ns: 0,
-            kind: Kind::WindowChanged,
-            window: window.map(WindowId),
-            json: Value::Null,
+        let event = |window: Option<u64>, seq: u64| {
+            LoggedEvent::for_test(seq, Kind::WindowChanged, window.map(WindowId))
         };
         let middle = PageSent {
             after: Some(WindowId(10)),

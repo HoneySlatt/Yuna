@@ -37,7 +37,11 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 # and writes them, `serde`'s derive reads each tool's arguments.
 serde = { version = "1.0.229", features = ["derive"] }
 # 1.0.157 at least: RUSTSEC-2026-0649, -0650 and -0659 affect the versions before it.
-serde_json = "1.0.157"
+# `float_roundtrip`: a number is read as the nearest float, so that a float written is read back
+# as it was. Without it serde_json reads about one float in nine a unit of the last place off:
+# MCP's `events` reads each event back from the line the seat's log wrote (`ipc/log.rs`), which
+# must equal the socket's, and a float an agent sends is read as it meant it.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 # A capture's image, a compressed PNG, which MCP's clients show to the model (ADR-0034). Its
 # tests decode captures with it too.
 png = "0.18.1"
