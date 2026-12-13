@@ -617,8 +617,9 @@ home. The owner's decisions:
 Smithay is Yuna's public fork, read over HTTPS and pinned to one commit
 ([ADR-0112](docs/adr/0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md)); its
 patches are listed in [`docs/smithay-patches.md`](docs/smithay-patches.md).
-Raising the toolchain, Smithay, the other crates or `flake.lock` happens at a stage's end, each in a
-commit of its own. `cargo update` takes a crate's new version only once it has been published for
+The toolchain, the crates and `flake.lock` are raised at each field watch, every six weeks, each in
+a commit of its own, and Smithay at a stage's end
+([ADR-0171](docs/adr/0171-the-field-watched-every-six-weeks-the-updates-with-it.md)). `cargo update` takes a crate's new version only once it has been published for
 three days, as `.cargo/config.toml` says ([ADR-0103](docs/adr/0103-crates-updates-wait-three-days.md)).
 
 ## Contracts

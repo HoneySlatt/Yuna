@@ -164,6 +164,7 @@ audit.
 | Agents | Their own outputs and seats, at full rate, each in its own headless Yuna; one seat per Yuna from Stage 2's core ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md), [ADR-0060](adr/0060-development-first-agents-in-their-own-yuna.md)) |
 | Contracts | The command line, the environment, MCP and the Nix package; in 0.x they may change, every change announced in the changelog ([ADR-0079](adr/0079-yunas-contracts-in-0-x-changes-announced-never-silent.md)) |
 | Toolchain | An exact stable Rust, pinned in `rust-toolchain.toml` ([ADR-0125](adr/0125-the-rust-toolchain-an-exact-stable-version-a-nightly-for-fuzzing.md)) |
+| The field watched | Every six weeks, after each Rust release: protocols, the kernel, drivers, Vulkan, the rivals and the clients read, each finding given its outcome; the toolchain, the crates and `flake.lock` raised with it ([ADR-0171](adr/0171-the-field-watched-every-six-weeks-the-updates-with-it.md)) |
 | Smithay's revision | Upstream git, one revision pinned, raised at each stage's end ([ADR-0112](adr/0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md)) |
 | Smithay's fork | A repository of its own, generic patches, listed in `smithay-patches.md`; main on it from M1.6 ([ADR-0112](adr/0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md)) |
 | Headless backend | Yuna's own code on Smithay, drawn on llvmpipe unless the GPU is asked ([ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)) |

@@ -2,7 +2,8 @@
 
 The facts behind Yuna's first decisions, read in their sources on 2026-11-11. Each section names its
 sources; versions and dates are those of that day. Update a fact when it is found wrong; a decision
-that rests on it is reopened in an ADR.
+that rests on it is reopened in an ADR. Every six weeks a field watch reads what the field released
+since and adds its own dated section ([ADR-0171](adr/0171-the-field-watched-every-six-weeks-the-updates-with-it.md)).
 
 ## Foundations
 

@@ -350,7 +350,7 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   session is told its new size. Kept: the client asks again either way. A frame whose buffer is
   larger than the new size is not refused.
 - `png` and `flate2` build two versions of `miniz_oxide`, 0.8 and 0.9, until `png` moves to 0.9:
-  looked at again when the crates are raised, at each stage's end.
+  looked at again when the crates are raised, at each field watch.
 
 ## The rest auditor
 

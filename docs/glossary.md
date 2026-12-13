@@ -150,6 +150,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   through a state left half changed; `yuna mcp` first ends its programs and removes its folder
   and its seats' throwaway homes
   ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)).
+- **Field watch**: a session every six weeks, after each Rust release, that reads what the field
+  released (protocols, the kernel, drivers, Vulkan, the rivals, the clients), writes it in the
+  survey with each finding's outcome, and raises the toolchain, the crates and `flake.lock`
+  ([ADR-0171](adr/0171-the-field-watched-every-six-weeks-the-updates-with-it.md)).
 - **Floor** (bench): the figures of the rivals that draw least, sway and dwl, recorded beside
   the budgets, never a budget ([ADR-0072](adr/0072-budgets-set-against-the-peers-the-same-day.md)).
 - **Fractional scale**: an output scale that is not a whole number, such as 1.5. A client that

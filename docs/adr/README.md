@@ -145,7 +145,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0122](0122-real-applications-in-ci-and-rest-checked-on-the-program.md) | Real applications in CI, and rest checked on the program | Accepted; supersedes 0025, 0029, 0043 and 0050; supersedes in part 0104 |
 | [0123](0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md) | The headless backend: virtual outputs, llvmpipe by default, the dmabufs it can read | Accepted; supersedes 0022, 0029 and 0098 |
 | [0124](0124-x11-windows-across-outputs-of-different-scales.md) | X11 windows across outputs of different scales | Accepted; supersedes 0044, 0068 and 0069 |
-| [0125](0125-the-rust-toolchain-an-exact-stable-version-a-nightly-for-fuzzing.md) | The Rust toolchain: an exact stable version, a pinned nightly for fuzzing alone | Accepted; supersedes 0016 and 0058 |
+| [0125](0125-the-rust-toolchain-an-exact-stable-version-a-nightly-for-fuzzing.md) | The Rust toolchain: an exact stable version, a pinned nightly for fuzzing alone | Accepted; supersedes 0016 and 0058; superseded in part by 0171 |
 | [0126](0126-yuna-and-the-owners-other-projects.md) | Yuna and the owner's other projects: their test compositor, its package, shared practices | Accepted; supersedes 0058 and 0089 |
 | [0127](0127-motions-budget-no-frame-lost-to-motion.md) | Motion's budget: no frame lost to motion, judged against a still baseline | Accepted; supersedes 0056; supersedes in part 0077; superseded in part by 0144 |
 | [0128](0128-hdr-virtual-outputs-and-when-colour-is-chosen.md) | HDR virtual outputs, and when Yuna's colour pipeline is chosen | Accepted; supersedes 0048; superseded in part by 0134 |
@@ -191,4 +191,5 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0168](0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md) | Yuna minimises: a window out of the layout, silent, back in its place | Accepted; supersedes in part 0064 |
 | [0169](0169-floating-an-agents-seat-whose-windows-float-at-their-own-size.md) | `--floating`: an agent's seat whose windows float at their own size | Accepted |
 | [0170](0170-a-command-interface-for-programs-an-ipc-socket-and-yuna-msg.md) | A command interface for programs: an IPC socket and `yuna msg` | Accepted |
+| [0171](0171-the-field-watched-every-six-weeks-the-updates-with-it.md) | The field watched every six weeks, the updates with it | Accepted; supersedes in part 0125 |
 | [0173](0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md) | The window manager's capabilities: fullscreen and maximise, not yet minimise | Accepted |

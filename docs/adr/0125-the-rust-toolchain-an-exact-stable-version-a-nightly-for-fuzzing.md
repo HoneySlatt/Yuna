@@ -1,7 +1,8 @@
 # 0125. The Rust toolchain: an exact stable version, a pinned nightly for fuzzing alone
 
 - Status: Accepted; supersedes [0016](0016-the-rust-toolchain.md) and
-  [0058](0058-what-yuna-takes-from-the-owners-other-projects.md) (fuzzing's nightly toolchain)
+  [0058](0058-what-yuna-takes-from-the-owners-other-projects.md) (fuzzing's nightly toolchain);
+  superseded in part by [0171](0171-the-field-watched-every-six-weeks-the-updates-with-it.md) (when the toolchain is raised)
 - Date: 2026-11-18
 
 ## Context
