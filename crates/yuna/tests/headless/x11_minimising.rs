@@ -145,7 +145,9 @@ fn an_x11_window_removing_or_toggling_hidden_is_not_minimised() {
         open_drawn(&mut seat.compositor, client, &WindowSpec::named("toggles"));
     let (client, marker, second, _) =
         open_drawn(&mut seat.compositor, client, &WindowSpec::named("marker"));
-    let (_, ()) = step(&mut seat.compositor, client, move |client| {
+    // The client is kept to the end: dropped, it closes its connection, which destroys both
+    // windows, and the marker could close before it is seen minimised.
+    let (_client, ()) = step(&mut seat.compositor, client, move |client| {
         const REMOVE: u32 = 0;
         const TOGGLE: u32 = 2;
         client.change_hidden(toggled, TOGGLE)?;
