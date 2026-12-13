@@ -44,6 +44,12 @@ to 49): counts alone, which the load moves not. The parity script's CI tier, in
   own, +0.70 % against 0.60 %, where `e7aee64`'s run gave +0.15 %: the baseline itself measured
   146,207 and 145,865 instructions in the two runs, and the push before, documents alone, as bad.
 
+- **`motion` warmed up for three cycles** (`crates/yuna-bench/src/parity/scenario.rs`,
+  `MOTION_WARM_UP_CYCLES`), against the baseline `500e804`, at `f658bcd` with that change: parity
+  holds; `motion`'s heap growth a frame -0.72 bytes, no rehash of Mesa's fence set left in the
+  measured periods; the baseline's own, 68.49 bytes, is its event log still filling, which the
+  longer warm-up moves into them (load average 2).
+
 The IPC socket's costs, counted by the stories, not timed (`crates/yuna/tests/headless/`):
 
 - **A page of windows** (`core_costs.rs`): 10 among 1,000 describes 10, one read of the layout's

@@ -184,12 +184,12 @@ pub fn named(name: &str) -> Option<&'static Scenario> {
 }
 
 /// The periods of warm-up before the measured ones: the windows placed, a first frame drawn,
-/// llvmpipe's shaders compiled; for `motion`, one whole cycle, after which each is the same. A
-/// timed run warms up for [`TIMED_WARM_UP`] periods, so that the first frames' page faults and
-/// cold caches are not timed.
+/// llvmpipe's shaders compiled; for `motion`, [`MOTION_WARM_UP_CYCLES`] whole cycles, after which
+/// each is the same. A timed run warms up for [`TIMED_WARM_UP`] periods, so that the first
+/// frames' page faults and cold caches are not timed.
 fn warm_up(scenario: &Scenario, instrument: Instrument) -> u32 {
     match (scenario.action, instrument) {
-        (Action::Motion, _) => 4 * MOTION_STEP + 8,
+        (Action::Motion, _) => MOTION_WARM_UP_CYCLES * 4 * MOTION_STEP + 8,
         (_, Instrument::Timed(_)) => TIMED_WARM_UP,
         _ => 8,
     }
@@ -216,6 +216,14 @@ fn drawings_filled(scenario: &Scenario) -> u32 {
         _ => 0,
     }
 }
+
+/// The cycles `motion` warms up for. One sufficed for Yuna's own memory, but Mesa's set of GL sync
+/// objects (`_mesa_fence_sync`) grows its table, 352 bytes, the first time more fences are alive
+/// at once than before, and how many are depends on how fast llvmpipe's threads end their work:
+/// in one cycle of warm-up it grew in the longer run only, at some pushes and not others (M2.6c,
+/// [measurements](../../../../docs/measurements.md)), 3.7 bytes a frame of heap growth that no
+/// frame costs. Three cycles let the fences reach their most before the measured periods.
+const MOTION_WARM_UP_CYCLES: u32 = 3;
 
 /// The periods a timed run warms up for: 100 ms at 240 Hz.
 pub const TIMED_WARM_UP: u32 = 24;
