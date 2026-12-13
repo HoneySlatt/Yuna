@@ -3,9 +3,11 @@
 //!
 //! A `clipboard get` waits for the program that copied to write into a pipe, which each round
 //! reads as far as it goes, never waiting, and is answered once the program closes it, past its
-//! `max_bytes`, or at [`CLIPBOARD_TIMEOUT`] with what came. It counts among the calls that wait
-//! (`waits.rs`). The selections themselves, and the text Yuna holds for an agent, are the
-//! compositor's (`crate::selection`).
+//! `max_bytes`, or at [`CLIPBOARD_TIMEOUT`] with what came. It counts among the calls that wait,
+//! and reserves its answer's worst line, four times `max_bytes` with its list of types
+//! (`waits.rs`, `tools::clipboard_reservation`); what it holds while it reads, `max_bytes` and
+//! one more byte at most, is in a buffer that never grows past them. The selections themselves,
+//! and the text Yuna holds for an agent, are the compositor's (`crate::selection`).
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -18,9 +20,7 @@ use yuna_types::SeatId;
 
 use super::Server;
 use super::protocol::Revision;
-use super::tools::{
-    self, ClipboardCall, ClipboardData, MAX_CLIPBOARD_TEXT_BYTES, MAX_WAITING_CALLS, ToolResult,
-};
+use super::tools::{self, ClipboardCall, ClipboardData, MAX_CLIPBOARD_TEXT_BYTES, ToolResult};
 use crate::CLIPBOARD_TIMEOUT;
 use crate::rest::{Source, Wake, insert_source};
 use crate::selection::SelectionRead;
@@ -33,6 +33,8 @@ pub(super) struct ClipboardRead {
     pub(super) key: u64,
     pub(super) id: Value,
     pub(super) revision: Revision,
+    /// The bytes reserved for its answer's line ([`tools::clipboard_reservation`]).
+    pub(super) reserved: usize,
     pub(super) seat: SeatId,
     /// The MIME types the selection offered, which the answer gives.
     mime_types: Vec<String>,
@@ -41,7 +43,8 @@ pub(super) struct ClipboardRead {
     max_bytes: usize,
     /// The read end of the pipe the program writes into, non-blocking.
     pipe: OwnedFd,
-    /// What came, up to one byte past `max_bytes`, which tells that the program had more.
+    /// What came, up to one byte past `max_bytes`, which tells that the program had more; its
+    /// capacity never passes that byte (`append_within`).
     data: Vec<u8>,
     /// The source that wakes the loop when the pipe may be read, on a copy of it.
     source: RegistrationToken,
@@ -138,11 +141,11 @@ impl Server {
             },
         };
         // Before the source is asked, so that none is asked in vain.
-        if self.waiting_calls() >= MAX_WAITING_CALLS {
-            return Some(ToolResult::failed(format!(
-                "{MAX_WAITING_CALLS} calls wait already"
-            )));
-        }
+        let reservation = tools::clipboard_reservation(id, &mime_types, max_bytes);
+        let reserved = match self.reserve_waiting(reservation) {
+            Ok(reserved) => reserved,
+            Err(refused) => return Some(refused),
+        };
         let pipe = match self
             .compositor
             .read_selection(seat, selection, mime.clone())
@@ -173,6 +176,7 @@ impl Server {
             key,
             id: id.clone(),
             revision,
+            reserved,
             seat,
             mime_types,
             mime,
@@ -251,7 +255,7 @@ impl Server {
             match rustix::io::read(&read.pipe, &mut buffer[..room]) {
                 Ok(0) => return Some(ReadEnd::Closed),
                 Ok(count) => {
-                    read.data.extend_from_slice(&buffer[..count]);
+                    append_within(&mut read.data, &buffer[..count], read.max_bytes + 1);
                     if read.data.len() > read.max_bytes {
                         return Some(ReadEnd::Truncated);
                     }
@@ -283,7 +287,7 @@ impl Server {
                 ToolResult::done(tools::clipboard_json(&read.mime_types, Some(&data)))
             }
         };
-        self.answer_waited(read.id, read.revision, result);
+        self.answer_waited(read.id, read.revision, read.reserved, result);
     }
 
     /// Takes the clipboard read at `index` out, unanswered, its sources removed.
@@ -294,5 +298,52 @@ impl Server {
         // A timer that fired has dropped itself: its token is then stale, and nothing happens.
         handle.remove(read.timer);
         read
+    }
+}
+
+/// Appends `bytes` to `data`, which holds `limit` bytes at most with them: its capacity doubles
+/// as a vector's does, so that a read of many pieces copies its bytes a few times only, but
+/// never passes `limit`, where doubling would reach twice it.
+fn append_within(data: &mut Vec<u8>, bytes: &[u8], limit: usize) {
+    let needed = data.len() + bytes.len();
+    if needed > data.capacity() {
+        let doubled = data.capacity().saturating_mul(2).min(limit);
+        data.reserve_exact(doubled.max(needed) - data.len());
+    }
+    data.extend_from_slice(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A read of 1 MiB and one byte in the pieces a pipe gives, 64 KiB at most, never holds a
+    /// buffer past them, where doubling would have reached 2 MiB; it grows by doubling meanwhile,
+    /// so that its bytes are copied a few times only.
+    #[test]
+    fn a_reads_buffer_never_passes_its_limit() {
+        let limit = crate::mcp::MAX_CLIPBOARD_BYTES + 1;
+        let source = vec![7; limit];
+        for piece in [1, 4_096, 65_536, 65_537, limit] {
+            let mut data = Vec::new();
+            let mut grown = 0;
+            let mut capacity = 0;
+            while data.len() < limit {
+                let count = piece.min(limit - data.len());
+                append_within(&mut data, &source[..count], limit);
+                assert!(data.capacity() <= limit, "{piece}: {}", data.capacity());
+                if data.capacity() != capacity {
+                    capacity = data.capacity();
+                    grown += 1;
+                }
+            }
+            assert_eq!(data.len(), limit);
+            assert_eq!(data.capacity(), limit, "{piece}");
+            assert!(grown <= 22, "{piece}: grew {grown} times");
+        }
+        // A small read holds a small buffer.
+        let mut small = Vec::new();
+        append_within(&mut small, b"ok", limit);
+        assert!(small.capacity() < 64, "{}", small.capacity());
     }
 }

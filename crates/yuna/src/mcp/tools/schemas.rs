@@ -336,8 +336,9 @@ pub fn definitions() -> Value {
                 does not list, is never told); workspace_removed (workspace_id). With after, a \
                 seq of the seat's or a \
                 reply's next, gives the events after it, only kinds when given, at most 256 a \
-                reply; an after past the seat's newest event is refused. next is the cursor to \
-                give next, the seat's newest event when no more wait, and missed how many \
+                reply, stopping before the event that would take the reply past 1 MiB; an after \
+                past the seat's newest event is refused. next is the cursor to give next, the \
+                last event given when more wait, else the seat's newest, and missed how many \
                 events of the seat after the cursor its log, which keeps its last 1024, \
                 dropped: read windows, a page at a time, and workspaces again then. Without after, no past event: the reply's \
                 next reads what comes. With wait_ms, waits up to that long, on real time \
@@ -462,8 +463,10 @@ pub fn definitions() -> Value {
                 a logical unit, the units pointer takes; size physical gives every physical \
                 pixel. The result tells how the image maps to its output, logical = x + pixel \
                 × units_per_pixel, and gives a capture id: pointer takes it, with x and y in \
-                that image's pixels. One capture of a seat at a time. It comes once the clock \
-                reaches the boundary its frame is presented at: on a manual clock, advance it.",
+                that image's pixels. One capture of a seat at a time, and in all one more than \
+                the machine encodes at once: past them, or while every encoder runs, a capture \
+                is refused until one is answered. It comes once the clock reaches the boundary \
+                its frame is presented at: on a manual clock, advance it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

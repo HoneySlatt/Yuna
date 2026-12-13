@@ -17,12 +17,14 @@
 //! They are cut by layer rather than by tool: the definitions are one list in a fixed order,
 //! and the results share their parts across tools, a rectangle or a program's end. `bounds.rs`
 //! holds the bounds in bytes of a reply and what each part of one costs in its line, which the
-//! results and the server's modules keep
+//! results and the server's modules keep, and `reservations.rs` what a call that waits reserves
+//! for its answer, and the bound on their sum
 //! ([ADR-0179](../../../../../docs/adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 //! This module holds the bounds the layers name, and the tests of the other three.
 
 mod arguments;
 mod bounds;
+mod reservations;
 mod results;
 mod schemas;
 
@@ -34,7 +36,11 @@ pub use arguments::{
     WorkspacesCall, advance_length, arguments, clipboard_bytes, first_text_type,
 };
 pub use bounds::{
-    MAX_REPLY, MAX_TEXT_REPLY, TextBudget, bounded_reply, char_cost, string_cost, text_block_cost,
+    MAX_REPLY, MAX_TEXT_REPLY, TextBudget, bounded_line, char_cost, string_cost, text_block_cost,
+};
+pub use reservations::{
+    MAX_PROMISED, capture_reservation, clipboard_reservation, closing_reservation,
+    listing_reservation, reserved_line, spawn_reservation,
 };
 pub use results::{
     ClipboardData, CopiedCapture, MAX_CLOSING_PIDS, ToolResult, capture_json, clipboard_json,
@@ -51,7 +57,9 @@ pub const MAX_WAIT: Duration = Duration::from_secs(50);
 
 /// How many calls may wait at once, `windows`', `events`', `clipboard get`'s, `rest`'s and
 /// `accessibility`'s, and programs waiting for their seat's bus, together; past it, a call that
-/// would wait is refused.
+/// would wait is refused. What they reserve for their answers is bounded too, by
+/// [`MAX_PROMISED`]: 31 calls that reserve 1 MiB each fill it, so that 64 wait only when most
+/// reserve less, a `clipboard get` of a few bytes or a `spawn` waiting for its seat's bus.
 pub const MAX_WAITING_CALLS: usize = 64;
 
 /// How many windows a page of `windows` lists at most, and by default once it pages: a window
@@ -681,6 +689,63 @@ mod tests {
                 {"seq": 2, "time_ns": 41, "kind": "program_exited", "program": 5,
                  "exit_code": 0, "signal": null},
             ], "next": 2, "missed": 0})
+        );
+    }
+
+    /// `events` stops before the event that would take its text block past 1 MiB, its first
+    /// always given, and its `next` is then the last event given: reading on from it gives every
+    /// event once. 256 events whose texts are all control characters would pass it (ADR-0179).
+    #[test]
+    fn events_stop_before_1_mib_and_read_on_from_next() {
+        use crate::mcp::events::MAX_EVENTS_PER_REPLY;
+        let seat = SeatId(2);
+        let mut log = EventLog::default();
+        log.add_seat(seat);
+        let text = "\u{1}".repeat(512);
+        let count = 300;
+        for n in 1..=count {
+            let fields = json!({ "window": n, "app_id": text, "title": text, "pid": i32::MAX });
+            log.record(seat, n, Kind::WindowOpened, Some(WindowId(n)), fields);
+        }
+        let mut after = 0;
+        let mut told = Vec::new();
+        let mut sizes = Vec::new();
+        loop {
+            let reading = log.read(seat, after, None, MAX_EVENTS_PER_REPLY);
+            let answer = events_json(&reading, false);
+            let cost = text_block_cost(&answer);
+            assert!(cost <= MAX_TEXT_REPLY, "{cost}");
+            let seqs: Vec<u64> = answer["events"]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|event| event["seq"].as_u64().expect("a seq"))
+                .collect();
+            let Some(&last) = seqs.last() else {
+                assert_eq!(answer["next"], json!(count));
+                break;
+            };
+            if last < count {
+                assert_eq!(answer["next"], json!(last), "{seqs:?}");
+            }
+            sizes.push(seqs.len());
+            told.extend(seqs);
+            after = answer["next"].as_u64().expect("a cursor");
+        }
+        assert_eq!(told, (1..=count).collect::<Vec<u64>>());
+        // Cut by its bytes, not by its 256 events: one more would not have fitted.
+        assert!(sizes[0] < MAX_EVENTS_PER_REPLY, "{sizes:?}");
+        let one = text_block_cost(&log.read(seat, 0, None, 1).events[0].value());
+        let first = log.read(seat, 0, None, sizes[0]);
+        assert!(text_block_cost(&events_json(&first, false)) + one + 1 > MAX_TEXT_REPLY);
+        eprintln!("events of {one} bytes each, read {sizes:?} a reply");
+        // A read within it is given whole, its cursor the log's.
+        let short = log.read(seat, count - 3, None, MAX_EVENTS_PER_REPLY);
+        let answer = events_json(&short, true);
+        assert_eq!(answer["events"].as_array().map(Vec::len), Some(3));
+        assert_eq!(
+            (&answer["next"], &answer["timed_out"]),
+            (&json!(count), &json!(true))
         );
     }
 

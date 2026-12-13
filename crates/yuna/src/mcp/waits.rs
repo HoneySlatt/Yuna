@@ -9,6 +9,17 @@
 //! calls wait at once: `windows`, `events`, `rest`, `clipboard get`, `spawn` waiting for its
 //! seat's accessibility bus and `accessibility` together.
 //!
+//! Each call that may wait, those and `capture`, and a seat's closing that answers, reserves its
+//! answer's worst line when it starts, and keeps it in its own record until it is answered or
+//! dropped (`tools/reservations.rs`,
+//! [ADR-0179](../../../../docs/adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
+//! When a call starts, the reservations are summed over the records, with the answers held
+//! (`Server::promised_now`): a call whose own would take the sum past [`MAX_PROMISED`] is refused
+//! at once, saying what is reserved (`Server::reserve`). No count is kept apart, so that a call
+//! ended by any path, answered, timed out, cancelled, failed with its seat or dropped as Yuna
+//! stops, gives its reservation back with its record. A seat's closing is never refused: once its
+//! seat is gone, a refusal would leave its programs without their last SIGKILL.
+//!
 //! What happens on agents' seats is recorded once a round in each seat's log, `events.rs`: the
 //! compositor's events, built from what changed since the last round
 //! (`Compositor::take_events`), a client that left with the program it belongs to and the
@@ -36,8 +47,8 @@ use super::events::{Kind, MAX_EVENTS_PER_REPLY};
 use super::programs::ProgramWakes;
 use super::protocol::Revision;
 use super::tools::{
-    self, EventsCall, MAX_WAIT, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE, RestCall, TextBudget,
-    ToolResult, WindowsCall, text_block_cost,
+    self, EventsCall, MAX_PROMISED, MAX_WAIT, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE, RestCall,
+    TextBudget, ToolResult, WindowsCall, text_block_cost,
 };
 use crate::compositor::{Compositor, PageAsk, WindowDescription, WindowPage};
 use crate::rest::{RestCounts, Source, Wake, insert_source};
@@ -49,6 +60,8 @@ pub(super) struct WindowWait {
     key: u64,
     id: Value,
     revision: Revision,
+    /// The bytes reserved for its answer's line ([`tools::listing_reservation`]).
+    reserved: usize,
     call: WindowsCall,
     timer: RegistrationToken,
 }
@@ -59,6 +72,8 @@ pub(super) struct EventWait {
     key: u64,
     id: Value,
     revision: Revision,
+    /// The bytes reserved for its answer's line ([`tools::listing_reservation`]).
+    reserved: usize,
     seat: SeatId,
     after: u64,
     kinds: Option<Vec<Kind>>,
@@ -72,6 +87,8 @@ pub(super) struct RestWait {
     key: u64,
     id: Value,
     revision: Revision,
+    /// The bytes reserved for its answer's line ([`tools::listing_reservation`]).
+    reserved: usize,
     seat: Option<SeatId>,
     wait_ms: u64,
     since: RestCounts,
@@ -185,11 +202,10 @@ impl Server {
         if wait.is_zero() || (!page.windows.is_empty() && placed) {
             return Some(ToolResult::done(page.json(&call)));
         }
-        if self.waiting_calls() >= MAX_WAITING_CALLS {
-            return Some(ToolResult::failed(format!(
-                "{MAX_WAITING_CALLS} calls wait already"
-            )));
-        }
+        let reserved = match self.reserve_waiting(tools::listing_reservation(id)) {
+            Ok(reserved) => reserved,
+            Err(refused) => return Some(refused),
+        };
         let key = self.next_wait;
         let timer = match self.arm_wait_timer(key, wait, Source::WaitingCall) {
             Ok(timer) => timer,
@@ -200,6 +216,7 @@ impl Server {
             key,
             id: id.clone(),
             revision,
+            reserved,
             call,
             timer,
         });
@@ -227,7 +244,7 @@ impl Server {
             let result =
                 ToolResult::done(page_reply(&self.compositor, &wait.call, &page).json(&wait.call));
             self.compositor.loop_handle().remove(wait.timer);
-            self.answer_waited(wait.id, wait.revision, result);
+            self.answer_waited(wait.id, wait.revision, wait.reserved, result);
         }
     }
 
@@ -280,11 +297,10 @@ impl Server {
         if wait.is_zero() || !reading.events.is_empty() || reading.missed > 0 {
             return Some(ToolResult::done(tools::events_json(&reading, false)));
         }
-        if self.waiting_calls() >= MAX_WAITING_CALLS {
-            return Some(ToolResult::failed(format!(
-                "{MAX_WAITING_CALLS} calls wait already"
-            )));
-        }
+        let reserved = match self.reserve_waiting(tools::listing_reservation(id)) {
+            Ok(reserved) => reserved,
+            Err(refused) => return Some(refused),
+        };
         let key = self.next_wait;
         let timer = match self.arm_wait_timer(key, wait, Source::WaitingCall) {
             Ok(timer) => timer,
@@ -295,6 +311,7 @@ impl Server {
             key,
             id: id.clone(),
             revision,
+            reserved,
             seat,
             after,
             kinds: call.kinds,
@@ -380,7 +397,7 @@ impl Server {
             let result = ToolResult::done(tools::events_json(&reading, false));
             let wait = self.event_waits.remove(index);
             self.compositor.loop_handle().remove(wait.timer);
-            self.answer_waited(wait.id, wait.revision, result);
+            self.answer_waited(wait.id, wait.revision, wait.reserved, result);
         }
     }
 
@@ -414,11 +431,10 @@ impl Server {
                 MAX_WAIT.as_millis()
             )));
         }
-        if self.waiting_calls() >= MAX_WAITING_CALLS {
-            return Some(ToolResult::failed(format!(
-                "{MAX_WAITING_CALLS} calls wait already"
-            )));
-        }
+        let reserved = match self.reserve_waiting(tools::listing_reservation(id)) {
+            Ok(reserved) => reserved,
+            Err(refused) => return Some(refused),
+        };
         let key = self.next_wait;
         let timer = match self.arm_wait_timer(key, wait, Source::WaitingCall) {
             Ok(timer) => timer,
@@ -429,6 +445,7 @@ impl Server {
             key,
             id: id.clone(),
             revision,
+            reserved,
             seat,
             wait_ms,
             since: counts,
@@ -470,6 +487,69 @@ impl Server {
             + self.rest_waits.len()
     }
 
+    /// What Yuna holds for its client's calls now, summed over their records: each waiting
+    /// call's reservation, the captures' and the closings that answer included, and each answer
+    /// held, by the bytes of its line.
+    pub(super) fn promised_now(&self) -> Promised {
+        let reservations = self
+            .waits
+            .iter()
+            .map(|wait| wait.reserved)
+            .chain(self.event_waits.iter().map(|wait| wait.reserved))
+            .chain(self.rest_waits.iter().map(|wait| wait.reserved))
+            .chain(self.clipboard_reads.iter().map(|read| read.reserved))
+            .chain(self.spawn_waits.iter().map(|wait| wait.reserved))
+            .chain(self.captures.iter().map(|capture| capture.reserved))
+            .chain(self.accessibility.reservations())
+            .chain(
+                self.closings
+                    .iter()
+                    .filter_map(|closing| closing.reserved()),
+            );
+        let (calls, reserved) = reservations.fold((0, 0), |(calls, bytes), reserved| {
+            (calls + 1, bytes + reserved)
+        });
+        Promised {
+            calls,
+            reserved,
+            answers: self.held.len(),
+            held: self.held.iter().map(|line| line.len() + 1).sum(),
+        }
+    }
+
+    /// Reserves `reservation` bytes for the answer of a call that would wait, refused with the
+    /// reason when [`MAX_WAITING_CALLS`] wait already, or when it would take what Yuna holds
+    /// for its client past [`MAX_PROMISED`] ([`Server::reserve`]).
+    pub(super) fn reserve_waiting(&self, reservation: usize) -> Result<usize, ToolResult> {
+        if self.waiting_calls() >= MAX_WAITING_CALLS {
+            return Err(ToolResult::failed(format!(
+                "{MAX_WAITING_CALLS} calls wait already"
+            )));
+        }
+        self.reserve(reservation)
+    }
+
+    /// Reserves `reservation` bytes for a call's answer: the reservation to keep in its record,
+    /// or, when it would take what Yuna holds for its client past [`MAX_PROMISED`], the failure
+    /// that refuses the call, with what is reserved and why.
+    pub(super) fn reserve(&self, reservation: usize) -> Result<usize, ToolResult> {
+        let promised = self.promised_now();
+        if promised.total().saturating_add(reservation) <= MAX_PROMISED {
+            return Ok(reservation);
+        }
+        Err(ToolResult::failed(format!(
+            "this call's answer would need up to {reservation} bytes, past the {MAX_PROMISED} \
+             Yuna holds for its client's calls: {} are taken, {} by {} calls that wait and {} by \
+             {} answers not read yet; read the answers, or wait for calls to end, then call \
+             again",
+            promised.total(),
+            promised.reserved,
+            promised.calls,
+            promised.held,
+            promised.answers
+        )))
+    }
+
     /// Arms the timer that ends waiting call `key`'s time `after` from now, on real time:
     /// `source`, [`Source::WaitingCall`] or a capture's [`Source::CaptureTimeout`], names its
     /// wake.
@@ -505,7 +585,7 @@ impl Server {
             let programs = programs_since(&self.program_wakes(), &wait.programs);
             let result =
                 ToolResult::done(self.rest_json(&window, wait.seat, Some(wait.wait_ms), &programs));
-            self.answer_waited(wait.id, wait.revision, result);
+            self.answer_waited(wait.id, wait.revision, wait.reserved, result);
             return;
         }
         if let Some(index) = self.event_waits.iter().position(|wait| wait.key == key) {
@@ -520,7 +600,7 @@ impl Server {
             // An event recorded in this round, not yet told, comes with it.
             let timed_out = reading.events.is_empty();
             let result = ToolResult::done(tools::events_json(&reading, timed_out));
-            self.answer_waited(wait.id, wait.revision, result);
+            self.answer_waited(wait.id, wait.revision, wait.reserved, result);
             return;
         }
         if let Some(index) = self.clipboard_reads.iter().position(|read| read.key == key) {
@@ -543,7 +623,7 @@ impl Server {
                  on a manual clock, advance it",
                 MAX_WAIT.as_secs()
             ));
-            self.answer_waited(capture.id, capture.revision, result);
+            self.answer_waited(capture.id, capture.revision, capture.reserved, result);
             return;
         }
         let Some(index) = self.waits.iter().position(|wait| wait.key == key) else {
@@ -553,7 +633,12 @@ impl Server {
         let wait = self.waits.remove(index);
         let mut reply = WindowsPage::default().json(&wait.call);
         reply["timed_out"] = json!(true);
-        self.answer_waited(wait.id, wait.revision, ToolResult::done(reply));
+        self.answer_waited(
+            wait.id,
+            wait.revision,
+            wait.reserved,
+            ToolResult::done(reply),
+        );
     }
 
     /// Drops the waiting calls of request `id`, unanswered, as MCP asks. A seat closing goes on,
@@ -562,11 +647,7 @@ impl Server {
         self.accessibility.cancel(id);
         self.spawn_waits.retain(|wait| &wait.id != id);
         for closing in &mut self.closings {
-            if closing
-                .reply
-                .as_ref()
-                .is_some_and(|(request, _)| request == id)
-            {
+            if closing.reply.as_ref().is_some_and(|reply| &reply.id == id) {
                 closing.reply = None;
             }
         }
@@ -621,7 +702,7 @@ impl Server {
         for wait in closed {
             handle.remove(wait.timer);
             let result = ToolResult::failed(format!("seat {} was closed", seat.0));
-            self.answer_waited(wait.id, wait.revision, result);
+            self.answer_waited(wait.id, wait.revision, wait.reserved, result);
         }
         let (closed, waiting): (Vec<EventWait>, Vec<EventWait>) =
             std::mem::take(&mut self.event_waits)
@@ -631,7 +712,7 @@ impl Server {
         for wait in closed {
             handle.remove(wait.timer);
             let result = ToolResult::failed(format!("seat {} was closed", seat.0));
-            self.answer_waited(wait.id, wait.revision, result);
+            self.answer_waited(wait.id, wait.revision, wait.reserved, result);
         }
         while let Some(index) = self
             .clipboard_reads
@@ -640,10 +721,10 @@ impl Server {
         {
             let read = self.drop_clipboard_read(index);
             let result = ToolResult::failed(format!("seat {} was closed", seat.0));
-            self.answer_waited(read.id, read.revision, result);
+            self.answer_waited(read.id, read.revision, read.reserved, result);
         }
-        for (id, revision, result) in self.accessibility.remove_seat(seat) {
-            self.answer_waited(id, revision, result);
+        for answer in self.accessibility.remove_seat(seat) {
+            self.answer_waited(answer.id, answer.revision, answer.reserved, answer.result);
         }
         self.fail_spawn_waits(seat, &format!("seat {} was closed", seat.0));
         while let Some(index) = self
@@ -653,7 +734,7 @@ impl Server {
         {
             let capture = self.drop_capture(index);
             let result = ToolResult::failed(format!("seat {} was closed", seat.0));
-            self.answer_waited(capture.id, capture.revision, result);
+            self.answer_waited(capture.id, capture.revision, capture.reserved, result);
         }
         let mut index = 0;
         while index < self.waits.len() {
@@ -664,8 +745,29 @@ impl Server {
             let wait = self.waits.remove(index);
             handle.remove(wait.timer);
             let result = ToolResult::failed(format!("seat {} was closed", seat.0));
-            self.answer_waited(wait.id, wait.revision, result);
+            self.answer_waited(wait.id, wait.revision, wait.reserved, result);
         }
+    }
+}
+
+/// What Yuna holds for its client's calls at a moment ([`Server::promised_now`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Promised {
+    /// The calls that reserved bytes for their answers and wait: the closings that answer
+    /// included.
+    pub calls: usize,
+    /// The bytes they reserved.
+    pub reserved: usize,
+    /// The answers held, which the client has not read.
+    pub answers: usize,
+    /// The bytes of their lines.
+    pub held: usize,
+}
+
+impl Promised {
+    /// The bytes held for the client's calls: reserved, and held as answers.
+    pub fn total(self) -> usize {
+        self.reserved + self.held
     }
 }
 

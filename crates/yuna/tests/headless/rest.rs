@@ -275,9 +275,9 @@ fn a_waiting_calls_timer_is_named_and_the_rest_calls_own_left_out() {
     );
 }
 
-/// A `rest` call that waits counts among the calls that wait, fails when its seat closes,
-/// and is dropped unanswered when cancelled; a seat that does not exist and a wait out of range
-/// are refused.
+/// A `rest` call that waits counts among the calls that wait, and what it reserves for its
+/// answer among what they reserve; it fails when its seat closes, and is dropped unanswered when
+/// cancelled; a seat that does not exist and a wait out of range are refused.
 #[test]
 fn a_rest_call_waits_as_the_others_do() {
     let mut mcp = Mcp::new(ClockMode::Real);
@@ -313,6 +313,8 @@ fn a_rest_call_waits_as_the_others_do() {
         assert_eq!(refused["isError"], json!(true), "{bad}: {refused}");
     }
 
+    // What they reserve, 1 MiB each, fills the 32 MiB that may be before 64 wait: those past
+    // it are refused, and the next `rest` or `windows` too.
     let seat = small_seat(&mut mcp);
     for id in 0..yuna::mcp::MAX_WAITING_CALLS as u64 {
         send_rest(
@@ -321,7 +323,23 @@ fn a_rest_call_waits_as_the_others_do() {
             json!({"seat": seat, "wait_ms": 10_000}),
         );
     }
-    assert_eq!(mcp.replies(), Vec::<Value>::new());
+    let past = mcp.replies();
+    assert_eq!(
+        yuna::mcp::MAX_WAITING_CALLS - past.len(),
+        31,
+        "{past:.300?}"
+    );
+    for reply in &past {
+        assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
+        let reason = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            reason.contains(&format!("past the {} ", yuna::mcp::MAX_PROMISED))
+                && reason.contains(" by 31 calls that wait and 0 by 0 answers not read yet"),
+            "{reason}"
+        );
+    }
     let refused = mcp.call("rest", json!({"wait_ms": 10_000}));
     assert_eq!(refused["isError"], json!(true), "{refused}");
     let refused = mcp.call(

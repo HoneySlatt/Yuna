@@ -23,6 +23,7 @@ fn tree_call(key: u64) -> TreeCall {
         key,
         id: json!(1),
         revision: Revision::Modern,
+        reserved: 0,
         seat: SeatId(2),
         window: None,
         pid: None,
@@ -442,7 +443,7 @@ impl Bus {
                 outcome
                     .answers
                     .into_iter()
-                    .map(|(_, revision, result)| result.into_result(revision)),
+                    .map(|answer| answer.result.into_result(answer.revision)),
             );
         }
         for program in programs.iter_mut() {
@@ -483,7 +484,7 @@ impl Bus {
         };
         if let Some(failed) =
             self.accessibility
-                .call(&json!(1), Revision::Modern, call, &self.compositor)
+                .call(&json!(1), Revision::Modern, 0, call, &self.compositor)
         {
             return failed.into_result(Revision::Modern);
         }

@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
 use yuna::mcp::{
-    DEFAULT_CLIPBOARD_BYTES, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES, MAX_WAITING_CALLS,
+    DEFAULT_CLIPBOARD_BYTES, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES, MAX_PROMISED,
+    MAX_TEXT_REPLY, MAX_WAITING_CALLS,
 };
 use yuna::{
     CLIPBOARD_TIMEOUT, ClockMode, Compositor, Config, MAX_CLIPBOARD_WRITES, X11Display,
@@ -59,7 +60,7 @@ fn light_seat(mcp: &mut Mcp) -> u64 {
 }
 
 /// A Wayland program of `seat` whose window has the seat's keyboard, its client told so.
-fn focused_client(mcp: &mut Mcp, seat: u64) -> SelectionClient {
+pub(crate) fn focused_client(mcp: &mut Mcp, seat: u64) -> SelectionClient {
     let compositor = mcp.server.compositor();
     let mut wl = SelectionClient::connect_to(compositor, SeatId(seat));
     let window = wl.client.open_window(compositor);
@@ -582,9 +583,12 @@ fn closing_the_seat_fails_a_waiting_get() {
     );
 }
 
-/// A `get` that waits counts among the 64 calls that may wait: with 63 `windows` calls, the
-/// next call that would wait is refused; once the `get` is cancelled, it is never answered, and
-/// one more call may wait.
+/// A `get` that waits counts among the 64 calls that may wait, with `windows`', `events`' and
+/// `rest`'s: with 10 waits of each, 33 `get`s of one byte and one more `get`, which reserve little
+/// enough for 64 to wait within the 32 MiB that may be reserved (ADR-0179), the next call that
+/// would wait, of each of those tools, is refused for the count alone, what it would reserve
+/// fitting; once the `get` is cancelled, it is never answered, and one more call may wait.
+/// `accessibility` and `spawn` pass the same check, but need `yuna mcp`'s programs.
 #[test]
 fn a_waiting_get_counts_among_the_waiting_calls_and_is_cancelled() {
     let mut mcp = Mcp::new(ClockMode::Real);
@@ -592,48 +596,78 @@ fn a_waiting_get_counts_among_the_waiting_calls_and_is_cancelled() {
     let mut wl = focused_client(&mut mcp, seat);
     let source = wl.set_clipboard(&[TEXT], wl.enter_serial());
     wl.roundtrip(mcp.server.compositor());
-    let windows = |id: u64| {
+    // Waits that nothing answers within the story: no window opens, and `rest` counts its time.
+    let waits = [
+        (
+            "windows",
+            json!({"seat": seat, "app_id": "none", "wait_ms": 30_000}),
+        ),
+        (
+            "events",
+            json!({"seat": seat, "kinds": ["window_opened"], "wait_ms": 30_000}),
+        ),
+        ("rest", json!({"seat": seat, "wait_ms": 30_000})),
+    ];
+    let request = |id: u64, (name, arguments): &(&str, Value)| {
         json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-               "params": modern(json!({"name": "windows",
-                                       "arguments": {"seat": seat, "app_id": "none",
-                                                     "wait_ms": 30_000}}))})
+               "params": modern(json!({"name": name, "arguments": arguments}))})
     };
-    for _ in 1..MAX_WAITING_CALLS {
-        mcp.send(&windows(fresh_id()));
+    let each = 10;
+    for wait in &waits {
+        for _ in 0..each {
+            mcp.send(&request(fresh_id(), wait));
+        }
+    }
+    let small_gets = MAX_WAITING_CALLS - waits.len() * each - 1;
+    for _ in 0..small_gets {
+        send_clipboard(
+            &mut mcp,
+            json!({"action": "get", "seat": seat, "max_bytes": 1}),
+        );
     }
     let get = send_clipboard(&mut mcp, json!({"action": "get", "seat": seat}));
     let deadline = Instant::now() + PATIENCE;
     let mut held = Vec::new();
-    while held.is_empty() {
+    while held.len() <= small_gets {
         assert!(Instant::now() < deadline, "the program is never asked");
         assert_eq!(mcp.replies(), Vec::<Value>::new(), "all wait");
         wl.read_events();
         held.extend(wl.take_sent(source));
     }
-    let refused = mcp.call(
-        "windows",
-        json!({"seat": seat, "app_id": "none", "wait_ms": 1}),
+    // A wait's 1 MiB would fit what is reserved: the count alone refuses.
+    let promised = mcp.server.promised();
+    assert!(
+        promised + MAX_TEXT_REPLY + 1_000 <= MAX_PROMISED,
+        "{promised}"
     );
     let full = json!(format!("{MAX_WAITING_CALLS} calls wait already"));
-    assert_eq!(refused["isError"], json!(true), "{refused}");
-    assert_eq!(refused["content"][0]["text"], full);
+    for (name, arguments) in &waits {
+        let refused = mcp.call(name, arguments.clone());
+        assert_eq!(refused["isError"], json!(true), "{name}: {refused}");
+        assert_eq!(refused["content"][0]["text"], full, "{name}");
+    }
     let another_get = mcp.call("clipboard", json!({"action": "get", "seat": seat}));
     assert_eq!(another_get["isError"], json!(true), "{another_get}");
     assert_eq!(another_get["content"][0]["text"], full);
+    assert_eq!(
+        mcp.server.promised(),
+        promised,
+        "a call refused reserves nothing"
+    );
 
     mcp.send(
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
                      "params": {"requestId": get, "reason": "the test"}}),
     );
-    let waits = fresh_id();
-    mcp.send(&windows(waits));
+    let new_wait = fresh_id();
+    mcp.send(&request(new_wait, &waits[0]));
     let until = Instant::now() + Duration::from_millis(200);
     while Instant::now() < until {
         let replies = mcp.replies();
         assert!(
             replies
                 .iter()
-                .all(|r| r["id"] != json!(get) && r["id"] != json!(waits)),
+                .all(|r| r["id"] != json!(get) && r["id"] != json!(new_wait)),
             "the cancelled get is never answered, and the new call waits: {replies:?}"
         );
         thread::sleep(Duration::from_millis(5));

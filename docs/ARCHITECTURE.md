@@ -879,10 +879,15 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   own module.
 - **Calls that wait**, `windows`, `events`, `rest`, `clipboard get`, `accessibility` and a
   `spawn` waiting for its seat's bus, are answered from a later round or when their time is up,
-  on real time, `MAX_WAIT` at most. `MAX_WAITING_CALLS` wait at once. `notifications/cancelled`
-  drops one, and a seat's closing fails those on it
+  on real time, `MAX_WAIT` at most. `MAX_WAITING_CALLS` wait at once. Each reserves, at its
+  start, its answer's worst size in bytes, kept in its own record; a call whose reservation would
+  take what the calls waiting and the answers held reserve past `MAX_PROMISED` (32 MiB) is
+  refused, a seat's closing never
+  ([`mcp/tools/reservations.rs`](../crates/yuna/src/mcp/tools/reservations.rs),
+  [ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
+  `notifications/cancelled` drops one, and a seat's closing fails those on it
   ([`mcp/waits.rs`](../crates/yuna/src/mcp/waits.rs)). A capture waits for its frame, its encoder
-  and its frame's boundary.
+  and its frame's boundary; the encoders and one more capture are busy at once at most.
 - **Programs** ([`mcp/programs/`](../crates/yuna/src/mcp/programs/mod.rs)). Each program `spawn`
   starts gets an environment of its own (`environment.rs`), its seat's *throwaway home*
   (`homes.rs`, [ADR-0105](adr/0105-an-agents-programs-on-a-throwaway-home.md)) and a log of its
@@ -939,8 +944,11 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   with the processes it found, as Yuna sees them; the seat's home goes. A process belongs to a seat by its init alone: `YUNA_SEAT`
   is given to each program and never read back.
 - **Bounds.** A line over `MAX_LINE` ends the connection, in the framing the IPC socket shares
-  (`ipc/lines.rs`). While `MAX_QUEUED_OUTPUT` of replies wait, no further request is read, and a
-  waiting call's answer is held until the client reads. `windows` gives pages of
+  (`ipc/lines.rs`). A reply's line takes `MAX_REPLY` (7 MiB) at most, and a reply that lists
+  records stops at 1 MiB of text and says where to read on
+  ([`mcp/tools/bounds.rs`](../crates/yuna/src/mcp/tools/bounds.rs)). While `MAX_QUEUED_OUTPUT` of
+  replies wait, no further request is read, and a waiting call's answer is held, as its line,
+  until the client reads. `windows` gives pages of
   `mcp::MAX_WINDOWS_PER_PAGE` (128) windows when asked, by window id; the socket's pages hold
   `ipc::MAX_WINDOWS_PER_PAGE` (1,024). What an agent may ask is bounded
   ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md),

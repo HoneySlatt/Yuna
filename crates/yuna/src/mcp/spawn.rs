@@ -22,7 +22,7 @@ use super::Server;
 use super::accessibility::{BusState, Outcome};
 use super::programs::{self, END_GRACE, KILL_WAIT, Programs, Start, THROTTLE};
 use super::protocol::Revision;
-use super::tools::{self, AccessibilityCall, MAX_WAITING_CALLS, SpawnCall, ToolResult};
+use super::tools::{self, AccessibilityCall, SpawnCall, ToolResult};
 use crate::rest::{Source, Wake, insert_source};
 use crate::state::OWNER_SEAT;
 
@@ -31,6 +31,8 @@ use crate::state::OWNER_SEAT;
 pub(super) struct SpawnWait {
     pub(super) id: Value,
     revision: Revision,
+    /// The bytes reserved for its answer's line ([`tools::spawn_reservation`]).
+    pub(super) reserved: usize,
     seat: SeatId,
     start: Start,
 }
@@ -100,11 +102,10 @@ impl Server {
             )));
         }
         // Refused before a bus starts for it.
-        if self.waiting_calls() >= MAX_WAITING_CALLS {
-            return Some(ToolResult::failed(format!(
-                "{MAX_WAITING_CALLS} calls wait already"
-            )));
-        }
+        let reserved = match self.reserve_waiting(tools::spawn_reservation(id)) {
+            Ok(reserved) => reserved,
+            Err(refused) => return Some(refused),
+        };
         if state == BusState::Absent {
             let folder = programs.accessibility_folder(seat);
             let environment = programs::daemon_environment(std::env::vars_os(), seat);
@@ -117,6 +118,7 @@ impl Server {
         self.spawn_waits.push(SpawnWait {
             id: id.clone(),
             revision,
+            reserved,
             seat,
             start,
         });
@@ -142,8 +144,8 @@ impl Server {
     /// Answers what the accessibility buses and calls did this round: the programs waiting for a
     /// bus that became ready are started, those of a bus that ended fail.
     pub(super) fn take_accessibility(&mut self, outcome: Outcome) {
-        for (id, revision, result) in outcome.answers {
-            self.answer_waited(id, revision, result);
+        for answer in outcome.answers {
+            self.answer_waited(answer.id, answer.revision, answer.reserved, answer.result);
         }
         for seat in outcome.ready {
             let BusState::Ready(address) = self.accessibility.bus_state(seat) else {
@@ -158,7 +160,7 @@ impl Server {
                 let mut wait = self.spawn_waits.remove(index);
                 wait.start.accessibility = Some(address.clone());
                 let result = self.start_program(seat, wait.start);
-                self.answer_waited(wait.id, wait.revision, result);
+                self.answer_waited(wait.id, wait.revision, wait.reserved, result);
             }
         }
         for (seat, reason) in outcome.ended {
@@ -176,7 +178,7 @@ impl Server {
             }
             let wait = self.spawn_waits.remove(index);
             let result = ToolResult::failed(reason);
-            self.answer_waited(wait.id, wait.revision, result);
+            self.answer_waited(wait.id, wait.revision, wait.reserved, result);
         }
     }
 
@@ -199,13 +201,12 @@ impl Server {
                 "this Yuna starts no program: run `yuna mcp`",
             ));
         }
-        if self.waiting_calls() >= MAX_WAITING_CALLS {
-            return Some(ToolResult::failed(format!(
-                "{MAX_WAITING_CALLS} calls wait already"
-            )));
-        }
+        let reserved = match self.reserve_waiting(tools::listing_reservation(id)) {
+            Ok(reserved) => reserved,
+            Err(refused) => return Some(refused),
+        };
         self.accessibility
-            .call(id, revision, call, &self.compositor)
+            .call(id, revision, reserved, call, &self.compositor)
     }
 
     /// `spawn`'s list, stop, and start without accessibility: answered now.

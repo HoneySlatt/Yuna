@@ -275,15 +275,28 @@ impl Yuna {
     /// Calls a tool in 2026-07-28 and returns its result, its JSON parsed under `json`.
     fn call(&mut self, tool: &str, arguments: Value) -> Value {
         let id = self.send(tool, arguments);
+        let reply = self.reply_to(id, tool);
+        tool_result::with_json(reply["result"].clone())
+    }
+
+    /// Sends `message`, a JSON-RPC message the test writes whole, as one line.
+    fn send_message(&mut self, message: &Value) {
+        let input = self.input.as_mut().expect("its input is open");
+        writeln!(input, "{message}").expect("the message is sent");
+    }
+
+    /// Waits for the reply to request `id`, `what`, for [`PATIENCE`] at most, and returns it;
+    /// the replies to other requests that come meanwhile are dropped.
+    fn reply_to(&mut self, id: u64, what: &str) -> Value {
         let until = Instant::now() + PATIENCE;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             let reply = self
                 .replies
                 .recv_timeout(left)
-                .unwrap_or_else(|_| panic!("no reply to {tool}\n{}", self.log()));
+                .unwrap_or_else(|_| panic!("no reply to {what}\n{}", self.log()));
             if reply["id"] == json!(id) {
-                return tool_result::with_json(reply["result"].clone());
+                return reply;
             }
         }
     }
@@ -1384,6 +1397,166 @@ fn a_program_list_of_long_commands_stays_under_the_bound() {
         );
         assert_eq!(program["command"], json!(["true", "\u{1}".repeat(4_090)]));
     }
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// The client's identity is logged once, at the first request that carries one with a name,
+/// `initialize`'s `clientInfo` here: its name and version, each cut to 128 bytes and escaped, so
+/// that a client's text cannot forge a line of Yuna's log, and the revision the request names.
+/// Earlier requests whose identity has no name, or an empty one, log nothing and do not stop it;
+/// a later request that carries another, in 2026-07-28's `_meta`, logs nothing more.
+#[test]
+fn the_clients_identity_is_logged_once_cut_and_escaped() {
+    let mut yuna = Yuna::start_without_seat("client-identity");
+    for (id, nameless) in [
+        (98, json!({"version": "0.9-nameless"})),
+        (99, json!({"name": "", "version": "0.9-empty"})),
+    ] {
+        yuna.send_message(
+            &json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": nameless,
+                },
+            }}),
+        );
+        yuna.reply_to(id, "tools/list");
+    }
+    let name = format!("agent\n INFO yuna: forged {}", "n".repeat(300));
+    let version = "1.2.3\u{1b}[31m";
+    yuna.send_message(
+        &json!({"jsonrpc": "2.0", "id": 100, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": name, "version": version},
+        }}),
+    );
+    let initialized = yuna.reply_to(100, "initialize");
+    assert_eq!(
+        initialized["result"]["protocolVersion"],
+        json!("2025-11-25")
+    );
+    yuna.send_message(
+        &json!({"jsonrpc": "2.0", "id": 101, "method": "tools/list", "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {"name": "second-client", "version": "9"},
+            },
+        }}),
+    );
+    yuna.reply_to(101, "tools/list");
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+    let log = yuna.log();
+    let told: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("the MCP client"))
+        .collect();
+    assert_eq!(told.len(), 1, "{log}");
+    let line = told[0];
+    assert!(line.contains(&format!("{:?}", &name[..128])), "{line}");
+    assert!(!line.contains(&format!("{:?}", &name[..129])), "{line}");
+    assert!(line.contains(&format!("{version:?}")), "{line}");
+    assert!(line.contains("\"2025-06-18\""), "{line}");
+    assert!(!line.contains('\u{1b}'), "escaped: {line:?}");
+    // Its newline escaped, the forged line stays inside the identity's.
+    let forged: Vec<&str> = log.lines().filter(|line| line.contains("forged")).collect();
+    assert_eq!(forged, [line], "{log}");
+    assert!(!log.contains("second-client"), "{log}");
+    assert!(!log.contains("0.9-"), "{log}");
+}
+
+/// What a call refused past the 32 MiB that may be reserved says Yuna holds for its client's
+/// calls, as `Server::promised` counts it, and how many calls that wait reserve it.
+fn taken(refused: &Value) -> (usize, usize) {
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    let reason = refused["content"][0]["text"].as_str().unwrap_or_default();
+    let number_before = |marker: &str| -> usize {
+        let end = reason
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker:?} in {reason}"));
+        let digits = reason[..end].rsplit(' ').next().unwrap_or_default();
+        digits
+            .parse()
+            .unwrap_or_else(|_| panic!("{digits:?} before {marker:?} in {reason}"))
+    };
+    (
+        number_before(" are taken"),
+        number_before(" calls that wait"),
+    )
+}
+
+/// A seat's closing that waits for its processes is never refused, even when what it reserves
+/// does not fit, and counts among what Yuna holds for its client (ADR-0179). `rest` waits of
+/// every seat fill the 32 MiB that may be reserved: 30 of 1 MiB, then a 31st whose request's id,
+/// a long string, sizes its reservation so that 1,000 bytes are left, less than a closing's
+/// answer alone takes. The calls refused meanwhile tell what is taken, as `Server::promised`
+/// counts it. The seat closes all the same, its program ignoring SIGTERM making it wait;
+/// meanwhile a call is refused with 32 calls counted, the closing among them, its reservation
+/// taking what is held past 32 MiB. The closing is answered once its program is killed, and gives
+/// its reservation back.
+#[test]
+fn a_seats_closing_is_never_refused_and_counts_among_what_is_reserved() {
+    use yuna::mcp::{MAX_PROMISED, MAX_TEXT_REPLY};
+    let mut yuna = Yuna::start("closing-reserved");
+    let started = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT,
+               "command": ["sh", "-c", "trap '' TERM; sleep 600"]}),
+    );
+    assert_eq!(started["isError"], json!(false), "{started}");
+    let waits: Vec<u64> = (0..30)
+        .map(|_| yuna.send("rest", json!({"wait_ms": 40_000})))
+        .collect();
+    // A capture reserves 5 MB, more than is left: refused, it tells what the waits take.
+    let (thirty, calls) = taken(&yuna.call("capture", json!({"seat": SEAT})));
+    assert_eq!(calls, 30);
+    // Each wait reserves the envelope, its id and 1 MiB.
+    let ids: usize = waits.iter().map(|id| id.to_string().len()).sum();
+    assert_eq!((thirty - ids) % 30, 0, "{thirty}");
+    let envelope = (thirty - ids) / 30 - MAX_TEXT_REPLY;
+    let left = 1_000;
+    let sized = "x".repeat(MAX_PROMISED - thirty - left - envelope - MAX_TEXT_REPLY - 2);
+    yuna.send_message(&json!({
+        "jsonrpc": "2.0", "id": sized, "method": "tools/call",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+            "name": "rest",
+            "arguments": {"wait_ms": 40_000},
+        }
+    }));
+    let (full, calls) = taken(&yuna.call("rest", json!({"wait_ms": 40_000})));
+    assert_eq!((calls, MAX_PROMISED - full), (31, left));
+
+    let asked = Instant::now();
+    let closing = yuna.send("seat", json!({"action": "close", "seat": SEAT}));
+    let (closing_too, calls) = taken(&yuna.call("rest", json!({"wait_ms": 40_000})));
+    assert_eq!(calls, 32);
+    assert!(closing_too > MAX_PROMISED, "{closing_too}");
+    // Its answer at its widest, 65,681 bytes, with the envelope and its id.
+    assert_eq!(
+        closing_too - full,
+        envelope + 65_681 + closing.to_string().len()
+    );
+    let closed = tool_result::with_json(yuna.reply_to(closing, "seat close")["result"].clone());
+    assert_eq!(closed["isError"], json!(false), "{closed}");
+    assert_eq!(closed["json"]["closed"], json!(SEAT));
+    assert!(
+        asked.elapsed() >= yuna::mcp::END_GRACE,
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(
+        taken(&yuna.call("rest", json!({"wait_ms": 40_000}))),
+        (full, 31),
+        "the closing answered gave its reservation back"
+    );
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
 }

@@ -199,7 +199,17 @@ pub(super) struct Outcome {
     /// The seats whose bus ended or could not start, and why.
     pub ended: Vec<(SeatId, String)>,
     /// The calls answered.
-    pub answers: Vec<(Value, Revision, ToolResult)>,
+    pub answers: Vec<Answer>,
+}
+
+/// A call of `accessibility` answered: its request, the revision it speaks, the bytes it
+/// reserved for its answer's line, and its result.
+#[derive(Debug)]
+pub(super) struct Answer {
+    pub id: Value,
+    pub revision: Revision,
+    pub reserved: usize,
+    pub result: ToolResult,
 }
 
 /// A call of `accessibility` until it is answered.
@@ -208,6 +218,8 @@ struct TreeCall {
     key: u64,
     id: Value,
     revision: Revision,
+    /// The bytes reserved for its answer's line (`tools::listing_reservation`).
+    reserved: usize,
     seat: SeatId,
     window: Option<WindowId>,
     pid: Option<i32>,
@@ -304,6 +316,12 @@ impl Accessibility {
     /// How many calls are in flight: they count among the waiting calls.
     pub(super) fn calls_in_flight(&self) -> usize {
         self.calls.len()
+    }
+
+    /// What each call in flight reserved for its answer: they count among what Yuna holds for
+    /// its client.
+    pub(super) fn reservations(&self) -> impl Iterator<Item = usize> + '_ {
+        self.calls.iter().map(|call| call.reserved)
     }
 
     /// Starts `seat`'s bus in `folder`, its daemon with `environment`, its output to what `log`
@@ -430,11 +448,13 @@ impl Accessibility {
         .map_err(|error| error.error.to_string())
     }
 
-    /// Starts a call of `accessibility`: a failure now, or none while it walks or waits.
+    /// Starts a call of `accessibility`, which reserved `reserved` bytes for its answer: a
+    /// failure now, or none while it walks or waits.
     pub(super) fn call(
         &mut self,
         id: &Value,
         revision: Revision,
+        reserved: usize,
         call: AccessibilityCall,
         compositor: &Compositor,
     ) -> Option<ToolResult> {
@@ -522,6 +542,7 @@ impl Accessibility {
             key,
             id: id.clone(),
             revision,
+            reserved,
             seat,
             window,
             pid,
@@ -562,7 +583,7 @@ impl Accessibility {
 
     /// Forgets `seat`'s bus and fails its calls, the seat closing: its daemon is ended among the
     /// seat's processes, its folder removed.
-    pub(super) fn remove_seat(&mut self, seat: SeatId) -> Vec<(Value, Revision, ToolResult)> {
+    pub(super) fn remove_seat(&mut self, seat: SeatId) -> Vec<Answer> {
         if let Some(bus) = self.buses.remove(&seat) {
             self.drop_sources(&bus);
             bus::remove_folder(&bus.files);
@@ -599,7 +620,7 @@ impl Accessibility {
     }
 
     /// Answers the calls of `seat` with `reason`, failed.
-    fn fail_calls(&mut self, seat: SeatId, reason: &str) -> Vec<(Value, Revision, ToolResult)> {
+    fn fail_calls(&mut self, seat: SeatId, reason: &str) -> Vec<Answer> {
         let mut answers = Vec::new();
         let mut index = 0;
         while index < self.calls.len() {
@@ -611,7 +632,12 @@ impl Accessibility {
             if let Some((token, _)) = call.timer {
                 self.handle.remove(token);
             }
-            answers.push((call.id, call.revision, ToolResult::failed(reason)));
+            answers.push(Answer {
+                id: call.id,
+                revision: call.revision,
+                reserved: call.reserved,
+                result: ToolResult::failed(reason),
+            });
         }
         answers
     }
@@ -1079,7 +1105,12 @@ impl Accessibility {
                     if let Some((token, _)) = call.timer {
                         self.handle.remove(token);
                     }
-                    outcome.answers.push((call.id, call.revision, result));
+                    outcome.answers.push(Answer {
+                        id: call.id,
+                        revision: call.revision,
+                        reserved: call.reserved,
+                        result,
+                    });
                 }
                 None => {
                     let changed = self.calls[index].seen != (commits, generation);

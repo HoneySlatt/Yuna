@@ -438,7 +438,10 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   the 7 MiB a reply may take alone
   ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)). The reply is
   then replaced by the backstop's failure, whose message names `colour` among the ways to ask
-  less. Kept: the client makes its own surfaces, and a call without `colour` lists its window.
+  less. A `windows` call that waited reserved 1 MiB for its answer: one such window past it makes
+  the answer pass its reservation, which is replaced by a failure that names `colour` too, and
+  logged as a warning (`tools/reservations.rs`, `reserved_line`). Kept: the client makes its own
+  surfaces, and a call without `colour` lists its window.
 - A seat whose agent forgets it keeps its programs until Yuna stops: there is no lease. Kept: each
   agent's `yuna mcp` ends with its MCP client.
 - A closed seat's programs are forgotten with their logs: an agent reads a log, through
@@ -450,11 +453,11 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   size falls on a character's edge, at the text's end, or at its start for a read of the newest
   bytes ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)). Kept: `from`
   and `to` are byte offsets, which a read from `to` follows without skipping or repeating a byte.
-- Every reply is written by serde_json twice: once counted, for the 7 MiB bound
-  (`tools/bounds.rs`, `line_length`), then into the output queue, which takes a value, not
-  bytes (`ipc/lines.rs`, `OutputQueue::push`, shared with the IPC socket). The count copies
-  nothing; a capture's base64 is scanned twice, some 5 MB. Kept: the queue is the IPC socket's
-  too, out of M2.18b's bounds; one that took the bytes would write each reply once.
+- Every reply is written once, as its line (`tools/bounds.rs`, `bounded_line`;
+  `ToolResult::into_line`), then copied into the output queue (`ipc/lines.rs`,
+  `OutputQueue::push_line`, shared with the IPC socket): a capture's 5 MB once more. Kept: the
+  queue is the IPC socket's too; one that took the line's own buffer when it is empty would save
+  the copy.
 - `spawn list` describes each program's log by its path, in Yuna's `XDG_RUNTIME_DIR`: a folder
   whose path nears Linux's 4 KiB of control characters, the user's own, would make 128
   programs of 4 KiB commands of control characters pass the 7 MiB a reply may take, and
@@ -548,9 +551,14 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   bound, `END_GRACE` + `KILL_WAIT`, as ADR-0080 says.
 - The programs' logs and runtime folders are deleted when Yuna stops: an agent reads them
   before it closes Yuna's input. Kept: they are throwaway by design.
-- The answers of calls that waited, held while 16 MiB of replies wait, are bounded in number, not
-  in bytes: 64 clipboard reads and 16 captures hold about 280 MB at worst (`Server::held`). Paid at
-  Stage 2a, M2.18b (replies bounded, other clients), when replies are bounded in bytes.
+- A call that may wait reserves its answer's worst line when it starts, 1 MiB for a `windows`,
+  `events`, `rest` or `accessibility` wait whose answer most often takes a few KB, so that 31 of
+  them fill the 32 MiB that may be reserved, and a 32nd is refused at once, its reason given, though
+  64 calls may wait; 64 wait only when most reserve little, a `clipboard get` of a few bytes or a
+  `spawn` waiting for its seat's bus
+  ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)). Kept: the owner's
+  choice; agents run a few waits at once, and a reservation that fits each answer exactly would
+  make a call fail or succeed by its timing alone.
 - `clipboard set` takes 256 KiB of text, a quarter of a request's line (`MAX_LINE`, 1 MiB), so
   that any text but control characters fits it once escaped as JSON; a text of control
   characters, 6 bytes each once escaped, may still pass the line, which ends the connection
@@ -559,12 +567,15 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 - `clipboard get` lists a client's first 64 MIME types of 255 bytes at most, those X11 is
   offered: a longer type is not listed, and cannot be named. Kept: these are
   [ADR-0091](adr/0091-the-clipboard-between-x11-and-wayland-who-reads-and-its-bounds.md)'s bounds.
-- `clipboard get`'s data is held whole until it is answered: up to `max_bytes`, 1 MiB, in a
-  buffer that may grow to twice that, for each of the 64 calls that may wait. Paid at Stage 2a,
-  M2.18b (replies bounded, other clients), when replies are bounded in bytes.
+- `clipboard get`'s data is held whole until it is answered: up to `max_bytes`, 1 MiB, and one
+  byte more, in a buffer that never grows past them (`clipboard.rs`, `append_within`). Each read
+  reserves four times `max_bytes` for its answer, so that the reads waiting hold 8 MiB of data at
+  most beside the 32 MiB reserved. Kept: the answer gives the data whole, and is made once it has
+  all come.
 - A `clipboard get` of the agent's own text, answered at once, is refused all the same while 64
-  calls wait: the bound is checked before Yuna knows who holds the selection, so that no program
-  is asked for data in vain. Kept: the bound is checked before any program is asked.
+  calls wait, or while its reservation would pass the 32 MiB reserved: the bounds are checked
+  before Yuna knows who holds the selection, so that no program is asked for data in vain. Kept:
+  the bounds are checked before any program is asked.
 - A `clipboard get` that the X11 bridge refuses, past its 8 transfers, or whose program closes
   its pipe at once, answers empty data, as a paste would: nothing tells a refusal from an empty
   copy. Paid at Stage 2a, M2.14 (selections and text): the X11 bridge moves with the selections.

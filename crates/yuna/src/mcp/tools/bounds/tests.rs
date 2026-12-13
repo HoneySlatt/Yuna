@@ -14,13 +14,18 @@ fn written(value: &Value) -> usize {
     serde_json::to_vec(value).expect("a value serialises").len()
 }
 
+/// A reply's line read back.
+fn read_back(line: &str) -> Value {
+    serde_json::from_str(line).expect("a reply is a JSON line")
+}
+
 /// What the text block of a result holding `json` takes in its reply's line, its quotes apart,
-/// measured: the reply written whole, less the same reply whose text block is empty.
+/// measured: the reply's line, less the same reply's whose text block is empty.
 fn measured_text_block(json: &Value) -> usize {
-    let reply = ToolResult::done(json.clone()).into_reply(json!(1), Revision::Modern);
-    let mut empty = reply.clone();
+    let line = ToolResult::done(json.clone()).into_line(json!(1), Revision::Modern);
+    let mut empty = read_back(&line);
     empty["result"]["content"][0]["text"] = json!("");
-    written(&reply) - written(&empty)
+    line.len() - written(&empty)
 }
 
 /// What `text` takes in the line as a string of a result's JSON, its quotes apart, measured:
@@ -194,12 +199,15 @@ fn a_reply_at_the_bound_goes_and_one_byte_more_is_replaced_by_a_failure() {
         (Revision::Legacy, 0),
         (Revision::Legacy, 1),
     ] {
-        let empty =
-            line_length(&ToolResult::done(json!({ "a": "" })).into_reply(id.clone(), revision));
+        let empty = ToolResult::done(json!({ "a": "" }))
+            .into_line(id.clone(), revision)
+            .len()
+            + 1;
         let filler = "x".repeat(MAX_REPLY - empty + extra);
-        let reply = ToolResult::done(json!({ "a": filler })).into_reply(id.clone(), revision);
+        let line = ToolResult::done(json!({ "a": filler })).into_line(id.clone(), revision);
+        let reply = read_back(&line);
         if extra == 0 {
-            assert_eq!(line_length(&reply), MAX_REPLY);
+            assert_eq!(line.len() + 1, MAX_REPLY);
             assert_eq!(reply["result"]["isError"], json!(false));
             continue;
         }
@@ -218,11 +226,13 @@ fn a_reply_at_the_bound_goes_and_one_byte_more_is_replaced_by_a_failure() {
             text.contains("max_bytes") && text.contains("limit"),
             "{text}"
         );
-        assert!(line_length(&reply) < 1_000, "{}", line_length(&reply));
+        assert!(line.len() + 1 < 1_000, "{}", line.len() + 1);
     }
     // An image past it, too: the failure has none.
-    let image = ToolResult::done_with_image(json!({}), "A".repeat(MAX_REPLY))
-        .into_reply(json!(3), Revision::Modern);
+    let image = read_back(
+        &ToolResult::done_with_image(json!({}), "A".repeat(MAX_REPLY))
+            .into_line(json!(3), Revision::Modern),
+    );
     assert_eq!(image["result"]["isError"], json!(true));
     assert_eq!(image["result"]["content"].as_array().map(Vec::len), Some(1));
 }
@@ -235,16 +245,17 @@ fn an_error_past_the_bound_is_replaced_by_a_short_one_of_its_id_and_code() {
         data: Some(json!(["x"])),
     };
     let id = json!(9);
-    let reply = bounded_reply(protocol::error_response(id.clone(), &huge));
+    let line = bounded_line(protocol::error_response(id.clone(), &huge));
+    let reply = read_back(&line);
     assert_eq!(reply["id"], id);
     assert_eq!(reply["error"]["code"], json!(INVALID_PARAMS));
     assert!(reply["error"].get("data").is_none(), "{reply}");
     let message = reply["error"]["message"].as_str().expect("a message");
     assert!(message.contains(&MAX_REPLY.to_string()), "{message}");
-    assert!(line_length(&reply) < 1_000);
+    assert!(line.len() + 1 < 1_000);
     // A result that is not a tool's, past it: -32603.
     let result = protocol::response(json!("r"), json!({ "tools": "y".repeat(MAX_REPLY) }));
-    let replaced = bounded_reply(result);
+    let replaced = read_back(&bounded_line(result));
     assert_eq!(
         (replaced["id"].clone(), replaced["error"]["code"].clone()),
         (json!("r"), json!(protocol::INTERNAL_ERROR))
@@ -258,7 +269,9 @@ fn an_error_past_the_bound_is_replaced_by_a_short_one_of_its_id_and_code() {
             data: None,
         },
     );
-    assert_eq!(bounded_reply(small.clone()), small);
+    assert_eq!(bounded_line(small.clone()), small.to_string());
+    // The line is serde_json's own, which the count of a value follows.
+    assert_eq!(json_length(&small), written(&small));
 }
 
 #[test]

@@ -65,6 +65,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   only with the `parity-canary` feature, which no shipped build has.
 - **Capture mapping**: how a capture's image maps to its output's logical coordinates: the
   logical point of its top-left corner, and the logical units one pixel covers.
+- **Captures in flight** (MCP): the captures `yuna mcp` has started and not yet encoded, waiting
+  for their frame or their encoder, or encoding; one more than the encoders it runs at once, at
+  most ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - **Case** (bench): one compositor, one configuration and one scenario, the unit the rivals'
   bench runs, measures and refuses.
 - **Column**: in scrolling columns, windows stacked from top to bottom that are asked one width;
@@ -336,6 +339,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Program** (MCP): a process an agent started through `spawn`, with its log; what it starts in
   turn, its **tree**, stays under its *guardian*, a **subreaper**, in its *seat's init*, and ends
   with its seat and with Yuna.
+- **Promised** (MCP): what `yuna mcp` holds or may hold for its client: the *reservations* of the
+  calls waiting and the answers held, as their lines' bytes; 32 MiB at most ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - **Protocol module**: Yuna's own handler of one protocol, owning its objects and its records of
   surfaces: today colour management and the X11 shell ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **Protocol revision**: the IPC socket's number for its contract, given by `version`, raised
@@ -358,6 +363,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Refresh boundary**: the moment an output could start showing a new frame; a virtual output's
   come every `1 / rate` seconds of Yuna's clock ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)).
   A VRR output has none: its panel starts a refresh when a frame is ready, within its range.
+- **Reservation** (MCP): the bytes a call that may wait sets aside at its start for its answer's
+  line at its worst, its request's id included; kept in the call's own record until it is
+  answered or dropped ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - **Refused** (bench): said of a case whose sandbox broke its rules, or whose scene was not the
   scenario's (mpv not fullscreen): the bench stops it and measures nothing. A refusal is not a
   failure.

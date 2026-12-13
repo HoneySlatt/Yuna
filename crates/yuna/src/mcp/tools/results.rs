@@ -17,9 +17,7 @@ use yuna_process::Containment;
 use yuna_types::{SeatId, WindowId};
 
 use super::arguments::Button;
-use super::bounds::{
-    MAX_REPLY, MAX_TEXT_REPLY, TextBudget, line_length, text_block_cost, too_long,
-};
+use super::bounds::{MAX_REPLY, MAX_TEXT_REPLY, TextBudget, text_block_cost, too_long};
 use crate::colour::SurfaceColourDescription;
 use crate::colour::description::Chromaticities;
 use crate::compositor::WindowDescription;
@@ -71,16 +69,18 @@ impl ToolResult {
         }
     }
 
-    /// The JSON-RPC reply to request `id` that gives it, shaped for `revision`: how every
-    /// tool's result is queued. One whose line would pass [`MAX_REPLY`] is replaced by a failure
-    /// that gives its size, the bound and how to ask less: the backstop, which Yuna's own tools,
-    /// their replies bounded by construction, reach only in the cases `docs/debt.md` names
+    /// The JSON-RPC reply line to request `id` that gives it, shaped for `revision`, its newline
+    /// apart: how every tool's result is queued, written once. One whose line would pass
+    /// [`MAX_REPLY`] is replaced by a failure that gives its size, the bound and how to ask less:
+    /// the backstop, which Yuna's own tools, their replies bounded by construction, reach only in
+    /// the cases `docs/debt.md` names
     /// ([ADR-0179](../../../../../docs/adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
-    pub fn into_reply(self, id: Value, revision: Revision) -> Value {
+    pub fn into_line(self, id: Value, revision: Revision) -> String {
         let reply = protocol::response(id, self.into_result(revision));
-        let length = line_length(&reply);
+        let line = reply.to_string();
+        let length = line.len() + 1;
         if length <= MAX_REPLY {
-            return reply;
+            return line;
         }
         tracing::error!(
             bytes = length,
@@ -88,7 +88,7 @@ impl ToolResult {
             "a tool's reply passes the bound: replaced by a failure"
         );
         let failure = ToolResult::failed(too_long(length));
-        protocol::response(reply["id"].clone(), failure.into_result(revision))
+        protocol::response(reply["id"].clone(), failure.into_result(revision)).to_string()
     }
 
     /// `tools/call`'s result, shaped for `revision`.
@@ -102,6 +102,27 @@ impl ToolResult {
         body.insert("isError".to_owned(), json!(self.failed));
         protocol::result(revision, body)
     }
+}
+
+/// The bytes a tool's reply line takes beside its request's id and its blocks' contents, its
+/// newline included, at its widest: of either revision, 2026-07-28 adding `resultType` and the
+/// server's identity; a result or a failure, `false` one byte longer than `true`; with an image
+/// block when `image`. Measured on the line itself, so that it follows the reply's shape.
+pub fn reply_envelope(image: bool) -> usize {
+    let mut widest = 0;
+    for revision in [Revision::Modern, Revision::Legacy] {
+        for failed in [false, true] {
+            let empty = ToolResult {
+                text: String::new(),
+                image: image.then(String::new),
+                failed,
+            };
+            // Its id, 0, takes one byte, and its newline one more.
+            let line = empty.into_line(json!(0), revision);
+            widest = widest.max(line.len());
+        }
+    }
+    widest
 }
 
 /// A window, as the tools give it, the IPC socket's shape (ADR-0180); with `colours`, those its
@@ -467,15 +488,29 @@ pub fn rest_json(
 
 /// What `events` answers: the events read, the cursor to give next, the events the log dropped
 /// after the cursor, and, when its wait ran out, `timed_out`.
+///
+/// Its events stop before the one that would take its text block past [`MAX_TEXT_REPLY`], its
+/// first always given ([`TextBudget`]), and `next` is then the last event given, as when the
+/// read's own limit of events cuts it: reading on from `next` gives every event once. An event
+/// whose texts are all control characters costs some 7.3 KB in the line, so that the 256 events
+/// of a read may pass 1 MiB.
 pub fn events_json(reading: &Reading<'_>, timed_out: bool) -> Value {
-    let mut answer = json!({
-        "events": reading.events.iter().map(|event| event.value()).collect::<Vec<Value>>(),
-        "next": reading.next,
-        "missed": reading.missed,
-    });
+    let mut answer = json!({ "events": [], "next": reading.next, "missed": reading.missed });
     if timed_out {
         answer["timed_out"] = json!(true);
     }
+    // The answer with no event, its numbers at their widest: what each event adds to.
+    let mut widest = answer.clone();
+    widest["next"] = json!(u64::MAX);
+    widest["missed"] = json!(u64::MAX);
+    let mut budget = TextBudget::new(text_block_cost(&widest));
+    let (given, left_out) = budget.take_list(reading.events.iter().map(|event| event.value()));
+    if left_out > 0
+        && let Some(last) = reading.events[..given.len()].last()
+    {
+        answer["next"] = json!(last.seq);
+    }
+    answer["events"] = Value::Array(given);
     answer
 }
 

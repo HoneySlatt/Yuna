@@ -43,19 +43,22 @@ The owner chose, on 2026-12-13, with the details a challenge of the design added
   whole length as `command_bytes`; a seat's closing's pid lists at 4,096 each, with their counts.
 - **A call that may wait reserves its reply's worst size at its start**, the request's id
   included: a capture its image's bound, a `clipboard get` four times `max_bytes` with its list of
-  types, a wait for windows, events, rest or accessibility 1 MiB. The reservations of the calls
+  types, a wait for windows, events, rest or accessibility 1 MiB, a `spawn` waiting for its
+  seat's bus a program's description at its widest, a closing its capped reply. The reservations of the calls
   waiting and the answers held, kept as the bytes of their lines, take **32 MiB** at most; a call
   whose reservation would pass it is refused at once, with the reason.
   - Each waiting call holds its reservation in its own record; the sum is taken over the records
     when a call starts, so that a call ended by any path gives its reservation back.
   - An answer is serialized once, when it is ready, and checked against its reservation.
 - **A seat's closing is never refused**: once its seat is gone, a refusal would leave its
-  programs without their last SIGKILL. Its capped reply counts in the sum but is not limited by
-  it; 16 closings at most take about 1 MiB more.
+  programs without their last SIGKILL. Its capped reply, about 64 KiB, counts in the sum but is
+  not limited by it. A closed seat frees its slot at once, so closings are bounded by the
+  program trees they wait for, 64 at most (`MAX_RUNNING`), about 4 MiB, and those that wait only
+  for a daemon by their 3 s.
 - **The captures copied or encoding are bounded on their own**, by the encoders Yuna runs at
   once and one more, so that frames waiting for an encoder no longer grow with the outputs.
 
-The worst Yuna holds for its client is then about 16 + 7 + 32 + 1 MiB, against 280 MB.
+The worst Yuna holds for its client is then about 16 + 7 + 32 + 4 MiB, 59 MiB, against 280 MB.
 
 ## Alternatives considered
 
@@ -72,9 +75,9 @@ The worst Yuna holds for its client is then about 16 + 7 + 32 + 1 MiB, against 2
 
 - A reply never closes Codex's connection, and the memory held for a client that does not read
   is bounded in bytes.
-- A client that reads may be refused a call while 32 MiB are reserved: about six captures, or 32
+- A client that reads may be refused a call while 32 MiB are reserved: about six captures, or 31
   waits, at once. Agents run a few.
 - `windows` without a page may now give `next`; `spawn`'s program carries `command_bytes`; a
   closing carries its counts: changes users see, in the changelog.
-- `events` is cut by bytes once the IPC's event log, being changed beside this milestone, has
-  settled; until then its reply is bounded by its 256 events, under 2 MiB.
+- `events` is cut by bytes as `windows` is, its `next` the last event given.
+- A capture is refused while the encoders and one more capture are busy, with its own reason.

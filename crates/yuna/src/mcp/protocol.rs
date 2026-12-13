@@ -32,6 +32,12 @@ const PROTOCOL_VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const CLIENT_CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 /// `_meta`'s key for the server's identity, in every 2026-07-28 result.
 const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
+/// `_meta`'s key for the client's identity, which a 2026-07-28 request may carry.
+const CLIENT_INFO_KEY: &str = "io.modelcontextprotocol/clientInfo";
+
+/// The most bytes of each text of a client's identity that Yuna logs: a name, a version and a
+/// revision are a few dozen bytes; a client's text past this is cut.
+const MAX_IDENTITY_TEXT: usize = 128;
 
 /// How long a client may keep the list of tools, or the discovery result, before asking again:
 /// an hour, as the specification's example. Neither changes while Yuna runs.
@@ -279,6 +285,46 @@ fn read_tool_call(params: &Map<String, Value>) -> Result<Call, RpcError> {
     Ok(Call::Tool {
         name: name.to_owned(),
         arguments,
+    })
+}
+
+/// The client's identity, as a request gives it, for Yuna's log: its name, never empty, its
+/// version and the revision the request names, each cut to [`MAX_IDENTITY_TEXT`] bytes at a
+/// character's edge; a version or a revision that is not a string is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientIdentity {
+    pub name: String,
+    pub version: String,
+    pub revision: String,
+}
+
+/// The client's identity, when request `method` carries it: in 2026-07-28, `_meta`'s
+/// `io.modelcontextprotocol/clientInfo`, with `_meta`'s revision; in `initialize`,
+/// `clientInfo`, with the `protocolVersion` the client asks. None when the request carries no
+/// identity, one that is not an object, or one whose `name` is not a string of one character at
+/// least, which names no client: a later request may still name it.
+pub fn client_identity(method: &str, params: &Map<String, Value>) -> Option<ClientIdentity> {
+    let meta = params.get("_meta").and_then(Value::as_object);
+    let (info, revision) = match meta.and_then(|meta| meta.get(CLIENT_INFO_KEY)) {
+        Some(info) => (info, meta.and_then(|meta| meta.get(PROTOCOL_VERSION_KEY))),
+        None if method == "initialize" => {
+            (params.get("clientInfo")?, params.get("protocolVersion"))
+        }
+        None => return None,
+    };
+    let info = info.as_object()?;
+    let text = |value: Option<&Value>| {
+        let text = value.and_then(Value::as_str).unwrap_or_default();
+        text[..text.floor_char_boundary(MAX_IDENTITY_TEXT)].to_owned()
+    };
+    let name = text(info.get("name"));
+    if name.is_empty() {
+        return None;
+    }
+    Some(ClientIdentity {
+        name,
+        version: text(info.get("version")),
+        revision: text(revision),
     })
 }
 
@@ -579,6 +625,59 @@ mod tests {
         assert_eq!(discover["supportedVersions"], json!([MODERN_REVISION]));
         assert_eq!(discover["capabilities"], json!({"tools": {}}));
         assert_eq!(discover["resultType"], json!("complete"));
+    }
+
+    /// The client's identity comes from `initialize`'s `clientInfo` or 2026-07-28's `_meta`,
+    /// with the revision the request names, each text cut to 128 bytes at a character's edge;
+    /// one without a name, a string of one character at least, is none.
+    #[test]
+    fn a_clients_identity_is_read_from_either_revision_and_cut() {
+        let params = |value: Value| value.as_object().cloned().unwrap_or_default();
+        let initialize = params(json!({
+            "protocolVersion": "2025-06-18",
+            "clientInfo": {"name": "claude-code", "version": "2.1.318"},
+        }));
+        assert_eq!(
+            client_identity("initialize", &initialize),
+            Some(ClientIdentity {
+                name: "claude-code".to_owned(),
+                version: "2.1.318".to_owned(),
+                revision: "2025-06-18".to_owned(),
+            })
+        );
+        // Only `initialize` carries it outside `_meta`.
+        assert_eq!(client_identity("tools/list", &initialize), None);
+        let nameless = params(json!({
+            "protocolVersion": "2025-06-18",
+            "clientInfo": {"title": "Claude Code", "version": "2.1.318"},
+        }));
+        assert_eq!(client_identity("initialize", &nameless), None);
+        let long = format!("{}é{}", "a".repeat(127), "b".repeat(300));
+        let modern = params(json!({"_meta": {
+            PROTOCOL_VERSION_KEY: MODERN_REVISION,
+            CLIENT_CAPABILITIES_KEY: {},
+            CLIENT_INFO_KEY: {"name": long, "version": 3},
+        }}));
+        let identity = client_identity("tools/call", &modern).expect("an identity");
+        assert_eq!(identity.name, "a".repeat(127), "é would pass 128 bytes");
+        assert_eq!(identity.version, "", "not a string");
+        assert_eq!(identity.revision, MODERN_REVISION);
+        // An identity without a name names no client.
+        for none in [
+            json!({"_meta": {CLIENT_INFO_KEY: "codex"}}),
+            json!({"_meta": {PROTOCOL_VERSION_KEY: MODERN_REVISION}}),
+            json!({}),
+            json!({"_meta": {CLIENT_INFO_KEY: {"version": "1.0"}}}),
+            json!({"_meta": {CLIENT_INFO_KEY: {"name": "", "version": "1.0"}}}),
+            json!({"_meta": {CLIENT_INFO_KEY: {"name": 7, "version": "1.0"}}}),
+            json!({"_meta": {CLIENT_INFO_KEY: {"name": null}}}),
+        ] {
+            assert_eq!(
+                client_identity("tools/list", &params(none.clone())),
+                None,
+                "{none}"
+            );
+        }
     }
 
     #[test]

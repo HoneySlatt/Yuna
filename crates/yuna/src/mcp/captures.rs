@@ -2,6 +2,13 @@
 //! ([ADR-0034](../../../../docs/adr/0034-captures.md)), and the encoders that make its image on
 //! threads of their own, at most [`encoder_limit`] at once.
 //!
+//! A capture is in flight from its start until its image is made: waiting for its frame, its
+//! frame waiting for an encoder, or encoding. One more than [`encoder_limit`] may be in flight,
+//! so that the frames waiting for an encoder, a whole output's pixels each, are one at most
+//! ([ADR-0179](../../../../docs/adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
+//! A capture reserves its answer's worst line when it starts, its image's base64 at its bound
+//! (`tools::capture_reservation`), and counts among what Yuna holds for its client (`waits.rs`).
+//!
 //! Apart because a capture spans rounds: it waits for its frame, then for its encoder, then for
 //! its frame's boundary. Its neighbours: `image.rs` makes the PNG; `input.rs` maps a point of a
 //! capture's image to its output, for `pointer`; `waits.rs` ends a capture whose frame did not
@@ -30,7 +37,9 @@ pub const RECENT_CAPTURES: usize = 16;
 /// The most captures' images encoded at once, each on a thread of its own with its pixels, about
 /// 33 MB at 4K's physical size; a machine of fewer than five cores encodes fewer
 /// (`encoder_limit`). An encoder is counted when it starts: a capture copied while the limit
-/// runs waits for one to end, and a capture asked meanwhile is refused.
+/// runs waits for one to end, and a capture asked meanwhile is refused. A capture is refused too
+/// while one more than the limit are in flight (`Server::captures_in_flight`): the frames that
+/// wait for an encoder are one at most, whatever the seats.
 pub const MAX_ENCODERS: usize = 4;
 
 /// How many encoders may run at once on a machine of `cores` (unknown: none): the smaller of
@@ -47,6 +56,8 @@ pub(super) struct CaptureWait {
     pub(super) key: u64,
     pub(super) id: Value,
     pub(super) revision: Revision,
+    /// The bytes reserved for its answer's line ([`tools::capture_reservation`]).
+    pub(super) reserved: usize,
     pub(super) seat: SeatId,
     pub(super) ticket: CaptureTicket,
     pub(super) stage: CaptureStage,
@@ -105,9 +116,21 @@ impl Server {
                 seat.0
             )));
         }
+        let in_flight = self.captures_in_flight();
+        if in_flight > self.encoder_limit {
+            return Some(ToolResult::failed(format!(
+                "{in_flight} captures are in flight, waiting for their frame, waiting for an \
+                 encoder or being encoded, one more than this machine encodes at once: wait for \
+                 one to be answered"
+            )));
+        }
         let target = match call.target() {
             Ok(target) => target,
             Err(reason) => return Some(ToolResult::failed(reason)),
+        };
+        let reserved = match self.reserve(tools::capture_reservation(id)) {
+            Ok(reserved) => reserved,
+            Err(refused) => return Some(refused),
         };
         let ticket = match self.compositor.capture(seat, target, call.size()) {
             Ok(ticket) => ticket,
@@ -126,11 +149,25 @@ impl Server {
             key,
             id: id.clone(),
             revision,
+            reserved,
             seat,
             ticket,
             stage: CaptureStage::Copying(timer),
         });
         None
+    }
+
+    /// The captures in flight, which one more than [`encoder_limit`] may be: those waiting for
+    /// their frame, the frames waiting for an encoder, and the encoders running, those of captures
+    /// cancelled included. A capture waiting for its frame is counted, since its frame, once
+    /// copied, waits for an encoder: so the frames waiting are one at most.
+    fn captures_in_flight(&self) -> usize {
+        let copying = self
+            .captures
+            .iter()
+            .filter(|capture| matches!(capture.stage, CaptureStage::Copying(_)))
+            .count();
+        copying + self.waiting_encoders.len() + self.encoders_running
     }
 
     /// Starts encoding each capture whose pixels the compositor copied, on a thread of its own,
@@ -302,14 +339,14 @@ impl Server {
                 }
                 Err(why) => ToolResult::failed(why),
             };
-            self.answer_waited(wait.id, wait.revision, result);
+            self.answer_waited(wait.id, wait.revision, wait.reserved, result);
         }
     }
 
     /// Answers the capture at `index` with `result`, now.
     fn answer_capture(&mut self, index: usize, result: ToolResult) {
         let capture = self.captures.remove(index);
-        self.answer_waited(capture.id, capture.revision, result);
+        self.answer_waited(capture.id, capture.revision, capture.reserved, result);
     }
 
     /// Drops the capture at `index`, unanswered: its frame no longer waited for, or no longer

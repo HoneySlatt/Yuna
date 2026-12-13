@@ -99,6 +99,21 @@ pub const MAX_RUNNING: usize = 64;
 /// is forgotten, and its log deleted.
 pub const MAX_KEPT: usize = 128;
 
+/// How many characters of an argument, a variable's name or its value a refusal of a start
+/// shows: its first 64, so that a refusal stays a sentence whatever the request, and fits what
+/// a `spawn` that waits for its seat's bus reserved for its answer
+/// (`tools::spawn_reservation`).
+const SHOWN_CHARACTERS: usize = 64;
+
+/// `text` as a refusal shows it: its first [`SHOWN_CHARACTERS`], escaped, `…` after them when
+/// it has more.
+fn shown(text: &str) -> String {
+    match text.char_indices().nth(SHOWN_CHARACTERS) {
+        Some((end, _)) => format!("{:?}…", &text[..end]),
+        None => format!("{text:?}"),
+    }
+}
+
 /// A program started by `spawn`.
 #[derive(Debug)]
 pub struct Program {
@@ -150,6 +165,33 @@ pub struct ProgramWakes {
 }
 
 impl Program {
+    /// A program just started, of `command`, its log at `log`, each number its description
+    /// gives at its widest but those of its log, which a log of the test's counts: for the tests
+    /// of what a `spawn` that waits reserves (`tools/reservations.rs`).
+    #[cfg(test)]
+    pub(crate) fn widest_for_test(command: Vec<String>, log: PathBuf) -> Program {
+        let log_file = fs::File::open("/dev/null").expect("/dev/null opens");
+        Program {
+            id: u64::MAX,
+            seat: SeatId(u64::MAX),
+            pid: Pid::from_raw(i32::MAX),
+            command,
+            accessible: false,
+            containment: Containment::Namespace,
+            end: None,
+            log,
+            protocol_error: None,
+            started: Instant::now(),
+            reaped: None,
+            in_init: 0,
+            tree_runs: false,
+            log_state: Rc::new(RefCell::new(ProgramLog::new(log_file))),
+            pace: Rc::new(Cell::new(Pace::Free)),
+            pace_timer: None,
+            pace_wakes: Rc::default(),
+        }
+    }
+
     /// What woke Yuna for it.
     pub fn wakes(&self) -> ProgramWakes {
         ProgramWakes {
@@ -346,14 +388,14 @@ impl Programs {
             .chain(start.env.values())
             .find(|text| text.contains('\0'))
         {
-            return Err(format!("{bad:?} holds a NUL character"));
+            return Err(format!("{} holds a NUL character", shown(bad)));
         }
         if let Some(bad) = start
             .env
             .keys()
             .find(|name| name.is_empty() || name.contains(['=', '\0']))
         {
-            return Err(format!("{bad:?} cannot name a variable"));
+            return Err(format!("{} cannot name a variable", shown(bad)));
         }
         // What the inits told since they last woke Yuna: a tree that ended frees its place.
         let seats: Vec<SeatId> = self.inits.keys().copied().collect();

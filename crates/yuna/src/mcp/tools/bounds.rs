@@ -13,10 +13,11 @@
 //!
 //! Each tool bounds its reply by construction: the replies that list records stop at a record's
 //! edge before their text block passes [`MAX_TEXT_REPLY`] ([`TextBudget`]), and what no argument
-//! makes smaller is capped where it is made. [`bounded_reply`] and
-//! [`ToolResult::into_reply`](super::ToolResult::into_reply) are the backstop: a reply that would
-//! still pass [`MAX_REPLY`] is replaced by one that says so. `docs/debt.md` names the replies
-//! that may reach it.
+//! makes smaller is capped where it is made. [`bounded_line`] and
+//! [`ToolResult::into_line`](super::ToolResult::into_line), which write each reply's line once,
+//! are the backstop: a reply that would still pass [`MAX_REPLY`] is replaced by one that says so.
+//! `docs/debt.md` names the replies that may reach it. What a call that waits reserves for its
+//! answer is `reservations.rs`'s.
 
 use std::io;
 
@@ -28,8 +29,8 @@ use crate::mcp::protocol::{self, RpcError};
 /// past which Codex closes its connection, OpenCode's 16 MiB further
 /// ([survey](../../../../../docs/survey.md#the-clients-on-the-wire)). A capture at its bound,
 /// [`MAX_IMAGE_BYTES`](crate::mcp::MAX_IMAGE_BYTES) of base64, takes about 4.8 MiB. A reply that
-/// would still pass it is replaced by one that says so (`bounded_reply`,
-/// `ToolResult::into_reply`): the replies that `docs/debt.md` says may pass it, a `windows`
+/// would still pass it is replaced by one that says so (`bounded_line`,
+/// `ToolResult::into_line`): the replies that `docs/debt.md` says may pass it, a `windows`
 /// call with `colour` among them.
 pub const MAX_REPLY: usize = 7 << 20;
 
@@ -81,24 +82,26 @@ fn byte_cost(byte: u8) -> usize {
     }
 }
 
-/// The bytes `reply` takes as one line, its newline included: what the output queue writes.
-pub fn line_length(reply: &Value) -> usize {
-    let mut length = LineLength(0);
+/// The bytes serde_json writes for `value`, in compact form, counted without being kept: a
+/// request's id, which a reply echoes.
+pub fn json_length(value: &Value) -> usize {
+    let mut length = JsonLength(0);
     // As in `text_block_cost`: a `Value` always serialises, and the counter never fails.
-    let _ = serde_json::to_writer(&mut length, reply);
-    length.0 + 1
+    let _ = serde_json::to_writer(&mut length, value);
+    length.0
 }
 
-/// `reply`, a JSON-RPC reply that is not a tool's result, an error most often, as it may be
-/// queued: unchanged within [`MAX_REPLY`], else an error of the same id and code, or -32603
-/// for a result, whose short message gives its size and the bound. No reply of Yuna's passes
-/// it: an error echoes a request's id and parts of its line, escaped, which
-/// [`MAX_LINE`](crate::ipc::MAX_LINE) bounds to 1 MiB, and every other result is Yuna's own and
-/// of a fixed size.
-pub fn bounded_reply(reply: Value) -> Value {
-    let length = line_length(&reply);
+/// The line of `reply`, a JSON-RPC reply that is not a tool's result, an error most often, its
+/// newline apart, as it is queued, written once: `reply`'s within [`MAX_REPLY`], else an error's
+/// of the same id and code, or -32603 for a result, whose short message gives its size and the
+/// bound. No reply of Yuna's passes it: an error echoes a request's id and parts of its line,
+/// escaped, which [`MAX_LINE`](crate::ipc::MAX_LINE) bounds to 1 MiB, and every other result is
+/// Yuna's own and of a fixed size.
+pub fn bounded_line(reply: Value) -> String {
+    let line = reply.to_string();
+    let length = line.len() + 1;
     if length <= MAX_REPLY {
-        return reply;
+        return line;
     }
     tracing::error!(
         bytes = length,
@@ -112,16 +115,21 @@ pub fn bounded_reply(reply: Value) -> Value {
         message: too_long(length),
         data: None,
     };
-    protocol::error_response(reply["id"].clone(), &error)
+    protocol::error_response(reply["id"].clone(), &error).to_string()
 }
+
+/// How an agent asks for a smaller reply, which each failure that replaces a reply too long
+/// says: the arguments of Yuna's tools that make a reply smaller, `colour` among them, which a
+/// `windows` call may need left out (`docs/debt.md`).
+pub const HOW_TO_ASK_LESS: &str = "ask for less, a page with after and limit, fewer bytes with \
+                                   max_bytes, a pid, window or app_id filter, or no colour";
 
 /// What a reply that would take `length` bytes, past [`MAX_REPLY`], is replaced by: its size,
 /// the bound, and how to ask less.
 pub fn too_long(length: usize) -> String {
     format!(
-        "the reply would take {length} bytes, more than the {MAX_REPLY} a reply may take: ask for \
-         less, a page with after and limit, fewer bytes with max_bytes, a pid, window or app_id \
-         filter, or no colour"
+        "the reply would take {length} bytes, more than the {MAX_REPLY} a reply may take: \
+         {HOW_TO_ASK_LESS}"
     )
 }
 
@@ -205,11 +213,11 @@ impl io::Write for TextBlockCost {
     }
 }
 
-/// Counts the bytes serde_json writes. Apart from [`TextBlockCost`]: every reply's line is
-/// counted, a capture's 4.8 MB of base64 among them, whose quotes need no count.
-struct LineLength(usize);
+/// Counts the bytes serde_json writes. Apart from [`TextBlockCost`], whose count of quotes it
+/// needs not.
+struct JsonLength(usize);
 
-impl io::Write for LineLength {
+impl io::Write for JsonLength {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0 += bytes.len();
         Ok(bytes.len())

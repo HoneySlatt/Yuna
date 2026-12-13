@@ -875,3 +875,56 @@ fn captures_copied_in_one_round_encode_the_limit_at_a_time() {
         assert_eq!((width, height), (640, 360));
     }
 }
+
+/// The captures in flight, waiting for their frame or their encoder, or encoding, are one more
+/// than the encoders' limit at most (ADR-0179): two more seats than the limit ask a capture in
+/// the same round; the limit's and one more are taken, each answered with its image, and the
+/// last is refused at once, saying why. Once they are answered, a capture is taken again. On the
+/// real clock, since a manual-clock Yuna holds one seat.
+#[test]
+fn captures_in_flight_are_one_more_than_the_encoders() {
+    let mut mcp = Mcp::new(ClockMode::Real);
+    let limit = mcp.server.encoder_limit();
+    let seats: Vec<u64> = (0..limit + 2)
+        .map(|_| {
+            let created = mcp.call(
+                "seat",
+                json!({"action": "create", "width": 640, "height": 360, "scale": 1}),
+            );
+            created["json"]["seat"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{created}"))
+        })
+        .collect();
+    // Sent together, read in one round: each is in flight when the next comes.
+    let ids: Vec<u64> = (980..).take(seats.len()).collect();
+    for (&id, &seat) in ids.iter().zip(&seats) {
+        mcp.send(&capture_request(id, json!({"seat": seat})));
+    }
+    let mut answers = HashMap::new();
+    let until = Instant::now() + Duration::from_secs(30);
+    while answers.len() < ids.len() {
+        assert!(Instant::now() < until, "answered: {answers:?}");
+        for reply in mcp.replies() {
+            if let Some(id) = reply["id"].as_u64() {
+                answers.insert(id, crate::tool_result::with_json(reply["result"].clone()));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (last, taken) = ids.split_last().expect("captures");
+    let refused = &answers[last];
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    let reason = refused["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        reason.starts_with(&format!("{} captures are in flight", limit + 1)),
+        "{reason}"
+    );
+    for id in taken {
+        let (width, height, _) = image_of(&answers[id]);
+        assert_eq!((width, height), (640, 360));
+    }
+    assert_eq!(mcp.server.encoders_running(), 0);
+    let again = capture_reply(&mut mcp, 990, json!({"seat": seats[limit + 1]}));
+    assert_eq!(again["isError"], json!(false), "{again}");
+}

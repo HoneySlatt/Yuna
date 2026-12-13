@@ -39,8 +39,8 @@ use crate::state::OWNER_SEAT;
 #[derive(Debug)]
 pub(super) struct SeatClosing {
     key: u64,
-    /// The request, unless cancelled: then the seat still closes, unanswered.
-    pub(super) reply: Option<(Value, Revision)>,
+    /// The reply it owes, unless cancelled: then the seat still closes, unanswered.
+    pub(super) reply: Option<ClosingReply>,
     seat: SeatId,
     /// The seat's processes found as it closed, its init's and its guardians apart, in the order
     /// they were found: what its result names.
@@ -53,7 +53,23 @@ pub(super) struct SeatClosing {
     pub(super) timer: Option<RegistrationToken>,
 }
 
+/// The reply a seat's closing owes.
+#[derive(Debug)]
+pub(super) struct ClosingReply {
+    /// The request.
+    pub(super) id: Value,
+    revision: Revision,
+    /// The bytes reserved for its answer's line ([`tools::closing_reservation`]): never refused,
+    /// it counts in what Yuna holds for its client while the closing waits.
+    reserved: usize,
+}
+
 impl SeatClosing {
+    /// The bytes reserved for its answer, while it owes one.
+    pub(super) fn reserved(&self) -> Option<usize> {
+        self.reply.as_ref().map(|reply| reply.reserved)
+    }
+
     /// Whether its daemon has ended, or it had none.
     fn daemon_ended(&self) -> bool {
         self.daemon
@@ -218,9 +234,14 @@ impl Server {
             processes = found.len() + usize::from(daemon.is_some()),
             "ending a seat's processes"
         );
+        // Never refused: the seat is gone already, and its processes are being ended.
         let mut closing = SeatClosing {
             key: self.next_wait,
-            reply: Some((id.clone(), revision)),
+            reply: Some(ClosingReply {
+                id: id.clone(),
+                revision,
+                reserved: tools::closing_reservation(id),
+            }),
             seat,
             found,
             daemon,
@@ -342,11 +363,11 @@ impl Server {
 
     /// Answers `closing`, unless it was cancelled: its seat's init is ended first, every process
     /// of the seat with it, when it was not yet.
-    pub(super) fn answer_closing(&mut self, closing: SeatClosing) {
-        let reply = closing.reply.clone();
+    pub(super) fn answer_closing(&mut self, mut closing: SeatClosing) {
+        let reply = closing.reply.take();
         let result = self.closing_answer(closing);
-        if let Some((id, revision)) = reply {
-            self.answer_waited(id, revision, result);
+        if let Some(reply) = reply {
+            self.answer_waited(reply.id, reply.revision, reply.reserved, result);
         }
     }
 

@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yuna::colour::description::PG32UCDM;
 use yuna::mcp::{
-    MAX_LINE, MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE, MAX_QUEUED_OUTPUT, MAX_WAITING_CALLS,
-    MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME, MODERN_REVISION, Server, Stop,
+    MAX_CLIPBOARD_BYTES, MAX_LINE, MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE, MAX_PROMISED,
+    MAX_QUEUED_OUTPUT, MAX_TEXT_REPLY, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME,
+    MODERN_REVISION, Server, Stop,
 };
 use yuna::{ClockMode, Compositor, Config, OutputMode};
 use yuna_ipc::{Caller, Command};
@@ -22,6 +23,7 @@ use yuna_types::SeatId;
 use crate::RED;
 use crate::client::Client;
 use crate::colour_client::{ColourClient, Primaries, RenderIntent, TransferFunction};
+use crate::selection_client::SelectionClient;
 
 /// A test's end of a server: what it writes to, what it reads from.
 pub struct Mcp {
@@ -501,21 +503,319 @@ fn windows_waits_for_a_window_until_it_maps_its_time_is_up_or_it_is_cancelled() 
     assert_eq!(too_long["isError"], json!(true));
 }
 
-/// At most 64 calls wait at once: the next is refused at once, as a tool error.
+/// A `tools/call` of `name` with `arguments`, request `id`, in 2026-07-28.
+fn tool_request(id: u64, name: &str, arguments: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+           "params": modern(json!({"name": name, "arguments": arguments}))})
+}
+
+/// `notifications/cancelled` of request `id`.
+fn cancellation(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+           "params": {"requestId": id, "reason": "the test"}})
+}
+
+/// The text of a failure's result, which must be one.
+fn failure_text(reply: &Value) -> String {
+    assert_eq!(reply["result"]["isError"], json!(true), "{reply:.300}");
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .expect("a reason")
+        .to_owned()
+}
+
+/// What the calls that wait reserve for their answers takes 32 MiB at most (ADR-0179): `rest`
+/// waits, which reserve 1 MiB each with their envelope and id, are taken while they fit, and the
+/// next, of any tool, is refused at once, saying what is reserved and by what; a call that ends
+/// gives its reservation back. A seat's closing is never refused, those waits, of every seat, not
+/// ended by it, filling the bound. At most 64 calls wait, too, when they reserve less
+/// (`selection_mcp.rs`).
 #[test]
-fn at_most_64_calls_wait() {
+fn waits_are_refused_past_32_mib_reserved_and_a_seats_closing_never() {
     let mut mcp = Mcp::new(ClockMode::Manual);
     let seat = mcp.seat();
-    for id in 0..MAX_WAITING_CALLS {
-        mcp.send(
-            &json!({"jsonrpc": "2.0", "id": id + 500, "method": "tools/call",
-                          "params": modern(json!({"name": "windows",
-                                                  "arguments": {"seat": seat, "wait_ms": 10_000}}))}),
+    let ids: Vec<u64> = (500..500 + MAX_WAITING_CALLS as u64).collect();
+    for &id in &ids {
+        mcp.send(&tool_request(id, "rest", json!({"wait_ms": 10_000})));
+    }
+    let refused = mcp.replies();
+    let waiting = ids.len() - refused.len();
+    // 32 MiB holds 31 of 1 MiB and some 200 bytes each.
+    assert_eq!(waiting, 31, "{:.300}", refused[0]);
+    let promised = mcp.server.promised();
+    assert!(promised <= MAX_PROMISED, "{promised}");
+    assert!(promised + MAX_TEXT_REPLY > MAX_PROMISED, "{promised}");
+    let reason = format!(
+        "{promised} are taken, {promised} by {waiting} calls that wait and 0 by 0 answers not \
+         read yet"
+    );
+    for (reply, id) in refused.iter().zip(&ids[waiting..]) {
+        assert_eq!(reply["id"], json!(id));
+        let text = failure_text(reply);
+        assert!(
+            text.contains(&format!("past the {MAX_PROMISED} ")),
+            "{text}"
         );
+        assert!(text.contains(&reason), "{text}");
+    }
+    let windows = json!({"seat": seat, "app_id": "none", "wait_ms": 10_000});
+    mcp.send(&tool_request(600, "windows", windows.clone()));
+    assert!(failure_text(&mcp.reply_to(600)).contains(&reason));
+
+    // A call cancelled gives its reservation back: another takes it.
+    mcp.send(&cancellation(500));
+    mcp.send(&tool_request(601, "windows", windows));
+    assert_eq!(mcp.replies(), Vec::<Value>::new());
+    assert_eq!(mcp.server.promised(), promised);
+
+    // The seat closes while the bound is full: its window's wait fails, the `rest` waits go on.
+    // Ids of three digits each: each reserves the same.
+    assert_eq!(promised % waiting, 0);
+    let still = promised - promised / waiting;
+    mcp.send(&tool_request(
+        602,
+        "seat",
+        json!({"action": "close", "seat": seat}),
+    ));
+    let replies = replies_until(&mut mcp, 602);
+    let ids_told: Vec<&Value> = replies.iter().map(|reply| &reply["id"]).collect();
+    assert_eq!(ids_told, [&json!(601), &json!(602)], "the wait fails first");
+    let closed = crate::tool_result::with_json(replies[1]["result"].clone());
+    assert_eq!(closed["isError"], json!(false), "{closed}");
+    assert_eq!(closed["json"]["closed"], json!(seat));
+    let failed = failure_text(&replies[0]);
+    assert!(failed.contains("was closed"), "{failed}");
+    assert_eq!(mcp.server.promised(), still);
+    for &id in &ids[1..waiting] {
+        mcp.send(&cancellation(id));
     }
     assert_eq!(mcp.replies(), Vec::<Value>::new());
-    let refused = mcp.call("windows", json!({"seat": seat, "wait_ms": 10_000}));
-    assert_eq!(refused["isError"], json!(true));
+    assert_eq!(mcp.server.promised(), 0);
+}
+
+/// A step of [`calls_ended_by_any_path_give_back_what_they_reserved`].
+#[derive(Debug, Clone)]
+enum CallStep {
+    /// A `windows` call that waits, for the windows `Open` makes or for none; short, its time
+    /// up at the next `Pause`, or long.
+    Windows { matching: bool, short: bool },
+    /// An `events` call that waits for a window's opening.
+    Events { short: bool },
+    /// A `rest` call that counts, of the seat or of every seat.
+    Rest { of_seat: bool, short: bool },
+    /// 16 long `rest` calls of every seat at once, which near the bound.
+    Burst,
+    /// A `capture` of the seat's output.
+    Capture,
+    /// A `clipboard get` of the seat's clipboard, of one byte or of 1 MiB, which waits for the
+    /// program that copied until `Answer`.
+    Clipboard { large: bool },
+    /// The program that copied writes into every pipe it was sent since, and closes it.
+    Answer,
+    /// A call refused at its start: a wait past `MAX_WAIT`.
+    Refused,
+    /// The cancellation of a call sent, the newest but `n`.
+    Cancel(usize),
+    /// A window opens, which the waits for one match, and is placed.
+    Open,
+    /// The clock runs its deadlines: captures' frames, windows' places.
+    Advance,
+    /// The seat closes, failing its calls, and another is made.
+    Close,
+    /// 30 ms of real time pass: the short calls' time is up.
+    Pause,
+}
+
+fn call_step() -> impl proptest::strategy::Strategy<Value = CallStep> {
+    use proptest::prelude::*;
+    prop_oneof![
+        3 => (any::<bool>(), any::<bool>())
+            .prop_map(|(matching, short)| CallStep::Windows { matching, short }),
+        2 => any::<bool>().prop_map(|short| CallStep::Events { short }),
+        2 => (any::<bool>(), any::<bool>())
+            .prop_map(|(of_seat, short)| CallStep::Rest { of_seat, short }),
+        1 => Just(CallStep::Burst),
+        1 => Just(CallStep::Capture),
+        2 => any::<bool>().prop_map(|large| CallStep::Clipboard { large }),
+        1 => Just(CallStep::Answer),
+        1 => Just(CallStep::Refused),
+        2 => (0..8_usize).prop_map(CallStep::Cancel),
+        1 => Just(CallStep::Open),
+        1 => Just(CallStep::Advance),
+        1 => Just(CallStep::Close),
+        1 => Just(CallStep::Pause),
+    ]
+}
+
+/// A small seat, light to capture; its handle.
+fn small_seat(mcp: &mut Mcp) -> u64 {
+    let created = mcp.call(
+        "seat",
+        json!({"action": "create", "width": 320, "height": 240, "rate": 60, "scale": 1}),
+    );
+    created["json"]["seat"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{created}"))
+}
+
+/// A program of `seat` that copied text to its clipboard, and its source: it writes what it is
+/// asked only when a story says so, so that a `clipboard get` of the seat waits for it.
+fn start_copier(mcp: &mut Mcp, seat: u64) -> (SelectionClient, usize) {
+    let mut copier = crate::selection_mcp::focused_client(mcp, seat);
+    let source = copier.set_clipboard(&["text/plain;charset=utf-8"], copier.enter_serial());
+    copier.roundtrip(mcp.server.compositor());
+    (copier, source)
+}
+
+/// Random sequences of calls that wait, started, answered by a window, a frame or the program
+/// that copied, timed out, cancelled, refused at their start by their arguments or by a bound,
+/// and failed by their seat's closing: what Yuna holds for its client, summed over the calls'
+/// records, never passes 32 MiB, and comes back to 0 once every call has ended (ADR-0179). A call
+/// refused leaves nothing; one ended by any path gives its reservation back with its record. A
+/// seat's closing here waits for nothing, since `spawn` needs a process that reaps its children:
+/// `tests/mcp.rs` shows one that waits counted and given back.
+#[test]
+fn calls_ended_by_any_path_give_back_what_they_reserved() {
+    use proptest::test_runner::{Config as RunnerConfig, TestRunner};
+    let mut runner = TestRunner::new(RunnerConfig {
+        // `PROPTEST_CASES=<n>` runs more, as in `random_requests.rs`.
+        cases: std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|cases| cases.parse().ok())
+            .unwrap_or(12),
+        failure_persistence: None,
+        ..RunnerConfig::default()
+    });
+    runner
+        .run(&proptest::collection::vec(call_step(), 1..60), |steps| {
+            let by_count = format!("{MAX_WAITING_CALLS} calls wait already");
+            let mut mcp = Mcp::new(ClockMode::Manual);
+            let mut seat = small_seat(&mut mcp);
+            let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
+            let (mut copier, mut source) = start_copier(&mut mcp, seat);
+            let mut sent: Vec<u64> = Vec::new();
+            let mut most = 0;
+            for step in &steps {
+                let id = 10_000 + sent.len() as u64;
+                let wait_ms = |short: bool| if short { 20 } else { 40_000 };
+                let call = match step {
+                    CallStep::Windows { matching, short } => {
+                        let app_id = if *matching { "org.example.Seq" } else { "none" };
+                        Some((
+                            "windows",
+                            json!({"seat": seat, "app_id": app_id,
+                                                "wait_ms": wait_ms(*short)}),
+                        ))
+                    }
+                    CallStep::Events { short } => Some((
+                        "events",
+                        json!({"seat": seat,
+                        "kinds": ["window_opened"], "wait_ms": wait_ms(*short)}),
+                    )),
+                    CallStep::Rest { of_seat, short } => {
+                        let mut arguments = json!({"wait_ms": wait_ms(*short)});
+                        if *of_seat {
+                            arguments["seat"] = json!(seat);
+                        }
+                        Some(("rest", arguments))
+                    }
+                    CallStep::Capture => Some(("capture", json!({"seat": seat}))),
+                    CallStep::Clipboard { large } => {
+                        let max_bytes = if *large { MAX_CLIPBOARD_BYTES } else { 1 };
+                        Some((
+                            "clipboard",
+                            json!({"action": "get", "seat": seat, "max_bytes": max_bytes}),
+                        ))
+                    }
+                    CallStep::Refused => {
+                        Some(("windows", json!({"seat": seat, "wait_ms": 60_000})))
+                    }
+                    _ => None,
+                };
+                if let Some((name, arguments)) = call {
+                    mcp.send(&tool_request(id, name, arguments));
+                    sent.push(id);
+                }
+                match step {
+                    CallStep::Burst => {
+                        for n in 0..16 {
+                            let id = id + n;
+                            mcp.send(&tool_request(id, "rest", json!({"wait_ms": 40_000})));
+                            sent.push(id);
+                        }
+                    }
+                    CallStep::Cancel(newest_but) if !sent.is_empty() => {
+                        let index = sent.len() - 1 - newest_but % sent.len();
+                        mcp.send(&cancellation(sent[index]));
+                    }
+                    CallStep::Open => {
+                        open_placed_window(&mut mcp, &mut client, "org.example.Seq", "seq");
+                    }
+                    CallStep::Advance => crate::run_armed_deadlines(mcp.server.compositor()),
+                    CallStep::Answer => {
+                        copier.roundtrip(mcp.server.compositor());
+                        for pipe in copier.take_sent(source) {
+                            // A read cancelled has closed its end: the write fails, as it may.
+                            let _ = std::fs::File::from(pipe).write_all(b"copied");
+                        }
+                    }
+                    CallStep::Close => {
+                        let closed = mcp.call("seat", json!({"action": "close", "seat": seat}));
+                        assert_eq!(closed["isError"], json!(false), "{closed}");
+                        seat = small_seat(&mut mcp);
+                        client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
+                        (copier, source) = start_copier(&mut mcp, seat);
+                    }
+                    CallStep::Pause => std::thread::sleep(Duration::from_millis(30)),
+                    _ => {}
+                }
+                let replies = mcp.replies();
+                // A get waits for the program that copied, unless a bound refuses it.
+                if matches!(step, CallStep::Clipboard { .. })
+                    && let Some(reply) = replies.iter().find(|reply| reply["id"] == json!(id))
+                {
+                    let reason = failure_text(reply);
+                    assert!(
+                        reason.contains("calls that wait") || reason == by_count,
+                        "{reason}"
+                    );
+                }
+                let promised = mcp.server.promised();
+                assert!(promised <= MAX_PROMISED, "{promised} after {step:?}");
+                most = most.max(promised);
+            }
+            // Two bursts more fill it whatever came before: those past it are refused at once,
+            // by the bytes reserved, or by the count when most calls waiting reserve little.
+            let first = 10_000 + sent.len() as u64;
+            for id in first..first + 32 {
+                mcp.send(&tool_request(id, "rest", json!({"wait_ms": 40_000})));
+                sent.push(id);
+            }
+            let refused: Vec<Value> = mcp
+                .replies()
+                .into_iter()
+                .filter(|reply| reply["id"].as_u64() >= Some(first))
+                .collect();
+            assert!(!refused.is_empty());
+            for reply in &refused {
+                let reason = failure_text(reply);
+                assert!(
+                    reason.contains("calls that wait") || reason == by_count,
+                    "{reply:.300}"
+                );
+            }
+            assert!(mcp.server.promised() <= MAX_PROMISED);
+            // Every call ends: the seat's with it, every one cancelled.
+            let closed = mcp.call("seat", json!({"action": "close", "seat": seat}));
+            assert_eq!(closed["isError"], json!(false), "{closed}");
+            for &id in &sent {
+                mcp.send(&cancellation(id));
+            }
+            mcp.replies();
+            assert_eq!(mcp.server.promised(), 0, "{most} at most, after {steps:?}");
+            Ok(())
+        })
+        .expect("what is reserved stays within its bound, and is given back");
 }
 
 /// A manual clock moves through `clock`, running the frames due on the way, never past real
@@ -1236,6 +1536,87 @@ fn a_windows_reply_stops_before_1_mib_and_reads_on() {
     }
     assert_eq!(listed, all);
     assert!(pages >= 2, "{pages}");
+}
+
+/// An `events` reply whose events would pass 1 MiB stops before the event that would pass it,
+/// and gives the last event given as `next`, so that reading on from it gives every event once
+/// (ADR-0179); a call that waited for them is answered cut the same way. Each window's title and
+/// application id are 512 bytes of control characters at Yuna's cut: some 7 KB an opening in the
+/// line, 170 openings some 1.2 MB, under the 256 events a reply gives at most.
+#[test]
+fn an_events_reply_stops_before_1_mib_and_reads_on() {
+    let mut mcp = Mcp::new(ClockMode::Manual);
+    let seat = mcp.seat();
+    let start = cursor(&mut mcp, seat);
+    let openings = json!({"seat": seat, "after": start, "kinds": ["window_opened"]});
+    let mut waiting = openings.clone();
+    waiting["wait_ms"] = json!(10_000);
+    mcp.send(&tool_request(500, "events", waiting));
+    assert_eq!(mcp.replies(), Vec::<Value>::new());
+    let text = "\u{1}".repeat(600);
+    let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
+    let count = 170;
+    // The first commits, then the first buffers, ten windows a round trip, as in
+    // `a_windows_reply_stops_before_1_mib_and_reads_on`: the compositor alone runs meanwhile,
+    // and the server records every opening in its next round.
+    let mut opened = Vec::new();
+    for _ in 0..count / 10 {
+        for _ in 0..10 {
+            let window = client.create_window();
+            client.set_app_id_and_title(window, &text, &text);
+            client.commit(window);
+            opened.push(window);
+        }
+        client.roundtrip(mcp.server.compositor());
+    }
+    for windows in opened.chunks(10) {
+        for &window in windows {
+            client.ack(window);
+            client.attach(window, 1, 1, RED);
+            client.commit(window);
+        }
+        client.roundtrip(mcp.server.compositor());
+    }
+    crate::run_armed_deadlines(mcp.server.compositor());
+    let waited = crate::tool_result::with_json(mcp.reply_to(500)["result"].clone());
+
+    // The events of a reply's result, its text block's bytes in the line, and its cursor.
+    let read = |result: &Value| -> (Vec<u64>, usize, Value) {
+        assert_eq!(result["isError"], json!(false), "{result:.300}");
+        let text = result["content"][0]["text"].as_str().expect("a text block");
+        let cost = serde_json::to_string(text).expect("a string").len() - 2;
+        (seqs(&result["json"]), cost, result["json"]["next"].clone())
+    };
+    let (first, cost, next) = read(&waited);
+    eprintln!(
+        "{} openings of {count}, a text block of {cost} bytes",
+        first.len()
+    );
+    assert!(cost <= MAX_TEXT_REPLY, "{cost}");
+    assert!((1..count).contains(&first.len()), "{}", first.len());
+    assert_eq!(next, json!(first.last()));
+    assert_eq!(
+        waited["json"]["events"][0]["title"].as_str().map(str::len),
+        Some(512)
+    );
+    // Read now, the same events, cut at the same one.
+    let (now, _, now_next) = read(&mcp.call("events", openings.clone()));
+    assert_eq!((&now, &now_next), (&first, &next));
+    let mut told = first;
+    let mut after = next;
+    loop {
+        let mut arguments = openings.clone();
+        arguments["after"] = after;
+        let (seqs, cost, next) = read(&mcp.call("events", arguments));
+        assert!(cost <= MAX_TEXT_REPLY, "{cost}");
+        if seqs.is_empty() {
+            break;
+        }
+        told.extend(seqs);
+        after = next;
+    }
+    assert_eq!(told.len(), count);
+    assert!(told.windows(2).all(|pair| pair[0] < pair[1]), "{told:?}");
 }
 
 /// `events`' answer to `arguments`, which must not fail.
@@ -1962,8 +2343,9 @@ fn a_wait_whose_cursor_missed_events_is_answered_at_once() {
     assert_eq!(answer.get("timed_out"), None);
 }
 
-/// `windows`' and `events`' waiting calls count together against `MAX_WAITING_CALLS`: once
-/// that many wait, of either, the next of either is refused.
+/// `windows`' and `events`' waiting calls count together against the bounds of the calls that
+/// wait, what they reserve, 1 MiB each, filling 32 MiB before 64 wait: once they fill it, taken
+/// in turn, the next of either is refused.
 #[test]
 fn windows_and_events_waits_share_one_bound() {
     let mut mcp = Mcp::new(ClockMode::Manual);
@@ -1979,7 +2361,16 @@ fn windows_and_events_waits_share_one_bound() {
                           "params": modern(json!({"name": name, "arguments": arguments}))}),
         );
     }
-    assert_eq!(mcp.replies(), Vec::<Value>::new());
+    let refused = mcp.replies();
+    let waiting = MAX_WAITING_CALLS - refused.len();
+    assert_eq!(waiting, 31);
+    for (reply, id) in refused.iter().zip(1_000 + waiting..) {
+        assert_eq!(reply["id"], json!(id));
+        assert!(
+            failure_text(reply).contains("31 calls that wait"),
+            "{reply:.300}"
+        );
+    }
     let windows = mcp.call("windows", json!({"seat": seat, "wait_ms": 10_000}));
     assert_eq!(windows["isError"], json!(true), "{windows}");
     let events = mcp.call("events", json!({"seat": seat, "wait_ms": 10_000}));
@@ -2178,14 +2569,15 @@ fn an_output_past_its_side_or_the_pixels_of_16_4k_outputs_is_refused() {
 }
 
 /// The answers of calls that waited respect the replies that may wait: while
-/// `MAX_QUEUED_OUTPUT` of replies wait for a client that does not read them, the 64 `windows`
-/// calls a window answers are held, none written, and come once the client reads, with every
-/// other reply.
+/// `MAX_QUEUED_OUTPUT` of replies wait for a client that does not read them, the 24 `windows`
+/// calls a window answers are held, none written, their lines counted, in place of the 1 MiB
+/// each reserved, among what Yuna holds for its client, and come once the client reads, in the
+/// order they were answered, with every other reply.
 #[test]
 fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
     let mut mcp = Mcp::new(ClockMode::Manual);
     let seat = mcp.seat();
-    let waiting: Vec<u64> = (500..500 + MAX_WAITING_CALLS as u64).collect();
+    let waiting: Vec<u64> = (500..524).collect();
     for id in &waiting {
         mcp.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
             "params": modern(json!({"name": "windows", "arguments":
@@ -2228,8 +2620,11 @@ fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
         queued,
         "the waiting calls' answers were queued past the bound"
     );
+    let held = mcp.server.promised();
+    assert!((1..waiting.len() * 2_000).contains(&held), "{held}");
 
     let mut answered = Vec::new();
+    let mut answered_bytes = 0;
     let mut listed = 0;
     while listed < count || answered.len() < waiting.len() {
         assert!(
@@ -2246,10 +2641,13 @@ fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
             let windows = &crate::tool_result::result_json(&reply["result"])["windows"].clone();
             assert_eq!(windows[0]["app_id"], json!("org.example.Held"), "{reply}");
             answered.push(id);
+            // serde_json writes a value one way: the line Yuna wrote.
+            answered_bytes += reply.to_string().len() + 1;
         }
     }
-    answered.sort_unstable();
     assert_eq!(answered, waiting);
+    assert_eq!(held, answered_bytes);
+    assert_eq!(mcp.server.promised(), 0);
     writing
         .join()
         .expect("the writer")
