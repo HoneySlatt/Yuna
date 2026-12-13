@@ -1,7 +1,7 @@
 //! What the compositor tells has happened: [`Event`], one shape for every reader
 //! ([ADR-0153](../../../docs/adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)).
 
-use yuna_types::{OutputId, Rect, SeatId, WindowId, WindowShell};
+use yuna_types::{OutputId, Rect, SeatId, WindowId, WindowShell, WorkspaceId};
 
 /// The longest title, application id or workspace name an event holds, in bytes: a longer one is
 /// cut at a character's boundary, so that an event holds at most about 1 KiB of text. A change
@@ -20,9 +20,18 @@ pub const MAX_EVENT_TEXT: usize = 512;
 ///
 /// A build gives its events in this order: outputs added and changed, in the order they were
 /// created, then outputs removed, by id; then window by window, by id: opened, changed, placed,
-/// unresponsive, and, for a window opened since the last build and closed already, closed; then
-/// the windows closed that an earlier build told opened, by id; then the focus, by seat; then the
-/// clients that left and the refusals of connections, in the order they came.
+/// state changed, unresponsive or responsive, and, for a window opened since the last build and
+/// closed already, closed; then the windows closed that an earlier build told opened, by id; then
+/// the focus, by seat; then the clients that left and the refusals of connections, in the order
+/// they came.
+///
+/// A window told opened is tiled, not fullscreen, not minimised and answering, until an event
+/// says otherwise: one that opens floating, fullscreen or minimised is told
+/// [`Event::WindowStateChanged`] in the build that tells it opened. Folded in this order, the
+/// events give what the compositor's reads give of each window's application id, title, pid,
+/// shell, output, workspace, place and states, of each seat's focus, and which outputs exist;
+/// an output's mode is read again on `OutputChanged`, and a drawn rectangle is read alone
+/// ([ADR-0182](../../../docs/adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)).
 ///
 /// Plain data, with no wire format: Hollow's is decided with its interface (Stage 2c). It is
 /// `#[non_exhaustive]`, so that a kind added is not a break for the programs that match on it:
@@ -60,8 +69,8 @@ pub enum Event {
         /// Its application id now, if any, cut to [`MAX_EVENT_TEXT`].
         app_id: Option<String>,
     },
-    /// Where it rests changed: its output, its workspace or its place in the layout. Told once
-    /// the layout is arranged, never while an arrangement is pending.
+    /// Where it rests changed: its output, its workspace, by id or by name, or its place in the
+    /// layout. Told once the layout is arranged, never while an arrangement is pending.
     WindowPlaced {
         /// Its seat.
         seat: SeatId,
@@ -69,15 +78,42 @@ pub enum Event {
         window: WindowId,
         /// The output that shows it; none when it is hidden.
         output: Option<OutputId>,
+        /// Its workspace's id, which the workspace keeps for its life, named or not and on
+        /// whichever output: what tells two unnamed workspaces apart. None only for a window no
+        /// workspace holds, which an open window never is.
+        workspace_id: Option<WorkspaceId>,
         /// Its workspace's name, cut to [`MAX_EVENT_TEXT`]; none for an unnamed workspace.
         workspace: Option<String>,
         /// Its place in the layout, in logical coordinates, where it rests once its motion ends;
         /// none when it is hidden.
         place: Option<Rect>,
     },
-    /// It left a ping unanswered: an X11 window asked to close, its program frozen. Told again
-    /// only once it has answered one since.
+    /// Whether it floats, is fullscreen or is minimised changed, however often since the last
+    /// build: all three as they are now. A minimised window's `floating` and `fullscreen` are the
+    /// states it comes back with.
+    WindowStateChanged {
+        /// Its seat.
+        seat: SeatId,
+        /// The window.
+        window: WindowId,
+        /// Whether it floats; tiled otherwise.
+        floating: bool,
+        /// Whether it is fullscreen.
+        fullscreen: bool,
+        /// Whether it is minimised: out of the layout, drawn nowhere, until it is focused again
+        /// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
+        minimised: bool,
+    },
+    /// It left a ping unanswered: an X11 window asked to close, its program frozen. Not told
+    /// again until it has answered one: then [`Event::WindowResponsive`].
     WindowUnresponsive {
+        /// Its seat.
+        seat: SeatId,
+        /// The window.
+        window: WindowId,
+    },
+    /// A window told [`Event::WindowUnresponsive`] answered a ping again.
+    WindowResponsive {
         /// Its seat.
         seat: SeatId,
         /// The window.
@@ -152,7 +188,9 @@ impl Event {
             Event::WindowOpened { seat, .. }
             | Event::WindowChanged { seat, .. }
             | Event::WindowPlaced { seat, .. }
+            | Event::WindowStateChanged { seat, .. }
             | Event::WindowUnresponsive { seat, .. }
+            | Event::WindowResponsive { seat, .. }
             | Event::WindowClosed { seat, .. }
             | Event::Focus { seat, .. }
             | Event::OutputAdded { seat, .. }
@@ -221,10 +259,19 @@ mod tests {
                 seat,
                 window,
                 output: None,
+                workspace_id: Some(WorkspaceId(5)),
                 workspace: None,
                 place: None,
             },
+            Event::WindowStateChanged {
+                seat,
+                window,
+                floating: true,
+                fullscreen: false,
+                minimised: true,
+            },
             Event::WindowUnresponsive { seat, window },
+            Event::WindowResponsive { seat, window },
             Event::WindowClosed { seat, window },
             Event::Focus { seat, window: None },
             Event::OutputAdded { seat, output },

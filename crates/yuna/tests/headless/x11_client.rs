@@ -758,20 +758,26 @@ impl X11Client {
                 if message.type_ == atoms.WM_PROTOCOLS
                     && message.data.as_data32()[0] == atoms._NET_WM_PING)
         });
-        for ping in &pings {
-            let mut answer = *ping;
-            answer.window = self.root;
-            self.connection
-                .send_event(
-                    false,
-                    self.root,
-                    EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-                    answer,
-                )
-                .map_err(|e| e.to_string())?;
+        for &ping in &pings {
+            self.answer_ping(ping)?;
         }
-        self.sync()?;
         Ok(pings.len())
+    }
+
+    /// Answers `ping`, a `_NET_WM_PING` that came, whenever it came: the message back to the
+    /// root, as EWMH says.
+    pub(crate) fn answer_ping(&mut self, ping: ClientMessageEvent) -> Result<(), String> {
+        let mut answer = ping;
+        answer.window = self.root;
+        self.connection
+            .send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                answer,
+            )
+            .map_err(|e| e.to_string())?;
+        self.sync()
     }
 
     /// Sets the mode of the output at X11 position (`x`, `y`) to `width` × `height`, through

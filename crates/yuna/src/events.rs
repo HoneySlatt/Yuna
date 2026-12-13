@@ -21,8 +21,14 @@
 //!   `State::drop_output`); the window a command moves to a workspace, to an output or along its
 //!   strip, and the windows of a workspace that loses its name ([`moved_by`], read before
 //!   `command.rs` runs the command);
+//! - whether it floats, is fullscreen or is minimised, where the window itself is asked to: a
+//!   command that floats, tiles or makes fullscreen ([`moved_by`] again), a client's fullscreen
+//!   (`shell.rs`'s `request_fullscreen`, `xwayland/windows.rs`'s `x11_state_request`), and
+//!   minimising, whoever asks (`State::minimise_window`);
 //! - an output added, configured, moved or removed (`output.rs`);
-//! - the focus, at each change of the layout (`State::mark_layout_changed`);
+//! - at each change of the layout (`State::mark_layout_changed`): the focus, and the state of
+//!   the windows another window's operation changes, which no change point names (see the
+//!   build);
 //! - a client that left (`Compositor::free_departed_clients`) or connections refused
 //!   (`seats.rs`), each kept as its event at once, in the order they came.
 //!
@@ -37,13 +43,30 @@
 //! named from its [`Placed::workspace`] (`Layout::workspace_name`, whose cost follows the
 //! workspaces); a window marked that no output arranges is named its workspace from its place
 //! ([`Layout::window_place`](yuna_layout::Layout::window_place)), at the same cost. A build that
-//! places windows reads each output's arrangement once, a lookup per window it holds. Its order is
-//! `yuna_ipc::Event`'s; [`watch`] marks every window and output there is then, so that the
-//! first build tells them.
+//! places windows reads each output's arrangement once, a lookup per window it holds. A window's
+//! state is read from the layout (`Layout::window`), at a cost that grows with its workspace's
+//! windows. Its order is `yuna_ipc::Event`'s; [`watch`] marks every window and output there is
+//! then, so that the first build tells them, a window's state included.
+//!
+//! **A state no change point names.** Two changes reach a window through another's operation,
+//! so the build after a change of the layout reads them itself:
+//!
+//! - a fullscreen ends when, in dwindle, another window goes fullscreen into its workspace or
+//!   takes its focus, or its workspace switches its tiling: each window told fullscreen is read
+//!   again, its workspace shown or not;
+//! - a minimised window comes back when it is focused, whoever focuses it (ADR-0183): each window
+//!   told minimised that the layout no longer holds minimised (`Layout::is_minimised`, a lookup)
+//!   is read again.
+//!
+//! The first costs a read of each window told fullscreen, every seat's, at each build that
+//! follows a change of any seat's layout: a game's one, a few at most in use, but as many as
+//! the seats make fullscreen, each read's cost growing with its workspace's windows. A layout
+//! that told which windows' state an operation changed would cost what changed alone.
 //!
 //! **Bounds.** What was told: one entry per open window, at most
-//! [`MAX_WINDOWS`](crate::MAX_WINDOWS), with three texts of [`MAX_EVENT_TEXT`] at most; one per
-//! output, at most [`MAX_OUTPUTS`](crate::MAX_OUTPUTS); one per seat that focuses a window. The
+//! [`MAX_WINDOWS`](crate::MAX_WINDOWS), with three texts of [`MAX_EVENT_TEXT`] at most, and its
+//! id again among those told fullscreen or minimised; one per output, at most
+//! [`MAX_OUTPUTS`](crate::MAX_OUTPUTS); one per seat that focuses a window. The
 //! marks: the windows marked since the last build, the open ones and those opened and closed
 //! meanwhile, each of the latter with two texts of [`MAX_EVENT_TEXT`]; the clients that left and
 //! the refusals since. The MCP server builds at the end of each round, so that these hold what one
@@ -76,8 +99,9 @@ struct Marks {
     windows: HashMap<WindowId, WindowMark>,
     /// The outputs marked since the last build: added, changed or removed, as the build finds.
     outputs: HashSet<OutputId>,
-    /// Whether a seat's focus may have moved since the last build.
-    focus: bool,
+    /// Whether the layout changed since the last build: a seat's focus may have moved, and a
+    /// window's state through another's operation.
+    layout_changed: bool,
     /// The clients that left and the refusals since the last build, in the order they came.
     clients: Vec<Event>,
     told: Told,
@@ -99,6 +123,8 @@ struct WindowMark {
     texts: bool,
     /// Where it rests: kept while an arrangement is pending.
     place: bool,
+    /// Whether it floats, is fullscreen or is minimised.
+    state: bool,
     /// Whether it answers pings.
     answers: bool,
     /// It closed.
@@ -114,6 +140,10 @@ struct Told {
     outputs: HashMap<OutputId, OutputDescription>,
     /// The window each seat focuses, for the seats that focus one.
     focus: HashMap<SeatId, WindowId>,
+    /// The windows told fullscreen, which another window's operation may take out of it.
+    fullscreen: HashSet<WindowId>,
+    /// The windows told minimised, which whoever focuses one brings back.
+    minimised: HashSet<WindowId>,
 }
 
 /// What the builds told of an open window.
@@ -125,14 +155,36 @@ struct ToldWindow {
     unresponsive: bool,
     /// Where it rests: nowhere until its first `WindowPlaced`.
     placement: Placement,
+    /// Tiled, not fullscreen and not minimised until its first `WindowStateChanged`.
+    state: WindowState,
 }
 
 /// Where a window rests, as `WindowPlaced` tells it.
 #[derive(Debug, Default, PartialEq)]
 struct Placement {
     output: Option<OutputId>,
+    workspace_id: Option<WorkspaceId>,
     workspace: Option<String>,
     place: Option<Rect>,
+}
+
+/// Whether a window floats, is fullscreen and is minimised, as `WindowStateChanged` tells it.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct WindowState {
+    floating: bool,
+    fullscreen: bool,
+    minimised: bool,
+}
+
+impl WindowState {
+    /// `window`'s state in the layout now; none for a window it does not hold.
+    fn of(state: &State, window: WindowId) -> Option<WindowState> {
+        state.layout.window(window).map(|info| WindowState {
+            floating: info.floating,
+            fullscreen: info.fullscreen,
+            minimised: info.minimised,
+        })
+    }
 }
 
 /// A window's place in an output's arrangement.
@@ -153,8 +205,10 @@ impl Arranged {
     }
 }
 
-/// `text`'s first [`MAX_EVENT_TEXT`] bytes at most, cut at a character's boundary.
-fn cut(text: &str) -> &str {
+/// `text`'s first [`MAX_EVENT_TEXT`] bytes at most, cut at a character's boundary: a text as an
+/// event and a description give it, and what a text read elsewhere is cut to before it is
+/// compared with one of theirs.
+pub(crate) fn cut(text: &str) -> &str {
     let mut end = text.len().min(MAX_EVENT_TEXT);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -165,6 +219,15 @@ fn cut(text: &str) -> &str {
 /// `text` as an event gives it, [`cut`].
 fn bounded(text: Option<&str>) -> Option<String> {
     text.map(|text| cut(text).to_owned())
+}
+
+/// `text`, [`cut`] where it lies, without a copy: a title, an application id or a workspace's
+/// name as `Compositor::windows` describes it, so that a description gives the text its events
+/// give.
+pub(crate) fn cut_in_place(mut text: String) -> String {
+    let end = cut(&text).len();
+    text.truncate(end);
+    text
 }
 
 impl EventMarks {
@@ -199,6 +262,13 @@ impl EventMarks {
     pub(crate) fn window_moved(&mut self, window: WindowId) {
         if let Some(mark) = self.window(window) {
             mark.place = true;
+        }
+    }
+
+    /// Whether `window` floats, is fullscreen or is minimised may have changed.
+    pub(crate) fn window_state_changed(&mut self, window: WindowId) {
+        if let Some(mark) = self.window(window) {
+            mark.state = true;
         }
     }
 
@@ -240,10 +310,11 @@ impl EventMarks {
         }
     }
 
-    /// A seat's focus may have moved: the layout changed.
+    /// The layout changed: a seat's focus may have moved, and a window's state through another
+    /// window's operation, which the next build reads ([`take`]).
     pub(crate) fn focus_may_have_moved(&mut self) {
         if let Some(marks) = &mut self.0 {
-            marks.focus = true;
+            marks.layout_changed = true;
         }
     }
 
@@ -328,7 +399,7 @@ pub(crate) fn watch(state: &mut State) {
         return;
     }
     let mut marks = Marks {
-        focus: true,
+        layout_changed: true,
         ..Marks::default()
     };
     for &window in state.windows.keys() {
@@ -342,15 +413,24 @@ pub(crate) fn watch(state: &mut State) {
     state.events.0 = Some(marks);
 }
 
-/// The windows whose workspace `command` may change, read before it runs, which no arrangement
-/// sees when they are hidden before and after: the window a move names or the seat focuses, and
-/// the windows of a workspace that loses its name. None while nobody watches, so that a command
-/// reads nothing for the events then.
-pub(crate) fn moved_by(state: &State, seat: SeatId, command: &Command) -> Vec<WindowId> {
+/// What `command` may change that no arrangement sees, read before it runs: marks the state of
+/// the window it floats, tiles or makes fullscreen, the one named or the one the seat focuses,
+/// a window hidden included; and gives the windows whose workspace it may change, for the caller
+/// to mark moved once the command changed the layout, which no arrangement sees when they are
+/// hidden before and after: the window a move names or the seat focuses, and the windows of a
+/// workspace that loses its name. Nothing while nobody watches, so that a command reads nothing
+/// for the events then.
+pub(crate) fn moved_by(state: &mut State, seat: SeatId, command: &Command) -> Vec<WindowId> {
     if !state.events.watching() {
         return Vec::new();
     }
     match command {
+        Command::SetFloating { window, .. } | Command::SetFullscreen { window, .. } => {
+            if let Some(window) = window.or_else(|| state.layout.focused(seat)) {
+                state.events.window_state_changed(window);
+            }
+            Vec::new()
+        }
         Command::MoveWindowToWorkspace { window, .. }
         | Command::MoveWindowToSpecial { window, .. }
         | Command::MoveWindowToOutput { window, .. } => window
@@ -370,8 +450,12 @@ pub(crate) fn take(state: &mut State) -> Vec<Event> {
     };
     let mut events = Vec::new();
     marks.build_outputs(state, &mut events);
+    let layout_changed = std::mem::take(&mut marks.layout_changed);
+    if layout_changed {
+        marks.mark_states_others_change(state);
+    }
     marks.build_windows(state, &mut events);
-    if std::mem::take(&mut marks.focus) {
+    if layout_changed {
         marks.build_focus(state, &mut events);
     }
     events.append(&mut marks.clients);
@@ -418,9 +502,24 @@ impl Marks {
         self.outputs.clear();
     }
 
-    /// The windows marked, by id: opened, changed, placed, unresponsive, and closed for one
-    /// opened since the last build; then the windows closed that an earlier build told, by id.
-    /// A place waits while an arrangement is pending, its mark kept.
+    /// Marks the state of the windows whose state another window's operation may have changed,
+    /// the layout having changed: each window told fullscreen, and each told minimised that the
+    /// layout no longer holds minimised.
+    fn mark_states_others_change(&mut self, state: &State) {
+        let back = self
+            .told
+            .minimised
+            .iter()
+            .filter(|&&window| !state.layout.is_minimised(window));
+        for &window in self.told.fullscreen.iter().chain(back) {
+            self.windows.entry(window).or_default().state = true;
+        }
+    }
+
+    /// The windows marked, by id: opened, changed, placed, state changed, unresponsive or
+    /// responsive, and closed for one opened since the last build; then the windows closed that
+    /// an earlier build told, by id. A place waits while an arrangement is pending, its mark
+    /// kept; a state is built at once, as the layout holds it.
     fn build_windows(&mut self, state: &State, events: &mut Vec<Event>) {
         if self.windows.is_empty() {
             return;
@@ -487,6 +586,8 @@ impl Marks {
         events: &mut Vec<Event>,
     ) {
         if let Some(told) = self.told.windows.remove(&window) {
+            self.told.fullscreen.remove(&window);
+            self.told.minimised.remove(&window);
             closed.push((told.seat, window));
             return;
         }
@@ -504,8 +605,9 @@ impl Marks {
         events.push(Event::WindowClosed { seat, window });
     }
 
-    /// An open window marked: opened, changed, placed and unresponsive, each told when it differs
-    /// from what was told. Returns whether its place waits for the arrangement pending.
+    /// An open window marked: opened, changed, placed, state changed and unresponsive or
+    /// responsive, each told when it differs from what was told. Returns whether its place waits
+    /// for the arrangement pending.
     fn build_open(
         &mut self,
         state: &State,
@@ -538,6 +640,7 @@ impl Marks {
                 // Every fact of a window new to the readers is built: its texts were just told.
                 mark.texts = false;
                 mark.place = true;
+                mark.state = true;
                 mark.answers = true;
                 vacant.insert(ToldWindow {
                     seat,
@@ -545,6 +648,7 @@ impl Marks {
                     app_id,
                     unresponsive: false,
                     placement: Placement::default(),
+                    state: WindowState::default(),
                 })
             }
         };
@@ -574,20 +678,40 @@ impl Marks {
                     seat,
                     window,
                     output: placement.output,
+                    workspace_id: placement.workspace_id,
                     workspace: placement.workspace.clone(),
                     place: placement.place,
                 });
                 told.placement = placement;
             }
         }
+        if mark.state
+            && let Some(now) = WindowState::of(state, window)
+            && now != told.state
+        {
+            events.push(Event::WindowStateChanged {
+                seat,
+                window,
+                floating: now.floating,
+                fullscreen: now.fullscreen,
+                minimised: now.minimised,
+            });
+            told.state = now;
+            keep_if(&mut self.told.fullscreen, window, now.fullscreen);
+            keep_if(&mut self.told.minimised, window, now.minimised);
+        }
         if mark.answers {
             let unresponsive = toplevel
                 .x11()
                 .is_some_and(|x11| state.x11_unresponsive(x11));
-            if unresponsive && !told.unresponsive {
-                events.push(Event::WindowUnresponsive { seat, window });
+            if unresponsive != told.unresponsive {
+                events.push(if unresponsive {
+                    Event::WindowUnresponsive { seat, window }
+                } else {
+                    Event::WindowResponsive { seat, window }
+                });
+                told.unresponsive = unresponsive;
             }
-            told.unresponsive = unresponsive;
         }
         waits
     }
@@ -617,9 +741,19 @@ impl Marks {
     }
 }
 
+/// `window` in `set` when `holds`, out of it otherwise.
+fn keep_if(set: &mut HashSet<WindowId>, window: WindowId, holds: bool) {
+    if holds {
+        set.insert(window);
+    } else {
+        set.remove(&window);
+    }
+}
+
 /// Where `window`, of `toplevel`, rests now, as its description gives it: the output that shows
-/// it, its place in that output's arrangement, and its workspace's name, from `arranged`, its
-/// place in an output's arrangement, when it has one, else from its place in the layout.
+/// it, its place in that output's arrangement, and its workspace, by id and by name, from
+/// `arranged`, its place in an output's arrangement, when it has one, else from its place in the
+/// layout.
 fn placement(
     state: &State,
     window: WindowId,
@@ -630,15 +764,17 @@ fn placement(
     let place = arranged
         .filter(|arranged| Some(arranged.output) == output)
         .map(|arranged| arranged.rect);
-    let workspace = match arranged {
-        Some(arranged) => bounded(state.layout.workspace_name(arranged.workspace)),
+    let workspace_id = match arranged {
+        Some(arranged) => Some(arranged.workspace),
         None => state
             .layout
             .window_place(window)
-            .and_then(|place| bounded(state.layout.workspace_name(place.workspace))),
+            .map(|place| place.workspace),
     };
+    let workspace = workspace_id.and_then(|id| bounded(state.layout.workspace_name(id)));
     Placement {
         output,
+        workspace_id,
         workspace,
         place,
     }
@@ -658,6 +794,14 @@ mod tests {
         assert_eq!(cut(""), "");
         let exact = "a".repeat(MAX_EVENT_TEXT + 1);
         assert_eq!(cut(&exact).len(), MAX_EVENT_TEXT);
+        assert_eq!(cut_in_place(long.clone()), cut(&long));
+        assert_eq!(cut_in_place("short".to_owned()), "short");
+        // Characters of 4 bytes: 512 falls on a boundary, or 3 bytes into one.
+        let wide = "\u{1F600}".repeat(200);
+        assert_eq!(cut(&wide).len(), 512);
+        let shifted = format!("a{wide}");
+        assert_eq!(cut(&shifted).len(), 509);
+        assert!(shifted.starts_with(cut(&shifted)));
     }
 
     #[test]
@@ -665,6 +809,7 @@ mod tests {
         let mut marks = EventMarks::default();
         marks.window_opened(WindowId(1), SeatId(2));
         marks.window_texts_changed(WindowId(1));
+        marks.window_state_changed(WindowId(1));
         marks.output_changed(OutputId(1));
         marks.focus_may_have_moved();
         marks.client_refused(SeatId(2), 1);

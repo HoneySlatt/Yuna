@@ -51,6 +51,7 @@ use yuna_types::{OutputId, Rect, Size, WindowId, WindowShell};
 use crate::activation::TokenOrigin;
 use crate::command::refusal;
 use crate::compositor::{PageAsk, WindowDescription, WindowPage};
+use crate::events::{cut, cut_in_place};
 use crate::frames::{HiddenWait, waits_for_frame};
 use crate::rest::DrawCause;
 use crate::seats::seat_of_surface;
@@ -355,13 +356,21 @@ struct FilterFacts {
 }
 
 impl FilterFacts {
-    /// Whether the window of `toplevel` passes the filters of `ask`.
+    /// Whether the window of `toplevel` passes the filters of `ask`. An application id within
+    /// [`MAX_EVENT_TEXT`](yuna_ipc::MAX_EVENT_TEXT) bytes, as a description gives it, finds the
+    /// windows whose own id begins with it once cut; a longer one is compared whole, so that it
+    /// finds its own window alone.
     fn pass(&mut self, state: &State, toplevel: &Toplevel, ask: &PageAsk<'_>) -> bool {
         if let Some(app_id) = ask.app_id {
             let own = self
                 .app_id
                 .get_or_insert_with(|| state.window_app_id(toplevel));
-            if own.as_deref() != Some(app_id) {
+            let matches = if app_id.len() > yuna_ipc::MAX_EVENT_TEXT {
+                own.as_deref() == Some(app_id)
+            } else {
+                own.as_deref().map(cut) == Some(app_id)
+            };
+            if !matches {
                 return false;
             }
         }
@@ -874,7 +883,8 @@ impl State {
     pub(crate) fn describe_windows(&self) -> Vec<WindowDescription> {
         let now = self.clock.now();
         let mut outputs = OutputsNow::default();
-        // Every window's state in one walk of the layout, not one search of a workspace each.
+        // Every window's state in one walk of the layout, not one search of a workspace's
+        // windows each.
         let mut states: HashMap<WindowId, WindowInfo> =
             self.layout.window_states().into_iter().collect();
         // The ids in order are the order windows opened in.
@@ -893,12 +903,12 @@ impl State {
     /// described as [`State::describe_windows`] describes it, and what the walk read for them.
     ///
     /// One walk serves every page. The layout's window states are read once, every window's
-    /// (`Layout::window_states`), never a search of a workspace for each window. The windows are
-    /// walked in id order from the lowest cursor, until each page is full and has met one more
-    /// window that it takes, or none is left: a page knows whether more windows match after it
-    /// without describing them. A window's application id and process are read only when a page
-    /// of its seat filters by them, once for every page, and nothing else of it, its title least.
-    /// The windows the pages give are the only ones described.
+    /// (`Layout::window_states`), never a search of a workspace's windows for each window. The
+    /// windows are walked in id order from the lowest cursor, until each page is full and has
+    /// met one more window that it takes, or none is left: a page knows whether more windows
+    /// match after it without describing them. A window's application id and process are read
+    /// only when a page of its seat filters by them, once for every page, and nothing else of
+    /// it, its title least. The windows the pages give are the only ones described.
     pub(crate) fn describe_windows_pages(
         &self,
         asks: &[PageAsk<'_>],
@@ -976,7 +986,9 @@ impl State {
 
     /// `window`, whose record is `toplevel`, as it says of itself (`facts`) and as the layout
     /// holds it (`info`): where its output's frame draws it at `now`, and its place there, that
-    /// output read from `outputs`, and into it the first time.
+    /// output read from `outputs`, and into it the first time. Its workspace's id is read from
+    /// the layout's record of it (`Layout::window_place`), at a cost that grows with its seat's
+    /// workspaces, never with their windows; its texts are cut as its events cut them.
     fn describe_window(
         &self,
         window: WindowId,
@@ -1001,12 +1013,16 @@ impl State {
         WindowDescription {
             id: window,
             shell,
-            app_id,
-            title,
+            app_id: app_id.map(cut_in_place),
+            title: title.map(cut_in_place),
             pid,
             seat: info.seat,
             output: shown_on,
-            workspace: info.workspace,
+            workspace_id: self
+                .layout
+                .window_place(window)
+                .map(|place| place.workspace),
+            workspace: info.workspace.map(cut_in_place),
             rect,
             place,
             motion_ends,
@@ -1129,9 +1145,10 @@ impl State {
     /// if the first one is past.
     fn request_fullscreen(&mut self, surface: &ToplevelSurface, fullscreen: bool) {
         let root = surface.wl_surface().clone();
-        let result = self
-            .window_of(surface)
-            .map(|window| (window, self.layout.set_fullscreen(window, fullscreen)));
+        let result = self.window_of(surface).map(|window| {
+            self.events.window_state_changed(window);
+            (window, self.layout.set_fullscreen(window, fullscreen))
+        });
         match result {
             Some((window, outcome)) => self.answer_request(&root, window, outcome),
             None => {
@@ -1191,6 +1208,7 @@ impl State {
             return Ok(());
         }
         self.layout.minimise(window).map_err(refusal)?;
+        self.events.window_state_changed(window);
         // It waits for nothing from now on, not even until the arrangement. A window the layout
         // holds with no client (a test seam) has nothing to wait for.
         let root = self

@@ -112,7 +112,7 @@ mod tests {
     use crate::mcp::protocol::Revision;
     use crate::rest::{RestCounts, Source};
     use crate::xwayland::Selection;
-    use yuna_types::{OutputId, Rect, SeatId, WindowId, WindowShell};
+    use yuna_types::{OutputId, Rect, SeatId, WindowId, WindowShell, WorkspaceId};
 
     fn args(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap_or_default()
@@ -462,6 +462,7 @@ mod tests {
             pid: Some(4242),
             seat: SeatId(2),
             output: None,
+            workspace_id: Some(WorkspaceId(3)),
             workspace: None,
             rect: None,
             place: None,
@@ -477,6 +478,8 @@ mod tests {
         assert_eq!(listed["minimised"], json!(false));
         assert_eq!(listed["app_id"], json!("XTerm"));
         assert_eq!(listed["pid"], json!(4242));
+        assert_eq!(listed["workspace_id"], json!(3));
+        assert_eq!(listed["workspace"], Value::Null);
         window.shell = WindowShell::Xdg;
         assert_eq!(window_json(&window, None)["shell"], json!("xdg"));
     }
@@ -491,6 +494,7 @@ mod tests {
             pid: None,
             seat: SeatId(2),
             output: None,
+            workspace_id: None,
             workspace: None,
             rect: None,
             place: None,
@@ -695,6 +699,7 @@ mod tests {
                 seat,
                 window: WindowId(1),
                 output: None,
+                workspace_id: Some(WorkspaceId(6)),
                 workspace: Some("web".to_owned()),
                 place: None,
             },
@@ -703,7 +708,33 @@ mod tests {
         assert_eq!(
             event_json(&placed),
             json!({"seq": 3, "time_ns": 40, "kind": "window_placed", "window": 1,
-                   "output": null, "workspace": "web", "place": null})
+                   "output": null, "workspace_id": 6, "workspace": "web", "place": null})
+        );
+        let state = event(told(
+            yuna_ipc::Event::WindowStateChanged {
+                seat,
+                window: WindowId(1),
+                floating: true,
+                fullscreen: false,
+                minimised: true,
+            },
+            None,
+        ));
+        assert_eq!(
+            event_json(&state),
+            json!({"seq": 3, "time_ns": 40, "kind": "window_state_changed", "window": 1,
+                   "floating": true, "fullscreen": false, "minimised": true})
+        );
+        let responsive = event(told(
+            yuna_ipc::Event::WindowResponsive {
+                seat,
+                window: WindowId(1),
+            },
+            None,
+        ));
+        assert_eq!(
+            event_json(&responsive),
+            json!({"seq": 3, "time_ns": 40, "kind": "window_responsive", "window": 1})
         );
     }
 

@@ -13,13 +13,18 @@
 //! and the clock's advances between them.
 //!
 //! After every step, the events taken (`Compositor::take_events`) are folded into a state: each
-//! window with its facts, each output, each seat's focus. It must equal what
-//! `Compositor::windows` and `Compositor::output_descriptions` describe, the texts cut as events
-//! cut them, and the places compared once no arrangement is pending. Each event must change what
-//! it folds into, and a window is told at most once a step for each kind: a fact told twice, or
-//! changed and changed back and told, fails. An output is told changed exactly when its
-//! description changed since the last step. A window opened and closed within one round leaves
-//! nothing to compare: its step must tell it opened, then closed.
+//! window with its facts, each output, each seat's focus. A window told opened is tiled, not
+//! fullscreen, not minimised and answering until an event says otherwise (`yuna_ipc::Event`). The
+//! state must equal what `Compositor::windows` and `Compositor::output_descriptions` describe,
+//! field by field: a window's texts, which both cut at the same bound and no event gives past it;
+//! its process and shell; whether it floats, is fullscreen, is minimised and answers; and, once no
+//! arrangement is pending, its output, its workspace by id and by name, and its place (ADR-0153,
+//! ADR-0182). Each event must change what it folds into, and a window is told at most once a step
+//! for each kind: a fact told twice, or changed and changed back and told, fails. An output is
+//! told changed exactly when its description changed since the last step. A window opened and
+//! closed within one round leaves nothing to compare: its step must tell it opened, then closed.
+//! Every window here is a Wayland one, which Yuna never pings: an X11 window unresponsive, then
+//! answering again, is `x11_windows.rs`'s story.
 //!
 //! Two tests share the cases: animations off, as both headless modes default, and on. A failure
 //! shrinks to the shortest sequence that still fails, printed as its steps; proptest keeps its
@@ -35,7 +40,7 @@ use proptest::test_runner::{FileFailurePersistence, TestRunner, contextualize_co
 use yuna::{ClockMode, Compositor, Config, OWNER_SEAT, OutputDescription, OutputMode};
 use yuna_ipc::{Caller, Command, Event, MAX_EVENT_TEXT};
 use yuna_motion::Settings;
-use yuna_types::{Direction, OutputId, Rect, SeatId, Tiling, WindowShell};
+use yuna_types::{Direction, OutputId, Rect, SeatId, Tiling, WindowId, WindowShell, WorkspaceId};
 
 use crate::RED;
 use crate::client::Client;
@@ -280,8 +285,8 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
-/// `text` as an event gives it: its first [`MAX_EVENT_TEXT`] bytes at most, in whole
-/// characters.
+/// `text` as an event and a description give it: its first [`MAX_EVENT_TEXT`] bytes at most, in
+/// whole characters.
 fn cut(text: &str) -> String {
     let end = text
         .char_indices()
@@ -292,15 +297,11 @@ fn cut(text: &str) -> String {
     text[..end].to_owned()
 }
 
-fn cut_text(text: &Option<String>) -> Option<String> {
-    text.as_deref().map(cut)
-}
-
-/// Fails for a text an event gives past [`MAX_EVENT_TEXT`].
+/// Fails for a text an event or a description gives past [`MAX_EVENT_TEXT`].
 fn check_cut(text: &Option<String>) -> Result<(), String> {
     match text {
         Some(text) if text.len() > MAX_EVENT_TEXT => {
-            Err(format!("an event gives {} bytes of text", text.len()))
+            Err(format!("{} bytes of text given", text.len()))
         }
         _ => Ok(()),
     }
@@ -317,7 +318,9 @@ fn kind(event: &Event) -> &'static str {
         Event::WindowOpened { .. } => "window_opened",
         Event::WindowChanged { .. } => "window_changed",
         Event::WindowPlaced { .. } => "window_placed",
+        Event::WindowStateChanged { .. } => "window_state_changed",
         Event::WindowUnresponsive { .. } => "window_unresponsive",
+        Event::WindowResponsive { .. } => "window_responsive",
         Event::WindowClosed { .. } => "window_closed",
         Event::Focus { .. } => "focus",
         Event::OutputAdded { .. } => "output_added",
@@ -338,8 +341,12 @@ struct ToldWindow {
     pid: Option<i32>,
     shell: WindowShell,
     output: Option<OutputId>,
+    workspace_id: Option<WorkspaceId>,
     workspace: Option<String>,
     place: Option<Rect>,
+    floating: bool,
+    fullscreen: bool,
+    minimised: bool,
     unresponsive: bool,
 }
 
@@ -376,7 +383,9 @@ impl Folded {
                 Event::WindowOpened { window, .. }
                 | Event::WindowChanged { window, .. }
                 | Event::WindowPlaced { window, .. }
+                | Event::WindowStateChanged { window, .. }
                 | Event::WindowUnresponsive { window, .. }
+                | Event::WindowResponsive { window, .. }
                 | Event::WindowClosed { window, .. } => Some(window.0),
                 _ => None,
             };
@@ -415,6 +424,7 @@ impl Folded {
             } => {
                 check_cut(app_id)?;
                 check_cut(title)?;
+                // Tiled, not fullscreen, not minimised and answering until told otherwise.
                 let opened = ToldWindow {
                     seat: *seat,
                     app_id: app_id.clone(),
@@ -422,8 +432,12 @@ impl Folded {
                     pid: *pid,
                     shell: *shell,
                     output: None,
+                    workspace_id: None,
                     workspace: None,
                     place: None,
+                    floating: false,
+                    fullscreen: false,
+                    minimised: false,
                     unresponsive: false,
                 };
                 if self.windows.insert(window.0, opened).is_some() {
@@ -448,18 +462,35 @@ impl Folded {
             Event::WindowPlaced {
                 window,
                 output,
+                workspace_id,
                 workspace,
                 place,
                 ..
             } => {
                 check_cut(workspace)?;
                 let told = self.window(window.0, event)?;
-                if (told.output, &told.workspace, told.place) == (*output, workspace, *place) {
+                let placement = (*output, *workspace_id, workspace, *place);
+                if (told.output, told.workspace_id, &told.workspace, told.place) == placement {
                     return unchanged();
                 }
                 told.output = *output;
+                told.workspace_id = *workspace_id;
                 told.workspace = workspace.clone();
                 told.place = *place;
+            }
+            Event::WindowStateChanged {
+                window,
+                floating,
+                fullscreen,
+                minimised,
+                ..
+            } => {
+                let told = self.window(window.0, event)?;
+                let state = (*floating, *fullscreen, *minimised);
+                if (told.floating, told.fullscreen, told.minimised) == state {
+                    return unchanged();
+                }
+                (told.floating, told.fullscreen, told.minimised) = state;
             }
             Event::WindowUnresponsive { window, .. } => {
                 let told = self.window(window.0, event)?;
@@ -467,6 +498,13 @@ impl Folded {
                     return unchanged();
                 }
                 told.unresponsive = true;
+            }
+            Event::WindowResponsive { window, .. } => {
+                let told = self.window(window.0, event)?;
+                if !told.unresponsive {
+                    return unchanged();
+                }
+                told.unresponsive = false;
             }
             Event::WindowClosed { window, .. } => {
                 if self.windows.remove(&window.0).is_none() {
@@ -505,8 +543,10 @@ impl Folded {
         Ok(())
     }
 
-    /// Compares what was told with what `compositor` describes now: the windows, their texts
-    /// cut, their places once no arrangement is pending; each seat's focus; the outputs.
+    /// Compares what was told with what `compositor` describes now: the windows, every field
+    /// the events tell (not their drawn rectangle nor when their motion ends), their texts within
+    /// the cut, their output, workspace and place once no
+    /// arrangement is pending; each seat's focus; the outputs.
     fn compare(&self, compositor: &Compositor) -> Result<(), String> {
         let windows = compositor.windows();
         let pending = compositor.arrangement_pending();
@@ -517,19 +557,30 @@ impl Folded {
         }
         for window in &windows {
             let told = &self.windows[&window.id.0];
+            for text in [&window.app_id, &window.title, &window.workspace] {
+                check_cut(text).map_err(|cut| format!("window {}: {cut}", window.id.0))?;
+            }
             let described = ToldWindow {
                 seat: window.seat,
-                app_id: cut_text(&window.app_id),
-                title: cut_text(&window.title),
+                app_id: window.app_id.clone(),
+                title: window.title.clone(),
                 pid: window.pid,
                 shell: window.shell,
                 output: if pending { told.output } else { window.output },
+                workspace_id: if pending {
+                    told.workspace_id
+                } else {
+                    window.workspace_id
+                },
                 workspace: if pending {
                     told.workspace.clone()
                 } else {
-                    cut_text(&window.workspace)
+                    window.workspace.clone()
                 },
                 place: if pending { told.place } else { window.place },
+                floating: window.floating,
+                fullscreen: window.fullscreen,
+                minimised: window.minimised,
                 unresponsive: window.unresponsive,
             };
             if *told != described {
@@ -835,10 +886,10 @@ impl Run {
             .expect("the compositor dispatches");
     }
 
-    /// Takes the events, folds them in, and compares what they told with what is described.
-    /// After a step that opened and closed a window in one round, they must tell a window
-    /// opened, then closed.
-    fn check(&mut self, opened_and_closed: bool) -> Result<(), String> {
+    /// Takes the events, folds them in, and compares what they told with what is described;
+    /// gives the events. After a step that opened and closed a window in one round, they must
+    /// tell a window opened, then closed.
+    fn check(&mut self, opened_and_closed: bool) -> Result<Vec<Event>, String> {
         let events = self.compositor.take_events();
         if opened_and_closed {
             let opened = events.iter().find_map(|event| match event {
@@ -862,7 +913,25 @@ impl Run {
         }
         self.folded.fold(&events, &self.outputs, &now)?;
         self.outputs = now;
-        self.folded.compare(&self.compositor)
+        self.folded.compare(&self.compositor)?;
+        Ok(events)
+    }
+
+    /// Does each of `steps` and checks the events after it, as [`run`] does, every command
+    /// applied; gives the events they told, in order.
+    fn steps(&mut self, steps: &[Step]) -> Vec<Event> {
+        let mut told = Vec::new();
+        for step in steps {
+            self.apply(step);
+            self.settle();
+            let checked = self.check(matches!(step, Step::OpenAndClose { .. }));
+            match checked {
+                Ok(events) => told.extend(events),
+                Err(error) => panic!("{step:?}: {error}"),
+            }
+            assert_eq!(self.refused, Vec::<String>::new(), "{step:?}");
+        }
+        told
     }
 }
 
@@ -965,7 +1034,9 @@ fn the_event_stream_tells_what_the_compositor_describes_with_animations() {
 /// off and on, every command of theirs applied: a workspace that loses its name, its windows
 /// shown, then hidden on it; a window whose output is removed while it slides, told its output
 /// once the motion ends; a window moved to another output of its seat, floated, given a size,
-/// minimised and brought back.
+/// minimised and brought back; and a fullscreen that another window's operation ends, in
+/// dwindle: a fullscreen window moved into a workspace not shown that holds one, which no output
+/// arranges before or after, and another window focused beside a fullscreen one.
 #[test]
 fn sequences_written_out() {
     let on_first = |order| Step::Command { seat: 0, order };
@@ -1049,6 +1120,38 @@ fn sequences_written_out() {
                 Step::Advance(20),
             ],
         ),
+        // Fullscreen on "two" in dwindle, which another fullscreen window joins while "two" is
+        // not shown: the first leaves fullscreen, hidden behind the second before and after.
+        (
+            FirstSeat::Agent,
+            vec![
+                on_first(Order::FocusWorkspace(1)),
+                on_first(Order::Dwindle(true)),
+                open.clone(),
+                on_first(Order::Fullscreen(true)),
+                Step::Advance(20),
+                on_first(Order::FocusWorkspace(0)),
+                open.clone(),
+                on_first(Order::Fullscreen(true)),
+                Step::Advance(20),
+                on_first(Order::MoveToWorkspace(1)),
+                Step::Advance(20),
+            ],
+        ),
+        // Two windows in dwindle, the second fullscreen, then the first focused: the second
+        // leaves fullscreen, a command naming the first alone.
+        (
+            FirstSeat::Agent,
+            vec![
+                on_first(Order::Dwindle(true)),
+                open.clone(),
+                open.clone(),
+                on_first(Order::Fullscreen(true)),
+                Step::Advance(20),
+                on_first(Order::FocusWindow(0)),
+                Step::Advance(20),
+            ],
+        ),
     ];
     for (first, steps) in sequences {
         for animations in [Animations::Off, Animations::On] {
@@ -1062,5 +1165,302 @@ fn sequences_written_out() {
                 panic!("{error}, animations {animations:?}");
             }
         }
+    }
+}
+
+/// The window `events` tell opened; the first when several are.
+fn opened_window(events: &[Event]) -> WindowId {
+    events
+        .iter()
+        .find_map(|event| match event {
+            Event::WindowOpened { window, .. } => Some(*window),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no window told opened: {events:?}"))
+}
+
+/// The states `events` tell of `window`, as (floating, fullscreen, minimised), in order.
+fn states_of(events: &[Event], window: WindowId) -> Vec<(bool, bool, bool)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::WindowStateChanged {
+                window: told,
+                floating,
+                fullscreen,
+                minimised,
+                ..
+            } if *told == window => Some((*floating, *fullscreen, *minimised)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where `events` tell `window` rests, as (workspace's id, its name), in order.
+fn workspaces_of(events: &[Event], window: WindowId) -> Vec<(Option<WorkspaceId>, Option<String>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::WindowPlaced {
+                window: told,
+                workspace_id,
+                workspace,
+                ..
+            } if *told == window => Some((*workspace_id, workspace.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `window` as the compositor describes it.
+fn described(compositor: &Compositor, window: WindowId) -> yuna::WindowDescription {
+    compositor
+        .windows()
+        .into_iter()
+        .find(|described| described.id == window)
+        .unwrap_or_else(|| panic!("window {} is not described", window.0))
+}
+
+/// A window's state is told once for each change a build sees, all three facts as they are then
+/// (ADR-0182), the oracle folding each build beside: opened tiled, nothing is told of its state;
+/// floated, made fullscreen, minimised and brought back by commands, then made fullscreen, left
+/// fullscreen and minimised by its client, each change one `WindowStateChanged`; tiled and
+/// floated again within one build, nothing. A window that opens fullscreen is told so in the
+/// build that tells it opened.
+#[test]
+fn a_windows_state_is_told_once_for_each_change_and_build() {
+    let command = |order| Step::Command { seat: 0, order };
+    for animations in [Animations::Off, Animations::On] {
+        let mut run = Run::new(animations, FirstSeat::Agent);
+        run.check(false).expect("the start");
+        let opened = run.steps(&[Step::Open {
+            slot: 0,
+            app_id: None,
+            title: None,
+        }]);
+        let window = opened_window(&opened);
+        assert_eq!(states_of(&opened, window), [], "opened tiled: {opened:?}");
+        for (order, state) in [
+            (Order::Floating(true), (true, false, false)),
+            // Fullscreen tiles it; it floats again once out of fullscreen.
+            (Order::Fullscreen(true), (false, true, false)),
+            // Minimised, it keeps the states it comes back with.
+            (Order::Minimise, (false, true, true)),
+            (Order::FocusWindow(0), (false, true, false)),
+            (Order::Fullscreen(false), (true, false, false)),
+        ] {
+            let told = run.steps(&[command(order.clone()), Step::Advance(20)]);
+            assert_eq!(states_of(&told, window), [state], "{order:?}: {told:?}");
+        }
+
+        let index = run.open[0][0];
+        let client_asks = |run: &mut Run, ask: &dyn Fn(&mut Client)| {
+            ask(run.client(0));
+            run.steps(&[Step::Dispatch, Step::Advance(20)])
+        };
+        let told = client_asks(&mut run, &|client| client.set_fullscreen(index, true));
+        assert_eq!(states_of(&told, window), [(false, true, false)], "{told:?}");
+        let told = client_asks(&mut run, &|client| client.set_fullscreen(index, false));
+        assert_eq!(states_of(&told, window), [(true, false, false)], "{told:?}");
+        let told = client_asks(&mut run, &|client| client.set_minimized(index));
+        assert_eq!(states_of(&told, window), [(true, false, true)], "{told:?}");
+        let told = run.steps(&[command(Order::FocusWindow(0)), Step::Advance(20)]);
+        assert_eq!(states_of(&told, window), [(true, false, false)], "{told:?}");
+
+        // Tiled and floated again before a build: nothing to tell.
+        run.apply(&command(Order::Floating(false)));
+        let told = run.steps(&[command(Order::Floating(true)), Step::Advance(20)]);
+        assert_eq!(states_of(&told, window), [], "{told:?}");
+
+        // A window that opens fullscreen: told opened, then its state, in one build.
+        let client = run.client(0);
+        let fullscreen = client.create_window();
+        client.set_fullscreen(fullscreen, true);
+        client.commit(fullscreen);
+        run.settle();
+        let client = run.client(0);
+        client.ack(fullscreen);
+        client.attach(fullscreen, BUFFER.0, BUFFER.1, RED);
+        client.commit(fullscreen);
+        let told = run.steps(&[Step::Dispatch]);
+        let second = opened_window(&told);
+        assert_ne!(second, window);
+        assert_eq!(states_of(&told, second), [(false, true, false)], "{told:?}");
+        let opened_at = told.iter().position(
+            |event| matches!(event, Event::WindowOpened { window, .. } if *window == second),
+        );
+        let state_at = told.iter().position(
+            |event| matches!(event, Event::WindowStateChanged { window, .. } if *window == second),
+        );
+        assert!(opened_at < state_at, "{told:?}");
+    }
+}
+
+/// A window moved to another workspace is told it by the workspace's id, which `windows` and
+/// the layout's workspaces give alike (ADR-0182); that workspace loses its name and the window
+/// is told it again, the same id with no name.
+#[test]
+fn a_window_moved_to_another_workspace_is_told_its_id() {
+    let mut run = Run::new(Animations::Off, FirstSeat::Agent);
+    run.check(false).expect("the start");
+    let opened = run.steps(&[
+        Step::Open {
+            slot: 0,
+            app_id: None,
+            title: None,
+        },
+        Step::Advance(20),
+    ]);
+    let window = opened_window(&opened);
+    let first = described(&run.compositor, window).workspace_id;
+    assert!(first.is_some());
+    assert_eq!(
+        workspaces_of(&opened, window),
+        [(first, None)],
+        "{opened:?}"
+    );
+
+    let command = |order| Step::Command { seat: 0, order };
+    let moved = run.steps(&[command(Order::MoveToWorkspace(1)), Step::Advance(20)]);
+    let output = described(&run.compositor, window)
+        .output
+        .expect("shown: the seat follows it");
+    let two = run
+        .compositor
+        .layout()
+        .workspaces(output)
+        .expect("its output's workspaces")
+        .into_iter()
+        .find(|workspace| workspace.name.as_deref() == Some("two"))
+        .expect("the workspace two")
+        .id;
+    assert_ne!(Some(two), first);
+    assert_eq!(
+        workspaces_of(&moved, window),
+        [(Some(two), Some("two".to_owned()))],
+        "{moved:?}"
+    );
+    assert_eq!(described(&run.compositor, window).workspace_id, Some(two));
+
+    let unnamed = run.steps(&[command(Order::RemoveWorkspace(1)), Step::Advance(20)]);
+    assert_eq!(
+        workspaces_of(&unnamed, window),
+        [(Some(two), None)],
+        "{unnamed:?}"
+    );
+}
+
+/// A title of 600 bytes, an application id of 600 and a workspace's name of 600 are cut alike
+/// in `Compositor::windows` and in the events, at 512 bytes at most and at a character's
+/// boundary (ADR-0182); a page filtered by the application id finds the window whether it is
+/// asked cut or whole, the cut id finding a sibling that shares its 512 bytes and a whole id its
+/// own window alone; a title changed past the cut changes neither. On the owner's seat: an
+/// agent's seat bounds a workspace's name below the cut.
+#[test]
+fn texts_of_600_bytes_are_cut_alike_in_the_reads_and_the_events() {
+    // 200 characters of 3 bytes, the cut falling inside the 171st; 600 of one byte.
+    let title = Text::Long {
+        wide: true,
+        len: 199,
+        last: '€',
+    };
+    let app_id = Text::Long {
+        wide: false,
+        len: 599,
+        last: 'z',
+    };
+    assert_eq!((title.render().len(), app_id.render().len()), (600, 600));
+    let (title_cut, app_id_cut) = (cut(&title.render()), cut(&app_id.render()));
+    assert_eq!((title_cut.len(), app_id_cut.len()), (510, MAX_EVENT_TEXT));
+
+    let mut run = Run::new(Animations::Off, FirstSeat::Owner);
+    run.check(false).expect("the start");
+    let opened = run.steps(&[Step::Open {
+        slot: 0,
+        app_id: Some(app_id),
+        title: Some(title),
+    }]);
+    let window = opened_window(&opened);
+    let told = opened.iter().find_map(|event| match event {
+        Event::WindowOpened { title, app_id, .. } => Some((title.clone(), app_id.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        told,
+        Some((Some(title_cut.clone()), Some(app_id_cut.clone())))
+    );
+    let read = described(&run.compositor, window);
+    assert_eq!(
+        (read.title, read.app_id),
+        (Some(title_cut), Some(app_id_cut.clone()))
+    );
+    // A page filtered by its application id finds it by the id it lists, cut, as by the whole.
+    for asked in [app_id_cut, app_id.render()] {
+        let (page, _) =
+            run.compositor
+                .windows_page(run.seats[0], None, usize::MAX, Some(&asked), None);
+        let found: Vec<WindowId> = page.iter().map(|listed| listed.id).collect();
+        assert_eq!(found, [window], "{} bytes asked", asked.len());
+    }
+    // Past the cut, another title: the same once cut, so neither read nor told changes.
+    let changed = run.steps(&[Step::SetTitle {
+        slot: 0,
+        window: 0,
+        title: Text::Long {
+            wide: true,
+            len: 199,
+            last: '!',
+        },
+    }]);
+    assert!(
+        !changed
+            .iter()
+            .any(|event| matches!(event, Event::WindowChanged { .. })),
+        "{changed:?}"
+    );
+
+    let moved = run.steps(&[
+        Step::Command {
+            seat: 0,
+            order: Order::MoveToWorkspace(2),
+        },
+        Step::Advance(20),
+    ]);
+    let name_cut = cut(&workspace(2));
+    assert_eq!(workspace(2).len(), 600);
+    assert_eq!(name_cut.len(), MAX_EVENT_TEXT);
+    let placed = workspaces_of(&moved, window);
+    assert_eq!(placed.len(), 1, "{moved:?}");
+    assert_eq!(placed[0].1.as_deref(), Some(name_cut.as_str()));
+    assert_eq!(described(&run.compositor, window).workspace, Some(name_cut));
+
+    // A second window whose id shares those 512 bytes: the cut id finds both, each whole id its
+    // own window alone, and a whole id of neither none.
+    let sibling_id = Text::Long {
+        wide: false,
+        len: 599,
+        last: 'y',
+    };
+    let sibling = opened_window(&run.steps(&[Step::Open {
+        slot: 0,
+        app_id: Some(sibling_id),
+        title: None,
+    }]));
+    let neither = Text::Long {
+        wide: false,
+        len: 599,
+        last: 'x',
+    };
+    for (asked, wanted) in [
+        (cut(&app_id.render()).to_owned(), vec![window, sibling]),
+        (app_id.render(), vec![window]),
+        (sibling_id.render(), vec![sibling]),
+        (neither.render(), vec![]),
+    ] {
+        let (page, _) =
+            run.compositor
+                .windows_page(run.seats[0], None, usize::MAX, Some(&asked), None);
+        let found: Vec<WindowId> = page.iter().map(|listed| listed.id).collect();
+        assert_eq!(found, wanted, "{} bytes asked", asked.len());
     }
 }

@@ -905,12 +905,40 @@ fn closing_an_x11_window_sends_wm_delete_window() {
         .expect("the layout and the shells agree");
 }
 
+/// The fullscreen state an X11 window's client asks, in and out, each told once
+/// ([ADR-0182](../../../../docs/adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)).
+fn told_fullscreen(seat: &mut X11Seat, window: WindowId, fullscreen: bool) {
+    let told = wait(&mut seat.compositor, "its state told", |compositor| {
+        let told = compositor.take_events();
+        told.iter()
+            .any(|event| matches!(event, Told::WindowStateChanged { .. }))
+            .then_some(told)
+    });
+    let states: Vec<&Told> = told
+        .iter()
+        .filter(|event| matches!(event, Told::WindowStateChanged { .. }))
+        .collect();
+    assert_eq!(
+        states,
+        [&Told::WindowStateChanged {
+            seat: seat.seat,
+            window,
+            floating: false,
+            fullscreen,
+            minimised: false,
+        }],
+        "{told:?}"
+    );
+}
+
 #[test]
 fn an_x11_window_asks_fullscreen() {
     let mut seat = X11Seat::new("fullscreen", &[at_1_5()], ClockMode::Real, off());
+    seat.compositor.watch_events();
     let client = seat.client();
     let (client, window, described, _) =
         open_drawn(&mut seat.compositor, client, &WindowSpec::named("full"));
+    seat.compositor.take_events();
     let output = seat.output_rect(seat.outputs[0]);
     let fullscreen_atom = client.atoms._NET_WM_STATE_FULLSCREEN;
     let client = step(&mut seat.compositor, client, move |client| {
@@ -939,16 +967,18 @@ fn an_x11_window_asks_fullscreen() {
         client.net_wm_state(window)
     });
     assert!(state.contains(&fullscreen_atom), "{state:?}");
+    told_fullscreen(&mut seat, described.id, true);
 
     let client = step(&mut seat.compositor, client, move |client| {
         client.ask_fullscreen(window, false)
     })
     .0;
     let client = geometry_becomes(&mut seat.compositor, client, window, x11_tile(output));
-    let (_, state) = step(&mut seat.compositor, client, move |client| {
+    let (_client, state) = step(&mut seat.compositor, client, move |client| {
         client.net_wm_state(window)
     });
     assert!(!state.contains(&fullscreen_atom), "{state:?}");
+    told_fullscreen(&mut seat, described.id, false);
 }
 
 #[test]
@@ -1840,10 +1870,11 @@ fn unresponsive(compositor: &Compositor, window: WindowId) -> bool {
         .is_some_and(|listed| listed.unresponsive)
 }
 
-/// An X11 window's events (ADR-0153), which the oracle of `event_stream.rs` does not reach: it is
-/// told opened as X11's, with its title and its class; changed once its `_NET_WM_NAME` changes,
-/// as its manager reads it; and unresponsive once a ping it was sent, asked to close, is left
-/// unanswered past its time, once however long it stays so.
+/// An X11 window's events (ADR-0153, ADR-0182), which the oracle of `event_stream.rs` does not
+/// reach: it is told opened as X11's, with its title and its class; changed once its
+/// `_NET_WM_NAME` changes, as its manager reads it; unresponsive once a ping it was sent, asked
+/// to close, is left unanswered past its time, once however long it stays so; and responsive
+/// once it answers that ping, late, once, as `windows` gives it.
 #[test]
 fn an_x11_windows_events_tell_its_texts_and_unresponsiveness() {
     let mut seat = X11Seat::new("x11-events", &[at_1_5()], ClockMode::Manual, off());
@@ -1899,13 +1930,16 @@ fn an_x11_windows_events_tell_its_texts_and_unresponsiveness() {
         .command(Caller::on_seat(seat.seat), Command::CloseWindow(Some(id)))
         .expect("asked to close");
     let asked = seat.compositor.now();
-    let (client, ()) = step(&mut seat.compositor, client, move |client| {
+    let (client, ping) = step(&mut seat.compositor, client, move |client| {
         let atoms = client.atoms;
-        client.wait_for("its ping", |event| {
+        let ping = client.wait_for("its ping", |event| {
             matches!(event, Event::ClientMessage(message)
                 if message.window == window && message.data.as_data32()[0] == atoms._NET_WM_PING)
         })?;
-        Ok(())
+        match ping {
+            Event::ClientMessage(message) => Ok(message),
+            _ => Err("not a client message".to_owned()),
+        }
     });
     let past = asked + X11_PING_TIMEOUT + Duration::from_millis(1);
     seat.compositor
@@ -1922,7 +1956,7 @@ fn an_x11_windows_events_tell_its_texts_and_unresponsiveness() {
     seat.compositor
         .advance(Duration::from_secs(3600))
         .expect("the clock moves");
-    let (_client, ()) = step(&mut seat.compositor, client, |client| client.sync());
+    let (client, ()) = step(&mut seat.compositor, client, |client| client.sync());
     let later = seat.compositor.take_events();
     assert!(
         !later
@@ -1930,6 +1964,29 @@ fn an_x11_windows_events_tell_its_texts_and_unresponsiveness() {
             .any(|event| matches!(event, Told::WindowUnresponsive { .. })),
         "told twice: {later:?}"
     );
+
+    // Its program thaws, and answers the ping it left: it responds again.
+    let (client, ()) = step(&mut seat.compositor, client, move |client| {
+        client.answer_ping(ping)
+    });
+    let answered = wait(
+        &mut seat.compositor,
+        "the window told responsive",
+        |compositor| {
+            let told = compositor.take_events();
+            (!told.is_empty()).then_some(told)
+        },
+    );
+    assert_eq!(
+        answered,
+        [Told::WindowResponsive {
+            seat: seat.seat,
+            window: id
+        }]
+    );
+    assert!(!unresponsive(&seat.compositor, id));
+    let (_client, ()) = step(&mut seat.compositor, client, |client| client.sync());
+    assert_eq!(seat.compositor.take_events(), Vec::<Told>::new());
 }
 
 #[test]

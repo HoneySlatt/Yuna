@@ -120,9 +120,10 @@ pub fn definitions() -> Value {
         {
             "name": "workspaces",
             "title": "Workspaces",
-            "description": "List a seat's workspaces by output, with their windows; create or \
-                remove a named one; show one; or move a window to one, created if needed. A \
-                removed workspace keeps its windows, unnamed.",
+            "description": "List a seat's workspaces by output, with their ids and windows; \
+                create or remove a named one; show one; or move a window to one, created if \
+                needed. A removed workspace keeps its windows and its id, unnamed: a workspace \
+                keeps its id for its life, as windows' and events' workspace_id give it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -225,7 +226,8 @@ pub fn definitions() -> Value {
             "description": "List a seat's windows, in the order they opened: id, seat, shell \
                 (xdg for a Wayland program's window, x11 for an X11 program's), application id \
                 (an X11 window's WM_CLASS class; null when its client gave none), title, process \
-                id, output, \
+                id, output, workspace_id: its workspace's, which it keeps for its life, named or \
+                not, \
                 workspace (null for an unnamed one), rect: the logical rectangle it is drawn at \
                 now, or where its output's last frame drew it when that frame was sampled \
                 later (null when its output's frame does not draw it), place: its rectangle in the layout, where it rests \
@@ -235,6 +237,7 @@ pub fn definitions() -> Value {
                 again, its output and place null, floating and fullscreen those it comes back \
                 with, \
                 unresponsive: an X11 window asked to close that left its ping unanswered 5 s. \
+                A title, an app_id or a workspace is cut to 512 bytes, as events cut them. \
                 With neither --animations nor --reduced-motion, rect is place and \
                 motion_ends_ns null. With colour, each window also gives colours: one \
                 entry for each of its surfaces that declared its colours through \
@@ -255,7 +258,9 @@ pub fn definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "seat": seat,
-                    "app_id": { "type": "string", "description": "only this application id" },
+                    "app_id": { "type": "string", "description": "only this application id: one of \
+                        512 bytes at most finds the windows whose id, cut to 512 bytes as windows \
+                        gives it, is it; a longer one is compared whole" },
                     "pid": { "type": "integer", "description": "only this client process" },
                     "colour": { "type": "boolean",
                         "description": "also give the colours each window's surfaces declared; \
@@ -284,12 +289,19 @@ pub fn definitions() -> Value {
                 what changed at the end of each round, and at each events call, so that one \
                 without after waits only for what comes after it; a window is told at most once \
                 a build for each kind, and a window that opens and closes between two builds, \
-                between two calls too, is told opened, then closed. Kinds: window_opened \
+                between two calls too, is told opened, then closed. Folded, the events give \
+                what windows gives of each window but its rect, motion_ends_ns and colours, \
+                which windows alone gives: one told opened is tiled, not fullscreen, \
+                not minimised and answering until told otherwise, in the same build when it \
+                opens so. Kinds: window_opened \
                 (window, app_id, title, pid, shell); window_closed (window); window_changed \
                 (window, title, app_id: either changed, however often since the last build); \
-                window_placed (window, output, workspace, place: where it rests in the layout \
-                changed, told once the layout is arranged); window_unresponsive (window: it \
-                left a ping unanswered, as windows' unresponsive tells); focus (window: the \
+                window_placed (window, output, workspace_id, workspace, place: where it rests in \
+                the layout changed, told once the layout is arranged); window_state_changed \
+                (window, floating, fullscreen, minimised: any changed, all three as they are \
+                now, as windows gives them); window_unresponsive (window: it \
+                left a ping unanswered, as windows' unresponsive tells); window_responsive \
+                (window: one told unresponsive answered a ping again); focus (window: the \
                 seat's focus \
                 moved, null for none); program_exited (program, exit_code or signal, the other \
                 null, both null when its end is unknown); client_left (pid, program, reason, error: a Wayland connection of the \

@@ -33,7 +33,7 @@ use yuna::{
     ClockMode, Compositor, Config, Counters, MAX_MENUS_PER_CLIENT, MAX_WINDOWS_PER_CLIENT,
     OutputMode, X11Display, XwaylandConfig,
 };
-use yuna_ipc::{Caller, Command};
+use yuna_ipc::{Caller, Command, MAX_EVENT_TEXT};
 use yuna_types::{OutputId, Rect, SeatId, WindowId};
 
 use crate::client::Client;
@@ -297,9 +297,10 @@ fn a_title_of_16_mib_is_read_to_its_bound() {
             .into_iter()
             .find(|window| window.app_id.as_deref() == Some("X11Test") && window.rect.is_some())
     });
-    // Read to 64 KiB, the bound of a read; kept to 4 KiB, the bound of a title kept.
+    // Read to 64 KiB, the bound of a read; kept to 4 KiB, the bound of a title kept, which
+    // `properties.rs`' tests check; described to 512 bytes, as its events give it (ADR-0182).
     let title = described.title.expect("a title");
-    assert_eq!(title.len(), 4 * 1024, "the title is cut at its bound");
+    assert_eq!(title.len(), MAX_EVENT_TEXT, "the title is cut at its bound");
     assert!(title.bytes().all(|byte| byte == b'a'));
     hostile.end(vec![client]);
 }

@@ -67,6 +67,7 @@ use crate::compositor::{Compositor, OutputDescription, WindowDescription};
 use crate::dbus::{
     BUS_INTERFACE, BUS_NAME, BUS_PATH, Body, Connection, Kind, Message, unix_address,
 };
+use crate::events::cut;
 use crate::rest::{Source, Wake, insert_source};
 use crate::state::State;
 use bus::{BusFiles, START_LIMIT};
@@ -1263,11 +1264,12 @@ fn call_result(
             [] => None,
             several => {
                 // A window without a title is one whose node has no name; a title several
-                // windows share names none of them.
-                let title = walk
+                // windows share names none of them. Cut as a description cuts its title.
+                let name = walk
                     .window_node(app_index, node_index)
                     .and_then(|window_node| window_node.name.as_deref())
                     .unwrap_or_default();
+                let title = cut(name);
                 let titled: Vec<&WindowDescription> = several
                     .iter()
                     .copied()

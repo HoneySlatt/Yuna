@@ -23,7 +23,7 @@ use yuna_ipc::{Caller, Command, Done, Event, ProtocolError, Refusal};
 use yuna_layout::{Layout, OpenOptions};
 use yuna_motion::{Change, Drawn, Settings};
 use yuna_process::{has_exited, lineage_under_yuna};
-use yuna_types::{OutputId, PixelRect, Rect, SeatId, WindowId, WindowShell};
+use yuna_types::{OutputId, PixelRect, Rect, SeatId, WindowId, WindowShell, WorkspaceId};
 
 use crate::Error;
 use crate::canary::ParityCanary;
@@ -148,7 +148,10 @@ pub struct Counters {
     pub windows_described_for_pages: u64,
 }
 
-/// A window, as [`Compositor::windows`] describes it.
+/// A window, as [`Compositor::windows`] describes it. Its texts are cut at
+/// [`MAX_EVENT_TEXT`](yuna_ipc::MAX_EVENT_TEXT) bytes, at a character's boundary, as its events
+/// cut them, so that the events folded give what a description gives
+/// ([ADR-0182](../../../docs/adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowDescription {
     /// Its id in the layout.
@@ -156,9 +159,10 @@ pub struct WindowDescription {
     /// The shell behind it.
     pub shell: WindowShell,
     /// The application id its client set (`xdg_toplevel.set_app_id`), or an X11 window's
-    /// `WM_CLASS` class, if any.
+    /// `WM_CLASS` class, if any, cut.
     pub app_id: Option<String>,
-    /// Its title (`xdg_toplevel.set_title`, an X11 window's `_NET_WM_NAME` or `WM_NAME`), if any.
+    /// Its title (`xdg_toplevel.set_title`, an X11 window's `_NET_WM_NAME` or `WM_NAME`), if any,
+    /// cut.
     pub title: Option<String>,
     /// The process id of its client, as the kernel gives it for the client's socket; for an X11
     /// window, as X11 records its client's connection (XRes), else as the window says
@@ -169,7 +173,11 @@ pub struct WindowDescription {
     /// The output it is shown on, the one that tells it it is visible: where its place is, or,
     /// while it slides out of view, where it is still drawn; none when it is hidden.
     pub output: Option<OutputId>,
-    /// Its workspace's name; none for an unnamed workspace.
+    /// Its workspace's id, which the workspace keeps for its life, named or not: as the layout
+    /// holds it now, its place pending or not. None only for a window no workspace holds, which
+    /// a window described never is.
+    pub workspace_id: Option<WorkspaceId>,
+    /// Its workspace's name, cut; none for an unnamed workspace.
     pub workspace: Option<String>,
     /// Where it is drawn now, in logical coordinates: its place moved by its motion, read now,
     /// or at the time its output's last frame sampled if that is later, as hit tests read it;
@@ -1260,11 +1268,12 @@ impl Compositor {
     /// ([ADR-0183](../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
     /// `after: None` and `limit: usize::MAX` give every window of the seat that matches.
     ///
-    /// Its cost: one walk of the layout for every window's state, never a search of a workspace
-    /// for each; the windows, every seat's, walked in id order from `after` up to the first one
-    /// that matches past a full page, or to the last; the application id and process of a
-    /// window of `seat` read only when filtered by; and the windows it gives described, never
-    /// every window. Each output that shows a window it gives has its frame read once. Counted in
+    /// Its cost: one walk of the layout for every window's state, never a search of a
+    /// workspace's windows for each; the windows, every seat's, walked in id order from `after`
+    /// up to the first one that matches past a full page, or to the last; the application id and
+    /// process of a window of `seat` read only when filtered by; and the windows it gives
+    /// described, never every window, each one's workspace found among its seat's workspaces.
+    /// Each output that shows a window it gives has its frame read once. Counted in
     /// [`Counters`]' fields `…_for_pages`, which are all it changes.
     pub fn windows_page(
         &mut self,

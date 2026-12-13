@@ -36,7 +36,9 @@ pub enum Kind {
     WindowClosed,
     WindowChanged,
     WindowPlaced,
+    WindowStateChanged,
     WindowUnresponsive,
+    WindowResponsive,
     Focus,
     ProgramExited,
     ClientLeft,
@@ -48,12 +50,14 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in the order the tool's description gives them.
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 14] = [
         Kind::WindowOpened,
         Kind::WindowClosed,
         Kind::WindowChanged,
         Kind::WindowPlaced,
+        Kind::WindowStateChanged,
         Kind::WindowUnresponsive,
+        Kind::WindowResponsive,
         Kind::Focus,
         Kind::ProgramExited,
         Kind::ClientLeft,
@@ -70,7 +74,9 @@ impl Kind {
             Kind::WindowClosed => "window_closed",
             Kind::WindowChanged => "window_changed",
             Kind::WindowPlaced => "window_placed",
+            Kind::WindowStateChanged => "window_state_changed",
             Kind::WindowUnresponsive => "window_unresponsive",
+            Kind::WindowResponsive => "window_responsive",
             Kind::Focus => "focus",
             Kind::ProgramExited => "program_exited",
             Kind::ClientLeft => "client_left",
@@ -89,7 +95,9 @@ impl Kind {
             Event::WindowOpened { .. } => Kind::WindowOpened,
             Event::WindowChanged { .. } => Kind::WindowChanged,
             Event::WindowPlaced { .. } => Kind::WindowPlaced,
+            Event::WindowStateChanged { .. } => Kind::WindowStateChanged,
             Event::WindowUnresponsive { .. } => Kind::WindowUnresponsive,
+            Event::WindowResponsive { .. } => Kind::WindowResponsive,
             Event::WindowClosed { .. } => Kind::WindowClosed,
             Event::Focus { .. } => Kind::Focus,
             Event::OutputAdded { .. } => Kind::OutputAdded,
@@ -343,7 +351,7 @@ mod tests {
     }
 
     /// Each of the compositor's kinds has MCP's: the list names every kind
-    /// `yuna_ipc::Event` has, eleven, MCP's own `program_exited` apart.
+    /// `yuna_ipc::Event` has, thirteen, MCP's own `program_exited` apart.
     #[test]
     fn every_kind_of_the_compositors_is_known() {
         use yuna_ipc::Event;
@@ -376,14 +384,29 @@ mod tests {
                     seat,
                     window,
                     output: None,
+                    workspace_id: None,
                     workspace: None,
                     place: None,
                 },
                 Kind::WindowPlaced,
             ),
             (
+                Event::WindowStateChanged {
+                    seat,
+                    window,
+                    floating: false,
+                    fullscreen: true,
+                    minimised: false,
+                },
+                Kind::WindowStateChanged,
+            ),
+            (
                 Event::WindowUnresponsive { seat, window },
                 Kind::WindowUnresponsive,
+            ),
+            (
+                Event::WindowResponsive { seat, window },
+                Kind::WindowResponsive,
             ),
             (Event::WindowClosed { seat, window }, Kind::WindowClosed),
             (Event::Focus { seat, window: None }, Kind::Focus),

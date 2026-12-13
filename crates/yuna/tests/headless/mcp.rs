@@ -16,6 +16,7 @@ use yuna::mcp::{
     MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME, MODERN_REVISION, Server, Stop,
 };
 use yuna::{ClockMode, Compositor, Config, OutputMode};
+use yuna_ipc::{Caller, Command};
 use yuna_types::SeatId;
 
 use crate::RED;
@@ -1285,6 +1286,78 @@ fn a_window_opened_and_closed_in_one_round_is_told_opened_then_closed() {
     assert_eq!(opened["pid"], json!(std::process::id()));
     assert_eq!(told["events"][1]["window"], json!(1));
     assert_eq!(told["missed"], json!(0));
+}
+
+/// A window's workspace by id, as `windows` gives it, `workspaces` gives the workspace's and
+/// `window_placed` tells it; its state changed, told `window_state_changed` with all three
+/// facts as `windows` gives them; `kinds` naming the new kinds (ADR-0182).
+#[test]
+fn events_tell_a_windows_state_and_its_workspace_by_id_as_windows_gives_them() {
+    let mut mcp = Mcp::new(ClockMode::Manual);
+    let seat = mcp.seat();
+    let start = cursor(&mut mcp, seat);
+    let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
+    open_placed_window(&mut mcp, &mut client, "org.example.State", "State");
+    let listed = mcp.call("windows", json!({"seat": seat}));
+    let window = listed["structuredContent"]["windows"][0].clone();
+    let workspace_id = window["workspace_id"].clone();
+    assert!(workspace_id.is_u64(), "{listed}");
+    let workspaces = mcp.call("workspaces", json!({"action": "list", "seat": seat}));
+    let shown = workspaces["structuredContent"]["outputs"][0]["workspaces"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|workspace| workspace["shown"] == json!(true))
+        .cloned()
+        .unwrap_or_else(|| panic!("{workspaces}"));
+    assert_eq!(shown["id"], workspace_id, "{workspaces}");
+    assert_eq!(shown["windows"], json!([window["id"]]), "{workspaces}");
+    let placed = events(
+        &mut mcp,
+        json!({"seat": seat, "after": start, "kinds": ["window_placed"]}),
+    );
+    assert_eq!(
+        placed["events"][0]["workspace_id"], workspace_id,
+        "{placed}"
+    );
+    assert_eq!(placed["events"][0]["workspace"], Value::Null, "{placed}");
+
+    let after = cursor(&mut mcp, seat);
+    mcp.server
+        .compositor()
+        .command(
+            Caller::on_seat(SeatId(seat)),
+            Command::SetFloating {
+                window: None,
+                on: true,
+            },
+        )
+        .expect("floated");
+    crate::run_armed_deadlines(mcp.server.compositor());
+    let told = events(
+        &mut mcp,
+        json!({"seat": seat, "after": after,
+               "kinds": ["window_state_changed", "window_responsive"]}),
+    );
+    assert_eq!(kinds(&told), ["window_state_changed"], "{told}");
+    let state = &told["events"][0];
+    assert_eq!(state["window"], window["id"]);
+    assert_eq!(
+        (
+            &state["floating"],
+            &state["fullscreen"],
+            &state["minimised"]
+        ),
+        (&json!(true), &json!(false), &json!(false)),
+        "{told}"
+    );
+    let listed = mcp.call("windows", json!({"seat": seat}));
+    let now = &listed["structuredContent"]["windows"][0];
+    assert_eq!(
+        (&now["floating"], &now["fullscreen"], &now["minimised"]),
+        (&json!(true), &json!(false), &json!(false)),
+        "{listed}"
+    );
 }
 
 /// Each seat numbers its own events from 1: the first event of a seat made after another is

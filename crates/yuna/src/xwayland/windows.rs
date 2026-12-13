@@ -1343,6 +1343,7 @@ impl State {
                 let info = self.layout.window(id);
                 if change.fullscreen {
                     let current = info.as_ref().is_some_and(|info| info.fullscreen);
+                    self.events.window_state_changed(id);
                     let outcome = self.layout.set_fullscreen(id, wanted(current));
                     self.answer_request(&root, id, outcome);
                 }

@@ -116,6 +116,7 @@ pub fn window_json(
         "title": window.title,
         "pid": window.pid,
         "output": window.output.map(|output| output.0),
+        "workspace_id": window.workspace_id.map(|workspace| workspace.0),
         "workspace": window.workspace,
         "rect": window.rect.map(rect_json),
         "place": window.place.map(rect_json),
@@ -237,7 +238,8 @@ pub fn capture_json(id: u64, frame: &CopiedCapture, png_bytes: usize) -> Value {
 /// A workspace, as the tools give it.
 pub fn workspace_json(workspace: &WorkspaceInfo) -> Value {
     json!({
-        "name": workspace.name,
+        "id": workspace.id.0,
+        "name": workspace.name.as_deref().map(crate::events::cut),
         "shown": workspace.shown,
         "windows": workspace.windows.iter().map(|window| window.0).collect::<Vec<u64>>(),
     })
@@ -342,9 +344,9 @@ fn compositor_event_json(event: &yuna_ipc::Event, program: Option<u64>) -> Value
             "window": window.0, "app_id": app_id, "title": title, "pid": pid,
             "shell": shell.name(),
         }),
-        Event::WindowClosed { window, .. } | Event::WindowUnresponsive { window, .. } => {
-            json!({ "window": window.0 })
-        }
+        Event::WindowClosed { window, .. }
+        | Event::WindowUnresponsive { window, .. }
+        | Event::WindowResponsive { window, .. } => json!({ "window": window.0 }),
         Event::WindowChanged {
             window,
             title,
@@ -354,14 +356,26 @@ fn compositor_event_json(event: &yuna_ipc::Event, program: Option<u64>) -> Value
         Event::WindowPlaced {
             window,
             output,
+            workspace_id,
             workspace,
             place,
             ..
         } => json!({
             "window": window.0,
             "output": output.map(|output| output.0),
+            "workspace_id": workspace_id.map(|workspace| workspace.0),
             "workspace": workspace,
             "place": place.map(rect_json),
+        }),
+        Event::WindowStateChanged {
+            window,
+            floating,
+            fullscreen,
+            minimised,
+            ..
+        } => json!({
+            "window": window.0, "floating": floating, "fullscreen": fullscreen,
+            "minimised": minimised,
         }),
         Event::Focus { window, .. } => json!({ "window": window.map(|window| window.0) }),
         Event::ClientLeft { pid, error, .. } => json!({

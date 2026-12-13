@@ -444,20 +444,29 @@ Hollow later ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-
 2. **Marks at the change points.** Each place where a fact an event tells changes calls in with
    what changed, never a description: a window mapped or closed, its title or application id, its
    answers to pings; the arrangement, which compares each output's places before and after; a
-   window shown on another output; a command that moves a window; an output added, configured,
-   moved or removed; the focus at each change of the layout; a client that left, a connection
-   refused.
+   window shown on another output; a command that moves a window; a window floated, tiled, made
+   fullscreen or minimised, by a command or its client; an output added, configured, moved or
+   removed; at each change of the layout, the focus; a client that left, a connection refused.
 3. **The build** (`Compositor::take_events`), at each round's end in `yuna mcp`, turns the marks
    into events, comparing each marked fact with what it last told: a title changed a thousand
    times in a round is one event, and a window opened and closed in one round is told both. It
-   reads the marked windows alone; a window's place waits until no arrangement is pending.
+   reads the marked windows alone; a window's place waits until no arrangement is pending. After
+   a change of the layout it also reads the state of each window told fullscreen, which another
+   window's operation may end, and of each told minimised that the layout no longer holds so,
+   brought back by whoever focused it.
 4. **Each event names its seat.** The core keeps no queue per reader: MCP's log of each seat is the
    bound ([The MCP server](#the-mcp-server)).
 
-A property test, `tests/headless/event_stream.rs`, folds the stream into a state after random
-operations and compares it with what the compositor describes: a change point left unmarked
-fails it when its random cases reach it, which for some takes thousands of cases; the sequences
-they seldom reach are written out beside them, every command of theirs applied.
+The stream folds into the reads
+([ADR-0182](adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)): a window
+told opened is tiled, not fullscreen, not minimised and answering until an event says otherwise;
+its workspace is told by id beside its name; and `Compositor::windows` cuts a window's texts at
+the bound events cut them at, 512 bytes. A property test, `tests/headless/event_stream.rs`, folds
+the stream into a state after random operations and compares it, field by field, with what the
+compositor describes: a change point left unmarked fails it when its random cases reach it, which
+for some takes thousands of cases; the sequences they seldom reach are written out beside them,
+every command of theirs applied. Its windows are Wayland ones, which Yuna never pings: an X11
+window told unresponsive, then responsive, is a story of `x11_windows.rs`.
 
 ### Popups
 

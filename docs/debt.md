@@ -452,8 +452,14 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
     window's place waits until an output comes, and the last `window_placed` may name an output
     removed. The comparison before did the same. Kept: `windows` and `output_removed` say it.
 - An event's title, application id or workspace's name is cut to 512 bytes, at a character's
-  boundary: a change past the cut is not told. Kept: an event holds 1 KiB of text at most, a
-  seat's log about 1 MiB (`yuna_ipc::MAX_EVENT_TEXT`).
+  boundary, and the reads cut them alike (ADR-0182): a change past the cut is not told. Kept: an
+  event holds 1 KiB of text at most, a seat's log about 1 MiB (`yuna_ipc::MAX_EVENT_TEXT`).
+- After any arrangement while a reader watches the events, every window told fullscreen, on every
+  seat, is read again with `Layout::window`, whose cost grows with its workspace's windows, and
+  every window told minimised that the layout says is back (`events.rs`,
+  `mark_states_others_change`): no change point names a fullscreen another window ended, nor a
+  window brought back by focusing. Kept: in use, one game window; a layout that reports the
+  windows whose state an operation changed would end it, with the layout's work at M2.13.
 - A client's program is the one whose tree its process is in, as its seat's init tells in the
   round that accepted it
   ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)); a
