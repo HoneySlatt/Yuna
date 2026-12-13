@@ -864,7 +864,8 @@ lore.kernel.org (refused; the DRM pulls read as merge commits in Linus's tree), 
   (`999fa2e3d`); pointer lock's unadjusted movement (`4ff4fed2c`); HDR video metadata passed to
   the compositor in fullscreen, for KWin alone, recognised by a KDE global (`4f9f659a0`,
   2026-11-25). Outcomes: `wm_capabilities`, [issue #17](https://github.com/HoneySlatt/Yuna/issues/17):
-  Yuna announces an empty list; session management is planned at 2c already; the HDR allowlist
+  Yuna announced an empty list; it announces fullscreen and maximise since M2.6b
+  ([ADR-0173](adr/0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md)); session management is planned at 2c already; the HDR allowlist
   is *read at Stage 5's design*.
 - Firefox ([mozilla-firefox/firefox](https://github.com/mozilla-firefox/firefox), main): HDR on
   Wayland turned on in Nightly (bug 2084901, 2026-12-08), needing advertised dmabuf formats for
