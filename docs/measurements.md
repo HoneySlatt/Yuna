@@ -38,6 +38,26 @@ to 49): counts alone, which the load moves not. The parity script's CI tier, in
   floats in [0, 4000) written and read back, 115,389 came back a unit of the last place off
   without `float_roundtrip`, none with it.
 
+
+- **CI, `28645d2`**: `motion`'s heap growth a frame back at 1.57 bytes, the baseline's: the rehash
+  of the local runs does not happen there. The run failed on `full`'s instructions a frame, Yuna's
+  own, +0.70 % against 0.60 %, where `e7aee64`'s run gave +0.15 %: the baseline itself measured
+  146,207 and 145,865 instructions in the two runs, and the push before, documents alone, as bad.
+
+The IPC socket's costs, counted by the stories, not timed (`crates/yuna/tests/headless/`):
+
+- **A page of windows** (`core_costs.rs`): 10 among 1,000 describes 10, one read of the layout's
+  states; filtered by an application id, 3 of 1,000 reads 400 windows' facts and describes 3;
+  8 waiting `windows` calls beside 100 windows read each window once a round, against 740 to 800
+  reads before.
+- **A subscription of 10,000 windows** (`socket/subscription.rs`): its state in pages of 1,024,
+  nine and one of 784, each round describing one page's windows alone.
+- **Workspace events** (`core_costs.rs`, 201 workspaces): a title, an arrangement, a focus, a
+  float, a fullscreen, a window opened or closed on the shown workspace and an output's mode read
+  no workspace; adding or showing one reads 202 and copies one window id.
+- **At rest**: four connections open (idle, holding half a line, a subscriber that never reads,
+  `yuna msg subscribe`) wake nothing in 6 s (`--rest-audit`, the closing review's run); the story
+  `an_idle_or_closed_connection_wakes_nothing` checks it on every run.
 ## M2.6b — Minimising and a floating agent's seat (2026-12-13)
 
 On the owner's second machine, loaded by other sessions (load average 20 to 43): nothing timed.

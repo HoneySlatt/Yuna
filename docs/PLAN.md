@@ -12,11 +12,10 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - Stage 1 is done, 0.1 tagged `v0.1.0` on 2026-11-19 ([history](history.md)); Stage 2's opening
   design on 2026-11-19 (ADR-0133 to ADR-0141).
 - **Done**: M2.1 to M2.5 (2026-11-21 to 2026-12-12); M2.6 on 2026-12-13 (ADR-0161 to ADR-0167);
-  M2.6b on 2026-12-13 (ADR-0168, ADR-0169); M2.18a on 2026-12-13 (ADR-0174 to ADR-0177).
-  Waiting for the owner's go: the timed parity runs of M2.4b to M2.6b, `events_look`'s release
+  M2.6b, M2.6c, M2.18a on 2026-12-13 (ADR-0168, 0169, 0180 to 0185, 0174 to 0177).
+  Waiting for the owner's go: the timed parity runs of M2.4b to M2.6c, `events_look`'s release
   figures, M2.6's worst cases at the bounds, and the namespace's cost at a seat's first `spawn`.
-- M2.6b and M2.6c, inserted on 2026-12-13 for SlimeEngine, uwui and Pluto. **Next: M2.6c**,
-  then M2.7. M2.18b and M2.18c may run beside them.
+- **Next: M2.7**; M2.18b and M2.18c may run beside it.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -82,9 +81,10 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 - **M2.6b Minimising and a floating agent's seat.** ADR-0168: minimised, a state of the layout
   model, sent nothing, back in its place; X11 too. ADR-0169: `--floating`. *Done when* a window that minimises gets nothing for 10 s on an agent's seat, then
   comes back in its place, and a window of 8,692 × 64 opens at its size with `--floating`.
-- **M2.6c The IPC.** Designed on 2026-12-13 (ADR-0180 to ADR-0184); now built: the socket,
-  `yuna msg`, reads, events, commands. *Done when* a story of SlimeEngine's `resized` passes
-  through `yuna msg`, and uwui's and Pluto's queries through `yuna msg --json`.
+- **M2.6c The IPC.** Done on 2026-12-13 (ADR-0180 to ADR-0185): the socket, `yuna msg`, reads,
+  events, commands. *Done when* a story of SlimeEngine's `resized` passes through `yuna msg`, and
+  uwui's and Pluto's queries through `yuna msg --json`. SlimeEngine's own `resized` is pinned
+  once its session rewrites it.
 - **M2.7 The scene, alone.**
   [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md) whole: batches,
   views, latches, the lock, cursors and drag icons, output transforms, the colour steps' shape.
@@ -144,7 +144,7 @@ M2.18a to M2.18c, split on 2026-12-13, may run any time after M2.4d. A milestone
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6b and M2.18a done; M2.6c next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6c and M2.18a done; M2.7 next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas
