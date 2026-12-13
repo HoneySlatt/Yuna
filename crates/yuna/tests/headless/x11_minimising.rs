@@ -135,26 +135,34 @@ fn an_x11_window_asking_to_be_hidden_is_minimised_and_focus_window_brings_it_bac
 
 /// Removing or toggling `_NET_WM_STATE_HIDDEN` minimises nothing, as EWMH advises a manager: a
 /// window hidden by its workspace holds that state already, and its client's toggle must not
-/// minimise it. A fullscreen request sent after them, which Yuna takes in order, shows they were
-/// read.
+/// minimise it. The same client then adds it to a second window: once that one is minimised,
+/// Yuna has read the first window's messages, which X11 and the manager keep in order.
 #[test]
 fn an_x11_window_removing_or_toggling_hidden_is_not_minimised() {
     let mut seat = X11Seat::new("toggles-hidden", &[at_1_5()], ClockMode::Real, off());
     let client = seat.client();
-    let (client, window, described, _) =
+    let (client, toggled, first, _) =
         open_drawn(&mut seat.compositor, client, &WindowSpec::named("toggles"));
+    let (client, marker, second, _) =
+        open_drawn(&mut seat.compositor, client, &WindowSpec::named("marker"));
     let (_, ()) = step(&mut seat.compositor, client, move |client| {
         const REMOVE: u32 = 0;
         const TOGGLE: u32 = 2;
-        client.change_hidden(window, TOGGLE)?;
-        client.change_hidden(window, REMOVE)?;
-        client.ask_fullscreen(window, true)
+        client.change_hidden(toggled, TOGGLE)?;
+        client.change_hidden(toggled, REMOVE)?;
+        client.ask_hidden(marker)
     });
+    described_once(
+        &mut seat.compositor,
+        second.id,
+        "the marker is minimised",
+        |d| d.minimised,
+    );
     let after = described_once(
         &mut seat.compositor,
-        described.id,
-        "it goes fullscreen",
-        |d| d.fullscreen,
+        first.id,
+        "the first is listed",
+        |_| true,
     );
     assert!(!after.minimised);
 }
