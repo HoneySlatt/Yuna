@@ -19,7 +19,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   then M2.7.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
-- The owner's desktop runs niri since 2026-11-16: Stage 2's goal is to replace it.
+- **Field watch** every six weeks
+  ([ADR-0171](adr/0171-the-field-watched-every-six-weeks-the-updates-with-it.md)): next due
+  2026-12-28, after Rust 1.101.0.
 
 ## Stage 2a — Yuna's own base, headless
 

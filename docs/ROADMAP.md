@@ -235,9 +235,10 @@ in it as they drive them in sway, but for sway's IPC, which Yuna does not offer.
 
 ### Stage 2 — The desktop → 0.2
 
-**Goal.** Yuna replaces niri as the owner's daily compositor, without HDR yet, on a base of its
-own ([ADR-0039](adr/0039-leaving-smithay-step-by-step.md)). In three parts, each closed by a
-review at its gate ([ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)).
+**Goal.** Yuna replaces niri, the owner's daily compositor since 2026-11-16, without HDR yet, on
+a base of its own ([ADR-0039](adr/0039-leaving-smithay-step-by-step.md)). In three parts, each
+closed by a review at its gate
+([ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)).
 
 #### 2a — Yuna's own base, headless
 
