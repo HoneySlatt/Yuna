@@ -12,7 +12,7 @@
 //! `homes.rs` makes the homes' folder; `processes.rs` removes both on the fatal path.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -188,7 +188,7 @@ fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
 /// A number no other process can foresee, from the kernel's random source.
 fn random_number() -> io::Result<u64> {
     let mut bytes = [0; 8];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    yuna_process::fill_random(&mut bytes)?;
     Ok(u64::from_ne_bytes(bytes))
 }
 

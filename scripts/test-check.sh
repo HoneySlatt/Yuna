@@ -112,7 +112,7 @@ expect_stopped map "a static mut not listed" ".static mut HITS. is a global" \
 expect_stopped map "a second thread_local! in yuna's program" "stop_signal.rs:[0-9]+: .static SECOND_MARK. is a global" \
     "printf '\nthread_local! {\n    /// A second mark.\n    static SECOND_MARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };\n}\n' >> crates/yuna/src/stop_signal.rs"
 expect_stopped map "a global's entry that matches nothing" "the global GONE .* matches nothing" \
-    "sed -i 's|^\\[globals.\"crates/yuna/src/process.rs\"\\]$|&\nGONE = { kind = \"process\", reason = \"a case of test-check.sh\" }|' crates/map.toml"
+    "sed -i 's|^\\[globals.\"crates/yuna-process/src/process.rs\"\\]$|&\nGONE = { kind = \"process\", reason = \"a case of test-check.sh\" }|' crates/map.toml"
 expect_stopped map "a new file of yuna naming Smithay" "named.rs:1 names Smithay without its entry" \
     "printf 'use smithay::utils::Rectangle;\n' > crates/yuna/src/named.rs"
 # The map's other failures, each on the real workspace (its unit tests prove them on fixtures).

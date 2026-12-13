@@ -22,6 +22,7 @@ use wayland_server::{BindError, Display, ListeningSocket};
 use yuna_ipc::{Caller, Command, Event, ProtocolError, Refusal};
 use yuna_layout::{Layout, OpenOptions};
 use yuna_motion::{Change, Drawn, Settings};
+use yuna_process::{has_exited, lineage_under_yuna};
 use yuna_types::{OutputId, PixelRect, Rect, SeatId, WindowId, WindowShell};
 
 use crate::Error;
@@ -33,7 +34,6 @@ use crate::frame_record::{FramePage, PageLimits};
 use crate::input::PointerDescription;
 use crate::keymap::KeyboardLayout;
 use crate::output::OutputMode;
-use crate::process::{has_exited, lineage_under_yuna};
 use crate::render::Device;
 use crate::rest::{RestCounts, Source, Wake, insert_source};
 use crate::selection::SelectionRead;
@@ -258,7 +258,7 @@ impl ClientProcess {
 
     /// A client of an agent's seat, connecting now: process `pid`, as its socket's credentials
     /// give it, and `pidfd`, the kernel's answer to `SO_PEERPIDFD`
-    /// ([`peer_pidfd`](crate::process::peer_pidfd)). Its lineage is read in `/proc`, then the
+    /// ([`peer_pidfd`](yuna_process::peer_pidfd)). Its lineage is read in `/proc`, then the
     /// pidfd polled ([`Identity`]): not ready, the record is exact; ready, or `EINVAL`, the answer
     /// of Linux 6.5 to 6.15 for a peer already reaped, the peer had exited, and the record holds
     /// no lineage. Any other answer leaves the walk alone, inexact: `ENOPROTOOPT`, a kernel before
@@ -1756,7 +1756,7 @@ mod tests {
         let ready = rustix::event::poll(&mut exited, Some(&patience)).expect("polled");
         assert_eq!(ready, 1, "sleep never exited");
         assert_eq!(
-            crate::process::lineage_under_yuna(sleeper.pid()).0,
+            yuna_process::lineage_under_yuna(sleeper.pid()).0,
             [sleeper.pid()],
             "not yet reaped, it is still under the test"
         );

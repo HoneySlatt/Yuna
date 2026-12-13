@@ -8,9 +8,10 @@
 //! listening sockets (`-listenfd`), on which it accepts once a client owns `WM_S0`. It reads the
 //! seat's cookie (`-auth`) and listens on no TCP port.
 //!
-//! Its environment is Yuna's kept variables alone ([`KEPT_VARIABLES`], [`KEPT_PREFIXES`]), with
-//! Yuna's own values, and `WAYLAND_SOCKET`: nothing else of the program that started Yuna, an
-//! agent's harness in `yuna mcp`, reaches Xwayland, nor the `xkbcomp` it runs.
+//! Its environment is Yuna's kept variables alone ([`XWAYLAND_VARIABLES`] and those everything
+//! Yuna starts keeps), with Yuna's own values, and `WAYLAND_SOCKET`: nothing else of the program
+//! that started Yuna, an agent's harness in `yuna mcp`, reaches Xwayland, nor the `xkbcomp` it
+//! runs.
 //!
 //! When Yuna draws on llvmpipe, Xwayland touches no GPU either: it draws in shared memory
 //! (`-shm`), since Yuna names no device to share GPU buffers on, and it has no GLX
@@ -21,7 +22,7 @@
 //!
 //! Its exit is read through a pidfd, which the event loop watches and which reaps it, in both
 //! headless modes and in tests alike, through what every process Yuna starts shares
-//! (`process.rs`). Yuna handles SIGCHLD only in `yuna mcp`, whose reaping of every child may take
+//! (`yuna-process`). Yuna handles SIGCHLD only in `yuna mcp`, whose reaping of every child may take
 //! Xwayland first: that reaping then gives the compositor its status
 //! ([`Compositor::child_reaped`](crate::Compositor::child_reaped)), and the pidfd finds it
 //! reaped, its end then unknown and come after.
@@ -37,42 +38,23 @@ use std::process::{Command, Stdio};
 
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open};
+use yuna_process::{give_descriptors, keep_descriptors_from_the_program};
 
 use super::display::Display;
-use crate::process::{give_descriptors, keep_descriptors_from_the_program};
 
-/// The variables of Yuna's environment Xwayland keeps, with Yuna's values: what it, the drivers
-/// glamor loads with `--gpu` and the `xkbcomp` it runs read. Its own list, not the one
-/// `yuna mcp` gives its programs (`mcp/programs/environment.rs`): XWayland is part of Yuna's
-/// core, which does not reach into the MCP server, and Xwayland takes Yuna's own values of the
-/// variables Yuna's package sets for Yuna alone (`flake.nix`), its drivers', where a program gets
-/// back its caller's. No `DISPLAY`, `XAUTHORITY` or `WAYLAND_DISPLAY`: Xwayland is the display,
-/// reads its cookie from `-auth`, and gets its Wayland connection through `WAYLAND_SOCKET`.
-const KEPT_VARIABLES: &[&str] = &[
-    "PATH",
-    "HOME",
-    "LANG",
-    "LANGUAGE",
-    "LOCALE_ARCHIVE",
-    "XDG_CACHE_HOME",
-    "LD_LIBRARY_PATH",
-    "XKB_CONFIG_ROOT",
-    "LIBGL_DRIVERS_PATH",
-    "LIBGL_ALWAYS_SOFTWARE",
-    "GBM_BACKENDS_PATH",
-    "__EGL_VENDOR_LIBRARY_FILENAMES",
-    "__EGL_VENDOR_LIBRARY_DIRS",
-];
-
-/// The prefixes of the variables Xwayland keeps: the locale's categories, and the settings of
-/// Mesa and of Vulkan's loader, which its drivers read.
-const KEPT_PREFIXES: &[&str] = &["LC_", "VK_", "MESA_"];
+/// The variables of Yuna's environment Xwayland keeps beside those everything Yuna starts keeps
+/// ([`yuna_process::SHARED_VARIABLES`] and [`yuna_process::SHARED_PREFIXES`]), with Yuna's
+/// values: what it, the drivers glamor loads with `--gpu` and the `xkbcomp` it runs read.
+/// Xwayland takes Yuna's own values of the variables Yuna's package sets for Yuna alone
+/// (`flake.nix`), its drivers', where an agent's program gets back its caller's
+/// (`mcp/programs/environment.rs`). No `DISPLAY`, `XAUTHORITY` or
+/// `WAYLAND_DISPLAY`: Xwayland is the display, reads its cookie from `-auth`, and gets its
+/// Wayland connection through `WAYLAND_SOCKET`.
+const XWAYLAND_VARIABLES: &[&str] = &["HOME", "XDG_CACHE_HOME"];
 
 /// Whether Xwayland keeps Yuna's variable `name`.
 fn kept(name: &OsStr) -> bool {
-    name.to_str().is_some_and(|name| {
-        KEPT_VARIABLES.contains(&name) || KEPT_PREFIXES.iter().any(|p| name.starts_with(p))
-    })
+    yuna_process::is_kept(name, XWAYLAND_VARIABLES)
 }
 
 /// An Xwayland just started, and Yuna's ends of what it was given.

@@ -58,6 +58,7 @@ use calloop::timer::{TimeoutAction, Timer};
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use rustix::process::{Pid, WaitStatus};
 use serde_json::{Value, json};
+use yuna_process::{End, kill, reap};
 use yuna_types::{OutputId, SeatId, WindowId};
 
 use super::protocol::Revision;
@@ -66,7 +67,6 @@ use crate::compositor::{Compositor, OutputDescription, WindowDescription};
 use crate::dbus::{
     BUS_INTERFACE, BUS_NAME, BUS_PATH, Body, Connection, Kind, Message, unix_address,
 };
-use crate::process::{End, kill, reap};
 use crate::rest::{Source, Wake, insert_source};
 use crate::state::State;
 use bus::{BusFiles, START_LIMIT};

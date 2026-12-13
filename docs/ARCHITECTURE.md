@@ -91,7 +91,8 @@ One Cargo workspace; its crates live in `crates/`.
 | `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
 | `yuna-surfaces` | the queue of commits and the surfaces' store, not yet wired ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) to [ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)) | `yuna-types`, rustc-hash |
-| `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-types`, and the crates below |
+| `yuna-process` | what every program Yuna starts shares, what Yuna reads of a process in `/proc`, its limit of open files, the bounded reap of a process it killed, the variables everything Yuna starts keeps, and random bytes ([ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)); level 2 of the map, with `unsafe` code | rustix, tracing |
+| `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-types`, and the crates below |
 | `yuna-wlcs` | [WLCS](#wlcs)'s integration module, a shared library WLCS loads, on the `yuna` library's interface | `yuna`, `yuna-types` |
 | `yuna-bench` | the rivals' bench, the parity script and WLCS's runner | nothing of Yuna's |
 
@@ -257,7 +258,6 @@ wires the crate behind a switch.
 | [`rest.rs`](../crates/yuna/src/rest.rs) | the rest auditor, through which every event source is inserted |
 | [`events.rs`](../crates/yuna/src/events.rs) | the compositor's events: the marks at each change point, and their build into `yuna_ipc::Event`s |
 | [`canary.rs`](../crates/yuna/src/canary.rs) | the parity script's canaries, costs injected only with the `parity-canary` feature, which no shipped build has |
-| [`process.rs`](../crates/yuna/src/process.rs) | what every program Yuna starts shares, what Yuna reads of a process in `/proc`, its limit of open files, and the bounded reap of a process it killed |
 | [`tasks.rs`](../crates/yuna/src/tasks.rs) | the table of tasks and the one spawner of Yuna's threads, with their bounded joins |
 | [`xwayland/`](../crates/yuna/src/xwayland/mod.rs) | each seat's X display, its Xwayland and its X11 window manager |
 | [`dbus/`](../crates/yuna/src/dbus/mod.rs) | Yuna's own D-Bus client, for the accessibility buses |
@@ -551,7 +551,7 @@ bus.
   seat's workspaces, and every focus of a seat is on its own clients' surfaces. Yuna's fork of
   Smithay shows each client only its own seat's `wl_seat` and outputs.
 - **Who a client is.** For an agent's seat, Yuna takes the peer's pidfd at the accept
-  (`SO_PEERPIDFD`, `process.rs`), reads the processes above it in `/proc`, then polls the
+  (`SO_PEERPIDFD`, `yuna-process`), reads the processes above it in `/proc`, then polls the
   pidfd: a peer still running had its pid all along, so the record is its own (`Identity`); one
   that had exited has no lineage. The pidfd is closed at once
   ([ADR-0156](adr/0156-a-clients-pidfd-at-accept-its-life-read-by-poll.md)). The compositor tells

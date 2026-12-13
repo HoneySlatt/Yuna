@@ -13,10 +13,10 @@ publish.workspace = true
 smithay = { workspace = true, features = ["wayland_frontend", "desktop", "renderer_gl"] }
 png.workspace = true
 # The epoll the rest auditor wraps and poll (`event`), the D-Bus socket and the peers' credentials
-# (`net`), the processes Yuna starts, watches, reaps and ends, and its limit of open files
-# (`process`), memfds and descriptors' flags (`fs`), mappings (`mm`), pipes (`pipe`), and the
-# clocks the tests read (`time`). The same crate and version Smithay uses: declared, so that Yuna
-# reaches it directly rather than through Smithay's re-exports (the owner, 2026-11-18).
+# (`net`), the processes Yuna starts, watches, reaps and ends (`process`), memfds and descriptors'
+# flags (`fs`), mappings (`mm`), pipes (`pipe`), and the clocks the tests read (`time`). The same
+# crate and version Smithay uses: declared, so that Yuna reaches it directly rather than through
+# Smithay's re-exports (the owner, 2026-11-18).
 rustix = { workspace = true, features = ["event", "fs", "mm", "net", "pipe", "process", "time"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -33,6 +33,8 @@ zbus.workspace = true
 yuna-ipc = { path = "../yuna-ipc" }
 yuna-layout = { path = "../yuna-layout" }
 yuna-motion = { path = "../yuna-motion" }
+# The programs Yuna starts, what it reads of a process, and random bytes (ADR-0175).
+yuna-process = { path = "../yuna-process" }
 yuna-types = { path = "../yuna-types" }
 
 [dev-dependencies]

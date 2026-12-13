@@ -946,6 +946,7 @@ dependencies = [
  "yuna-ipc",
  "yuna-layout",
  "yuna-motion",
+ "yuna-process",
  "yuna-types",
  "zbus",
 ]
@@ -985,6 +986,14 @@ dependencies = [
  "proptest",
  "yuna-layout",
  "yuna-types",
+]
+
+[[package]]
+name = "yuna-process"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tracing",
 ]
 
 [[package]]

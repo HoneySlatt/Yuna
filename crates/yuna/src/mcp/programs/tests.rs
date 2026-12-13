@@ -2,11 +2,12 @@
 
 use std::ffi::OsStr;
 
+use yuna_process::{ProcessStat, read_stat};
+
 use super::folder::{HOMES_FOLDER, PROGRAMS_FOLDER};
 use super::homes::{add_home_variables, needs_home};
 use super::processes::living_descendants;
 use super::*;
-use crate::process::{ProcessStat, read_stat};
 
 /// Yuna's package sets its own libraries and Xwayland for Yuna alone, and names in
 /// `YUNA_WRAPPED_VARIABLES` what it changed, with the caller's own value of each it found:

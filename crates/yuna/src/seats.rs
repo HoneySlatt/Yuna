@@ -446,7 +446,7 @@ impl State {
         let process = if seat == OWNER_SEAT {
             ClientProcess::unread(pid)
         } else {
-            let pidfd = crate::process::peer_pidfd(stream.as_fd());
+            let pidfd = yuna_process::peer_pidfd(stream.as_fd());
             ClientProcess::accepted(pid, pidfd, &mut self.pidfd_refusal_warned)
         };
         let data = ClientState::new(
@@ -632,9 +632,9 @@ mod tests {
     use std::time::Instant;
 
     use rustix::io::Errno;
+    use yuna_process::{has_exited, peer_pidfd};
 
     use super::*;
-    use crate::process::{has_exited, peer_pidfd};
     use crate::{Compositor, Config, Identity};
 
     /// The variable that names the socket [`connect_to_the_socket_the_environment_names`]

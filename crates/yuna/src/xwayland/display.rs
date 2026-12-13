@@ -11,14 +11,14 @@
 //! one alone, which is said once. Both sockets listen with a backlog of [`BACKLOG`], so that X11
 //! programs started together wait for Xwayland rather than be refused.
 //!
-//! The cookie is 16 bytes of `/dev/urandom`, in an Xauthority file of the seat's own: one
-//! `FamilyWild` entry for the display, `MIT-MAGIC-COOKIE-1`, mode 0600, written to a temporary
-//! file then renamed, in a folder of the seat's own, mode 0700. Everything is removed when the
-//! [`Display`] drops: with its seat, or with the compositor.
+//! The cookie is 16 random bytes from the kernel (`getrandom`), in an Xauthority file of the
+//! seat's own: one `FamilyWild` entry for the display, `MIT-MAGIC-COOKIE-1`, mode 0600, written
+//! to a temporary file then renamed, in a folder of the seat's own, mode 0700. Everything is
+//! removed when the [`Display`] drops: with its seat, or with the compositor.
 
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Read, Write};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::{self, Write};
 use std::mem::DropGuard;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -113,7 +113,7 @@ impl Display {
     /// `/tmp` could not hold.
     pub(crate) fn reserve(folder: &Path) -> Result<(Display, Shortfall), ReserveError> {
         let mut cookie = [0; 16];
-        File::open("/dev/urandom")?.read_exact(&mut cookie)?;
+        yuna_process::fill_random(&mut cookie)?;
         let mut shortfall = Shortfall::default();
         for number in 0..MAX_DISPLAYS {
             let Some(abstract_socket) = bind_abstract(number)? else {

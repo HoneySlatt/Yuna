@@ -5,7 +5,7 @@
 //! yet (Stage 2); the work in progress is in `docs/PLAN.md`.
 //!
 //! Both modes raise their soft limit of open files to the hard one at start
-//! ([`yuna::raise_open_files_limit`]), since each client may make Yuna hold descriptors; the
+//! ([`yuna_process::raise_open_files_limit`]), since each client may make Yuna hold descriptors; the
 //! programs Yuna starts get back the limit it started with.
 //!
 //! The log goes to standard error, at `YUNA_LOG`'s level. At `debug`, tests and measures read
@@ -55,7 +55,8 @@ use yuna_types::SeatId;
 // variables Yuna's package sets for itself (`flake.nix`): `YUNA_WRAPPED_VARIABLES` and
 // `YUNA_CALLER_<name>`, which give mcp's programs the caller's own values back
 // (`mcp/programs/environment.rs`). The libraries read their own, xkbcommon's `XKB_*` and Mesa's
-// among them, and mcp's programs are given a few of Yuna's (`KEPT_VARIABLES` there).
+// among them, and mcp's programs are given a few of Yuna's (`PROGRAM_VARIABLES` there, beside
+// `yuna-process`'s shared ones).
 const HELP: &str = "\
 Yuna, a Wayland compositor for Linux.
 
@@ -543,10 +544,10 @@ fn run_mcp(headless: Headless, logging: &Logging) -> ExitCode {
 }
 
 /// Raises the limit of open files before anything starts, so that one client cannot fill Yuna's
-/// table at the usual 1,024 ([`yuna::raise_open_files_limit`]). A failure leaves the limit as it
+/// table at the usual 1,024 ([`yuna_process::raise_open_files_limit`]). A failure leaves the limit as it
 /// was, and is logged: it never stops Yuna.
 fn raise_open_files_limit() {
-    match yuna::raise_open_files_limit() {
+    match yuna_process::raise_open_files_limit() {
         Ok(limit) => tracing::debug!(?limit, "the soft limit of open files"),
         Err(error) => tracing::warn!(%error, "the limit of open files could not be raised"),
     }

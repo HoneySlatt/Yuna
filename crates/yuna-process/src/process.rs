@@ -1,10 +1,10 @@
 //! What every program Yuna starts shares: the descriptors it does not inherit and those it is
 //! given, the limit of open files it is given back once Yuna raised its own, how its program is
-//! found, and how a process Yuna watches through a pidfd is ended and reaped. MCP's programs
-//! (`mcp/programs/`), Xwayland (`xwayland/server.rs`) and the accessibility buses' dbus-daemon
-//! (`mcp/accessibility/bus.rs`) start through it. And what Yuna reads of a process in `/proc`:
-//! its parent, its group, and the processes above it up to Yuna, which a client's connection
-//! records (`ClientProcess`, `compositor.rs`) and a seat's closing follows
+//! found, and how a process Yuna watches through a pidfd is ended and reaped. In `yuna`, MCP's
+//! programs (`mcp/programs/`), Xwayland (`xwayland/server.rs`) and the accessibility buses'
+//! dbus-daemon (`mcp/accessibility/bus.rs`) start through it. And what Yuna reads of a process in
+//! `/proc`: its parent, its group, and the processes above it up to Yuna, which a client's
+//! connection records (`yuna`'s `ClientProcess`, `compositor.rs`) and a seat's closing follows
 //! (`mcp/programs/mod.rs`).
 //!
 //! A pidfd names one process: a signal sent through it never reaches a process that took its
@@ -77,7 +77,7 @@ pub fn raise_open_files_limit() -> io::Result<Option<u64>> {
 /// [`raise_open_files_limit`] raised Yuna's: a program that still waits with `select` cannot
 /// watch a descriptor past 1,023, and needs the limit that keeps it below, as KWin gives each
 /// of its children.
-pub(crate) fn keep_descriptors_from_the_program(command: &mut Command) {
+pub fn keep_descriptors_from_the_program(command: &mut Command) {
     // SAFETY: the closure runs in the child between fork and exec, where only async-signal-safe
     // calls are sound: it makes one system call, `close_range`, and allocates nothing, an errno
     // turning into an `io::Error` without a box.
@@ -109,7 +109,7 @@ pub(crate) fn keep_descriptors_from_the_program(command: &mut Command) {
 /// Each number in `given` must be an open descriptor, owned by a value of the caller's that
 /// stays open, and keeps its number, until `command` has been spawned for the last time: the
 /// child borrows each one by its number between fork and exec.
-pub(crate) unsafe fn give_descriptors(command: &mut Command, given: Vec<RawFd>) {
+pub unsafe fn give_descriptors(command: &mut Command, given: Vec<RawFd>) {
     // SAFETY: the closure runs in the child between fork and exec, after the one that marks
     // every descriptor close-on-exec (`pre_exec` closures run in the order they were added),
     // where only async-signal-safe calls are sound: it makes one `fcntl` system call per
@@ -168,7 +168,7 @@ unsafe extern "C" {
 /// pid. The kernel answers `ENOPROTOOPT` before Linux 6.5; Linux 6.5 to 6.15 answer `EINVAL` for
 /// a peer already reaped, and 6.16 and later give a pidfd of the dead process, which [`has_exited`]
 /// reads as exited (ADR-0156). The pidfd is close-on-exec, as every pidfd is.
-pub(crate) fn peer_pidfd(socket: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+pub fn peer_pidfd(socket: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     let mut number: i32 = -1;
     let mut length = INT_LENGTH;
     // SAFETY: `socket` is borrowed, so open, for the whole call. `number` and `length` are live
@@ -200,7 +200,7 @@ pub(crate) fn peer_pidfd(socket: BorrowedFd<'_>) -> io::Result<OwnedFd> {
 
 /// Whether the process of `pidfd` has exited, read without waiting: a pidfd reads as ready once
 /// its process has exited, reaped or not (`pidfd_open(2)`). An error says nothing of it.
-pub(crate) fn has_exited(pidfd: BorrowedFd<'_>) -> io::Result<bool> {
+pub fn has_exited(pidfd: BorrowedFd<'_>) -> io::Result<bool> {
     let no_wait = Timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -217,8 +217,10 @@ pub(crate) fn has_exited(pidfd: BorrowedFd<'_>) -> io::Result<bool> {
 
 /// A process as `/proc/<pid>/stat` gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ProcessStat {
+pub struct ProcessStat {
+    /// The pid of its parent.
     pub parent: i32,
+    /// The id of its process group.
     pub group: i32,
     /// Its exit is done: a zombie (`Z`) waiting for its parent, or a process its parent is
     /// reaping (`X`), which `/proc` shows for a moment before it goes.
@@ -227,7 +229,7 @@ pub(crate) struct ProcessStat {
 
 /// A `/proc/<pid>/stat` line: `pid (name) state ppid pgrp …`, the name possibly holding spaces
 /// and parentheses, so read from its last `)`.
-pub(crate) fn read_stat(stat: &str) -> Option<ProcessStat> {
+pub fn read_stat(stat: &str) -> Option<ProcessStat> {
     let after_name = &stat[stat.rfind(')')? + 1..];
     let mut fields = after_name.split_whitespace();
     let state = fields.next()?;
@@ -248,7 +250,7 @@ fn stat_of(pid: i32) -> Option<ProcessStat> {
 /// Process `pid` and the processes above it up to Yuna, Yuna left out, nearest first, with
 /// `pid`'s process group, as `/proc` gives them now. Empty, with no group, when `pid` is not
 /// under Yuna: Yuna itself, a process elsewhere in the machine, or one gone already.
-pub(crate) fn lineage_under_yuna(pid: i32) -> (Vec<i32>, Option<i32>) {
+pub fn lineage_under_yuna(pid: i32) -> (Vec<i32>, Option<i32>) {
     let yuna = rustix::process::getpid().as_raw_nonzero().get();
     let mut lineage = Vec::new();
     let mut group = None;
@@ -268,7 +270,7 @@ pub(crate) fn lineage_under_yuna(pid: i32) -> (Vec<i32>, Option<i32>) {
 }
 
 /// The first executable file named `name` in the folders of `search_path`.
-pub(crate) fn find_program(name: &str, search_path: &OsString) -> Option<PathBuf> {
+pub fn find_program(name: &str, search_path: &OsString) -> Option<PathBuf> {
     std::env::split_paths(search_path)
         .filter(|folder| folder.is_absolute())
         .map(|folder| folder.join(name))
@@ -281,7 +283,7 @@ pub(crate) fn find_program(name: &str, search_path: &OsString) -> Option<PathBuf
 
 /// How a process watched through its pidfd ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum End {
+pub enum End {
     /// It exited with this status: 0 for an Xwayland that `-terminate` ended, idle.
     Exited(i32),
     /// This signal ended it.
@@ -293,7 +295,7 @@ pub(crate) enum End {
 
 impl End {
     /// The end `status` tells, as `wait` gave it; none for a process stopped or continued.
-    pub(crate) fn of(status: WaitStatus) -> Option<End> {
+    pub fn of(status: WaitStatus) -> Option<End> {
         match (status.exit_status(), status.terminating_signal()) {
             (Some(code), _) => Some(End::Exited(code)),
             (None, Some(signal)) => Some(End::Killed(signal)),
@@ -303,7 +305,7 @@ impl End {
 }
 
 /// Reaps the process of `pidfd` if it has ended: none while it runs.
-pub(crate) fn reap(pidfd: BorrowedFd<'_>) -> Option<End> {
+pub fn reap(pidfd: BorrowedFd<'_>) -> Option<End> {
     loop {
         match rustix::process::waitid(
             WaitId::PidFd(pidfd),
@@ -326,7 +328,7 @@ pub(crate) fn reap(pidfd: BorrowedFd<'_>) -> Option<End> {
 
 /// Ends the process of `pidfd` at once. A process that has ended is not signalled again, and
 /// never another that took its pid.
-pub(crate) fn kill(pidfd: impl AsFd) {
+pub fn kill(pidfd: impl AsFd) {
     if let Err(error) = rustix::process::pidfd_send_signal(pidfd, Signal::KILL)
         && error != Errno::SRCH
     {
@@ -335,14 +337,14 @@ pub(crate) fn kill(pidfd: impl AsFd) {
 }
 
 /// How long [`kill_and_reap`] waits, at most, for a process it killed to be torn down.
-pub(crate) const REAP_BOUND: Duration = Duration::from_secs(1);
+pub const REAP_BOUND: Duration = Duration::from_secs(1);
 
-/// Ends the process of `pidfd` and reaps it, waiting on its pidfd for at most [`REAP_BOUND`]:
-/// when its owner drops, with no loop left to watch it (ADR-0152). SIGKILL cannot be ignored, so
-/// the wait is the kernel's tearing down, which a process held in the kernel, by a driver or a
-/// dead mount, may prolong: past the bound it is left, to its pidfd's source if Yuna's loop
-/// watches one, else a zombie until Yuna ends, and a warning says so.
-pub(crate) fn kill_and_reap(pidfd: &OwnedFd) {
+/// Ends the process of `pidfd` and reaps it, waiting on its pidfd for at most a second
+/// ([`REAP_BOUND`]): when its owner drops, with no loop left to watch it (ADR-0152). SIGKILL cannot
+/// be ignored, so the wait is the kernel's tearing down, which a process held in the kernel, by a
+/// driver or a dead mount, may prolong: past the bound it is left, to its pidfd's source if Yuna's
+/// loop watches one, else a zombie until Yuna ends, and a warning says so.
+pub fn kill_and_reap(pidfd: &OwnedFd) {
     kill(pidfd);
     if reap_within(pidfd.as_fd(), REAP_BOUND).is_none() {
         tracing::warn!(
@@ -354,7 +356,7 @@ pub(crate) fn kill_and_reap(pidfd: &OwnedFd) {
 
 /// Reaps the process of `pidfd` once it ends, waiting on its pidfd, which a process's end makes
 /// readable, for at most `bound`: none if it still runs then.
-pub(crate) fn reap_within(pidfd: BorrowedFd<'_>, bound: Duration) -> Option<End> {
+fn reap_within(pidfd: BorrowedFd<'_>, bound: Duration) -> Option<End> {
     let deadline = Instant::now() + bound;
     loop {
         if let Some(end) = reap(pidfd) {

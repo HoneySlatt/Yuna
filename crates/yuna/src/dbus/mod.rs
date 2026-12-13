@@ -84,7 +84,7 @@ pub(crate) fn find_daemon() -> Result<PathBuf, String> {
         };
     }
     let search_path = std::env::var_os("PATH").unwrap_or_default();
-    crate::process::find_program("dbus-daemon", &search_path).ok_or_else(|| {
+    yuna_process::find_program("dbus-daemon", &search_path).ok_or_else(|| {
         format!(
             "accessibility needs dbus-daemon, which neither {DAEMON_VARIABLE} names nor Yuna's PATH \
              holds: Yuna's Nix package and development shell set {DAEMON_VARIABLE}"

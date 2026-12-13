@@ -2,8 +2,8 @@
 //! environment names.
 //!
 //! A program gets the few variables of Yuna's own that it needs to find itself, its libraries,
-//! its locale and its drivers ([`KEPT_VARIABLES`], [`KEPT_PREFIXES`]), the system's
-//! `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS` among them, with the caller's own values of those
+//! its locale and its drivers ([`PROGRAM_VARIABLES`], and `yuna-process`'s shared ones), the
+//! system's `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS` among them, with the caller's own values of those
 //! Yuna's package set for Yuna alone ([`WRAPPED_VARIABLES`]); `WAYLAND_DISPLAY`, the full path of
 //! its seat's socket, and `XDG_SESSION_TYPE=wayland`; `DISPLAY` and `XAUTHORITY`, its seat's X
 //! display and cookie, when the seat has one
@@ -35,29 +35,20 @@ use yuna_types::SeatId;
 
 use crate::xwayland::X11Display;
 
-/// The variables of Yuna's environment a program keeps. `HOME` and the XDG base folders are not
+/// The variables of Yuna's environment a program keeps beside those everything Yuna starts keeps
+/// ([`yuna_process::SHARED_VARIABLES`] and [`yuna_process::SHARED_PREFIXES`]): its user, shell
+/// and time zone, and the system's settings and fonts. `HOME` and the XDG base folders are not
 /// among them: a program gets its seat's throwaway home instead (`homes.rs`).
-pub const KEPT_VARIABLES: &[&str] = &[
-    "PATH",
+pub const PROGRAM_VARIABLES: &[&str] = &[
     "USER",
     "LOGNAME",
     "SHELL",
-    "LANG",
-    "LANGUAGE",
     "TZ",
     "TZDIR",
-    "LOCALE_ARCHIVE",
     "XDG_CONFIG_DIRS",
     "XDG_DATA_DIRS",
-    "LD_LIBRARY_PATH",
-    "XKB_CONFIG_ROOT",
     "FONTCONFIG_FILE",
     "FONTCONFIG_PATH",
-    "LIBGL_DRIVERS_PATH",
-    "LIBGL_ALWAYS_SOFTWARE",
-    "GBM_BACKENDS_PATH",
-    "__EGL_VENDOR_LIBRARY_FILENAMES",
-    "__EGL_VENDOR_LIBRARY_DIRS",
 ];
 
 /// The variable in which Yuna's package names, separated by spaces, the variables it set for
@@ -67,10 +58,6 @@ pub const WRAPPED_VARIABLES: &str = "YUNA_WRAPPED_VARIABLES";
 /// The prefix of the variables in which Yuna's package keeps the caller's own value of each
 /// variable [`WRAPPED_VARIABLES`] names, when the caller had one: a program gets it back.
 pub const CALLER_PREFIX: &str = "YUNA_CALLER_";
-
-/// The prefixes of the variables a program keeps: the locale's categories, and the settings of
-/// Vulkan's loader and of Mesa.
-pub const KEPT_PREFIXES: &[&str] = &["LC_", "VK_", "MESA_"];
 
 /// The variables a program started with `accessibility: true` gets, beside
 /// `AT_SPI_BUS_ADDRESS`, its seat's bus: GTK 4 and AccessKit find the bus through the address
@@ -92,9 +79,9 @@ pub const BUS_VARIABLE: &str = "AT_SPI_BUS_ADDRESS";
 pub const NO_ACCESSIBILITY_VARIABLES: &[(&str, &str)] =
     &[("NO_AT_BRIDGE", "1"), ("GTK_A11Y", "none")];
 
-/// A program's environment: the variables of `inherited` that [`KEPT_VARIABLES`] and
-/// [`KEPT_PREFIXES`] name, then its own runtime folder, its seat's socket, the session's type,
-/// `wayland`, and its seat's X display, `x11`, when it has one, then the agent's `added`, which
+/// A program's environment: the variables of `inherited` that [`PROGRAM_VARIABLES`] and those
+/// everything Yuna starts keeps name, then its own runtime folder, its seat's socket, the
+/// session's type, `wayland`, and its seat's X display, `x11`, when it has one, then the agent's `added`, which
 /// win, then `YUNA_SEAT`, which names its seat for its closing.
 pub fn program_environment(
     inherited: impl Iterator<Item = (OsString, OsString)>,
@@ -164,16 +151,12 @@ pub fn daemon_environment(
     environment
 }
 
-/// The variables of `inherited` that [`KEPT_VARIABLES`] and [`KEPT_PREFIXES`] name, those Yuna's
-/// package set for Yuna alone given back their caller's values.
+/// The variables of `inherited` a program keeps ([`PROGRAM_VARIABLES`] and those everything Yuna
+/// starts keeps), those Yuna's package set for Yuna alone given back their caller's values.
 fn kept_environment(
     inherited: impl Iterator<Item = (OsString, OsString)>,
 ) -> BTreeMap<OsString, OsString> {
-    let kept = |name: &OsStr| {
-        name.to_str().is_some_and(|name| {
-            KEPT_VARIABLES.contains(&name) || KEPT_PREFIXES.iter().any(|p| name.starts_with(p))
-        })
-    };
+    let kept = |name: &OsStr| yuna_process::is_kept(name, PROGRAM_VARIABLES);
     let inherited: BTreeMap<OsString, OsString> = inherited.collect();
     let mut environment: BTreeMap<OsString, OsString> = inherited
         .iter()

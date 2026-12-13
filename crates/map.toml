@@ -111,7 +111,6 @@ tracing-subscriber = { owner = "yuna" }
 "crates/yuna/src/fatal.rs" = { count = 2 }
 "crates/yuna/src/input.rs" = { count = 1 }
 "crates/yuna/src/mcp/accessibility/bus.rs" = { count = 1 }
-"crates/yuna/src/process.rs" = { count = 6 }
 "crates/yuna/src/render.rs" = { count = 3 }
 "crates/yuna/src/screencopy.rs" = { count = 1 }
 "crates/yuna/src/stop_signal.rs" = { count = 3 }
@@ -120,6 +119,7 @@ tracing-subscriber = { owner = "yuna" }
 "crates/yuna/tests/common/dies_with_test.rs" = { count = 1 }
 "crates/yuna-bench/src/sandbox.rs" = { count = 1 }
 "crates/yuna-bench/src/wlcs/running.rs" = { count = 1 }
+"crates/yuna-process/src/process.rs" = { count = 6 }
 "crates/yuna-wlcs/src/abi.rs" = { count = 5 }
 "crates/yuna-wlcs/src/hooks.rs" = { count = 43 }
 
@@ -140,14 +140,14 @@ CHILDREN_PIPE = { kind = "fatal-or-signal", reason = "the pipe SIGCHLD's handler
 MADE_DEVICE = { kind = "fatal-or-signal", reason = "the device of the homes' folder this process made, for the fatal path, which has no `Homes` and must remove that folder alone" }
 MADE_INODE = { kind = "fatal-or-signal", reason = "the inode of the homes' folder this process made, for the fatal path, which has no `Homes` and must remove that folder alone" }
 
-[globals."crates/yuna/src/process.rs"]
-STARTING_OPEN_FILES_LIMIT = { kind = "process", reason = "the limit of open files the process started with, before Yuna raised the whole process's: each program Yuna starts gets it back" }
-
 [globals."crates/yuna/src/render.rs"]
 OPENED_DISPLAYS = { kind = "library", until = "M2.9", reason = "Smithay terminates a device's shared EGL display when its last `EGLDisplay` drops, racing a renderer another thread starts: each display stays open until the process ends" }
 
 [globals."crates/yuna/src/state.rs"]
 NO_CLIENT_STATE = { kind = "library", until = "M2.19", reason = "Smithay's `client_compositor_state` returns a reference even for a client Yuna never inserted, which none is" }
+
+[globals."crates/yuna-process/src/process.rs"]
+STARTING_OPEN_FILES_LIMIT = { kind = "process", reason = "the limit of open files the process started with, before Yuna raised the whole process's: each program Yuna starts gets it back" }
 
 [globals."crates/yuna-wlcs/src/hooks.rs"]
 WLCS_SERVER_INTEGRATION = { kind = "constant", reason = "the structure WLCS looks the module up by, exported as `wlcs_server_integration`" }

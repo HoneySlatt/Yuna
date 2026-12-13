@@ -72,11 +72,11 @@ use calloop::timer::{TimeoutAction, Timer};
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use rustix::io::Errno;
 use rustix::process::{Pid, WaitStatus};
+use yuna_process::{End, find_program, kill, kill_and_reap, reap};
 use yuna_types::SeatId;
 
 use crate::ClockMode;
 use crate::clock::Deadline;
-use crate::process::{End, find_program, kill, kill_and_reap, reap};
 use crate::render::Device;
 use crate::rest::{Source, Wake, insert_source};
 use crate::state::State;

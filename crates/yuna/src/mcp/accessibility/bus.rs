@@ -41,9 +41,9 @@ use std::time::Duration;
 
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open};
+use yuna_process::{give_descriptors, keep_descriptors_from_the_program};
 
 use crate::dbus::MAX_MESSAGE;
-use crate::process::{give_descriptors, keep_descriptors_from_the_program};
 
 /// The longest a bus may take from its daemon's start to Yuna owning the registry's name: a
 /// daemon on an idle machine takes a few milliseconds.

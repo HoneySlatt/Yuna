@@ -20,10 +20,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, WaitOptions, WaitStatus};
+use yuna_process::{ProcessStat, read_stat};
 
 use super::folder::remove_folder;
 use super::homes::remove_linked_homes;
-use crate::process::{ProcessStat, read_stat};
 
 /// How long the programs have, once Yuna stops, between SIGTERM and SIGKILL.
 pub const END_GRACE: Duration = Duration::from_secs(2);

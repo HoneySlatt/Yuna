@@ -57,10 +57,10 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{Pid, Signal, WaitStatus};
 
 use yuna_ipc::ProtocolError;
+use yuna_process::keep_descriptors_from_the_program;
 use yuna_types::SeatId;
 
 use crate::compositor::ClientProcess;
-use crate::process::keep_descriptors_from_the_program;
 use crate::rest::{Source, Wake};
 use crate::state::{OWNER_SEAT, State};
 use crate::xwayland::X11Display;
@@ -72,8 +72,8 @@ use pace::unpace;
 use processes::{processes_under, reap_children};
 
 pub use environment::{
-    ACCESSIBILITY_VARIABLES, BUS_VARIABLE, KEPT_PREFIXES, KEPT_VARIABLES,
-    NO_ACCESSIBILITY_VARIABLES, SEAT_VARIABLE, daemon_environment,
+    ACCESSIBILITY_VARIABLES, BUS_VARIABLE, NO_ACCESSIBILITY_VARIABLES, SEAT_VARIABLE,
+    daemon_environment,
 };
 pub use folder::LOCK_FILE;
 pub use homes::HOMES_LINK;

@@ -406,11 +406,6 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   temporary folder removed Yuna's, is left behind: Yuna makes its own under another name, and
   neither its stop nor the next start removes the other. Paid at Stage 2a, M2.18a (the programs
   contained).
-- The programs' and homes' folders take a random number from `/dev/urandom`, read in
-  `mcp/programs/folder.rs` as `xwayland/display.rs` reads it for a cookie: a sandbox without
-  `/dev/urandom` stops `yuna mcp` at its start. Paid at Stage 2a, M2.18a (the programs contained),
-  with
-  `getrandom`.
 - `windows` pages by window id, 128 windows a page at most, but a call that gives neither
   `after` nor `limit` lists every window of its seat, as before: past a few hundred, its reply
   passes Claude Code's 25,000 tokens of tool output. Each page describes every window to choose
@@ -950,9 +945,6 @@ Yuna's code were not traced.
 - A backlog of the managers' events that comes back at least every 11 s keeps moving a stalled
   manager's watchdog, so that it is not ended; its memory stays within what Yuna may owe it. Paid at
   Stage 2a, M2.17 (the X11 manager, a task): the recovery is wrong, not the memory.
-- Xwayland's list of the variables it keeps (`server.rs`) repeats MCP's programs' list
-  (`mcp/programs/environment.rs`): XWayland, part of the core, may not depend on the MCP server.
-  Paid at Stage 2a, M2.18a (the programs contained): one home, `yuna-process`.
 - The area filter reads each texel 1/1024 past its centre, which holds for buffers up to about
   8,000 texels a side (`area_filter.frag`): past it, a sampler's rounding may take a texel's
   neighbour, a slight blur of one X11 window wider than 8,000 pixels below XWayland's scale.

@@ -1,0 +1,18 @@
+[package]
+name = "yuna-process"
+description = "Yuna's processes: the programs it starts, what it reads of a process, how it ends and reaps one, and random bytes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The system calls: poll on a pidfd (`event`); limits, pidfds, waits and signals (`process`); and
+# `getrandom` (`rand`).
+rustix = { workspace = true, features = ["event", "process", "rand"] }
+# The warnings of a process that could not be ended.
+tracing.workspace = true
+
+[lints]
+workspace = true
