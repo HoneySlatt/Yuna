@@ -1,10 +1,10 @@
 //! Minimising an X11 window
 //! ([ADR-0168](../../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)):
 //! its client asks with `WM_CHANGE_STATE` and `IconicState` (ICCCM 4.1.4), or by adding
-//! `_NET_WM_STATE_HIDDEN` (EWMH); Yuna takes it out of the layout and sets its `WM_STATE` to
-//! `IconicState` and its `_NET_WM_STATE` to hold `_NET_WM_STATE_HIDDEN`. `_NET_ACTIVE_WINDOW` or
-//! `FocusWindow` brings it back to its place, its `WM_STATE` `NormalState` again and
-//! `_NET_WM_STATE_HIDDEN` gone.
+//! `_NET_WM_STATE_HIDDEN` (EWMH), or the command `Minimise` names it; Yuna takes it out of the
+//! layout and sets its `WM_STATE` to `IconicState` and its `_NET_WM_STATE` to hold
+//! `_NET_WM_STATE_HIDDEN`. `_NET_ACTIVE_WINDOW` or `FocusWindow` brings it back to its place, its
+//! `WM_STATE` `NormalState` again and `_NET_WM_STATE_HIDDEN` gone.
 
 use std::time::{Duration, Instant};
 
@@ -165,4 +165,37 @@ fn an_x11_window_removing_or_toggling_hidden_is_not_minimised() {
         |_| true,
     );
     assert!(!after.minimised);
+}
+
+/// An X11 window the command `Minimise` names is minimised as one whose client asked: told
+/// iconic and hidden; `FocusWindow` brings it back, told normal
+/// ([ADR-0183](../../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
+#[test]
+fn an_x11_window_minimised_by_the_command_is_told_iconic_and_focus_window_brings_it_back() {
+    let mut seat = X11Seat::new("command-minimised", &[at_1_5()], ClockMode::Real, off());
+    let client = seat.client();
+    let (client, window, described, _) = open_drawn(
+        &mut seat.compositor,
+        client,
+        &WindowSpec::named("minimised"),
+    );
+    let client = told_x11(&mut seat.compositor, client, window, NORMAL_STATE, false);
+
+    let caller = Caller::on_seat(seat.seat);
+    seat.compositor
+        .command(caller, Command::Minimise(Some(described.id)))
+        .expect("the window is minimised");
+    let minimised = described_once(&mut seat.compositor, described.id, "it is minimised", |d| {
+        d.minimised
+    });
+    assert_eq!((minimised.output, minimised.place), (None, None));
+    let client = told_x11(&mut seat.compositor, client, window, ICONIC_STATE, true);
+
+    seat.compositor
+        .command(caller, Command::FocusWindow(described.id))
+        .expect("the window comes back");
+    described_once(&mut seat.compositor, described.id, "it comes back", |d| {
+        !d.minimised && d.focused
+    });
+    told_x11(&mut seat.compositor, client, window, NORMAL_STATE, false);
 }

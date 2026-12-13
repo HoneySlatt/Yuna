@@ -7,8 +7,9 @@
 //! ids set, long ones past the events' cut of 512 bytes included, in characters of one byte and
 //! of three, and a title set twice in one round; commands of either seat (focus, workspaces shown,
 //! added, removed and moved to, long names past the cut among them, special workspaces,
-//! fullscreen, floating, tiling); outputs added, configured and removed; clients leaving; and
-//! rounds and the clock's advances between them.
+//! fullscreen, floating, a floating window's size, sensible or not, moves to an output of either
+//! seat, minimising, tiling); outputs added, configured and removed; clients leaving; and rounds
+//! and the clock's advances between them.
 //!
 //! After every step, the events taken (`Compositor::take_events`) are folded into a state: each
 //! window with its facts, each output, each seat's focus. It must equal what
@@ -94,6 +95,16 @@ enum Order {
     MoveToSpecial(usize),
     Fullscreen(bool),
     Floating(bool),
+    /// The focused window given this size, which Yuna refuses for a side of 0 or above its bound.
+    SetFloatingSize {
+        width: u32,
+        height: u32,
+    },
+    /// The focused window moved to the output at this index among every seat's, modulo their
+    /// count: another seat's is refused.
+    MoveToOutput(usize),
+    /// The focused window minimised; [`Order::FocusWindow`] brings it back.
+    Minimise,
     /// Dwindle when true, scrolling columns otherwise.
     Dwindle(bool),
 }
@@ -210,6 +221,11 @@ fn direction() -> impl Strategy<Value = Direction> {
     ])
 }
 
+/// A side of a floating window's size: sensible, larger than any output, or refused.
+fn side() -> impl Strategy<Value = u32> {
+    prop::sample::select(vec![0, 1, 200, 480, 8_692, 100_000, 100_001])
+}
+
 fn order() -> impl Strategy<Value = Order> {
     let name = 0_usize..4;
     prop_oneof![
@@ -225,6 +241,9 @@ fn order() -> impl Strategy<Value = Order> {
         1 => name.prop_map(Order::MoveToSpecial),
         1 => any::<bool>().prop_map(Order::Fullscreen),
         1 => any::<bool>().prop_map(Order::Floating),
+        1 => (side(), side()).prop_map(|(width, height)| Order::SetFloatingSize { width, height }),
+        1 => any::<usize>().prop_map(Order::MoveToOutput),
+        1 => Just(Order::Minimise),
         1 => any::<bool>().prop_map(Order::Dwindle),
     ]
 }
@@ -686,6 +705,19 @@ impl Run {
                 window: None,
                 on: *on,
             },
+            Order::SetFloatingSize { width, height } => Command::SetFloatingSize {
+                window: None,
+                width: *width,
+                height: *height,
+            },
+            Order::MoveToOutput(index) => {
+                let outputs = self.compositor.outputs();
+                Command::MoveWindowToOutput {
+                    window: None,
+                    output: outputs[pick(*index, outputs.len())?],
+                }
+            }
+            Order::Minimise => Command::Minimise(None),
             Order::Dwindle(on) => Command::SetTiling(if *on {
                 Tiling::Dwindle
             } else {
@@ -916,7 +948,8 @@ fn the_event_stream_tells_what_the_compositor_describes_with_animations() {
 /// Sequences whose marks the random cases seldom reach, written out, each run with animations
 /// off and on, every command of theirs applied: a workspace that loses its name, its windows
 /// shown, then hidden on it; a window whose output is removed while it slides, told its output
-/// once the motion ends.
+/// once the motion ends; a window moved to another output of its seat, floated, given a size,
+/// minimised and brought back.
 #[test]
 fn sequences_written_out() {
     let on_first = |order| Step::Command { seat: 0, order };
@@ -965,6 +998,27 @@ fn sequences_written_out() {
                 output: 2_915_052_826_143_449_551,
             },
             Step::Advance(30),
+        ],
+        // The owner's output, then each agent seat's, then the first seat's second, the fourth.
+        vec![
+            open.clone(),
+            Step::AddOutput {
+                seat: 0,
+                mode: Mode(1),
+            },
+            Step::Advance(20),
+            on_first(Order::MoveToOutput(3)),
+            Step::Advance(20),
+            on_first(Order::Floating(true)),
+            on_first(Order::SetFloatingSize {
+                width: 480,
+                height: 200,
+            }),
+            Step::Advance(20),
+            on_first(Order::Minimise),
+            Step::Advance(20),
+            on_first(Order::FocusWindow(0)),
+            Step::Advance(20),
         ],
     ];
     for steps in sequences {

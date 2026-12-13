@@ -1,6 +1,7 @@
 //! The test seams WLCS's shim drives Yuna through (ADR-0149): a waker another thread wakes the
 //! loop with, a client's key that finds its windows by their surfaces, a seat whose windows open
-//! floating, and the placement of a floating window.
+//! floating, and the placement of a floating window; and, on such a seat, the size the command
+//! `SetFloatingSize` gives a floating window (ADR-0183).
 //!
 //! The stories run on the manual clock, the owner's default output first: 2560 logical units
 //! wide, so that an agent's output added after it starts at x = 2560.
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 use wayland_client::Proxy;
 use yuna::rest::Source;
 use yuna::{Compositor, OutputMode, Waker};
-use yuna_ipc::Refusal;
+use yuna_ipc::{Caller, Command, Refusal};
 use yuna_types::{Rect, SeatId, WindowId};
 
 use crate::client::Client;
@@ -293,4 +294,222 @@ fn a_floating_window_placed_moves_with_no_configure() {
     assert_eq!(place(&compositor, window), fitted);
     assert_eq!(place(&compositor, tiled), tiled_place);
     assert_rests(&mut compositor);
+}
+
+/// The sizes of the configures `window` received, from its configure number `since` on.
+fn sizes_since(client: &Client, window: usize, since: usize) -> Vec<(i32, i32)> {
+    client.window(window).configures[since..]
+        .iter()
+        .map(|configure| (configure.width, configure.height))
+        .collect()
+}
+
+/// SlimeEngine's `resized` check, ADR-0183's story: on a seat that opens windows floating, a
+/// window opened at 320 × 240 is given 640 × 480 by `SetFloatingSize`. Its client gets one
+/// configure of 640 × 480; once it answers, the window is 640 × 480 from the same corner and is
+/// asked 0 × 0 again, so that the size reached exactly one configure. A size its client then
+/// chooses on its own, 500 × 400, is the window's, with no configure.
+#[test]
+fn a_floating_window_given_a_size_is_asked_it_once_then_follows_its_client() {
+    let (mut compositor, seat) = with_agent_seat();
+    compositor
+        .set_seat_opens_floating(seat, true)
+        .expect("the seat opens windows floating");
+    let mut client = Client::connect_to(&mut compositor, seat);
+    let w = client.open_window(&mut compositor);
+    map(&mut compositor, &mut client, w, (320, 240));
+    let window = compositor.windows()[0].id;
+    let x = AGENT_OUTPUT_X + (1920.0 - 320.0) / 2.0;
+    let y = (1080.0 - 240.0) / 2.0;
+    assert_eq!(place(&compositor, window), Rect::new(x, y, 320.0, 240.0));
+    let told = client.window(w).configures.len();
+
+    compositor
+        .command(
+            Caller::on_seat(seat),
+            Command::SetFloatingSize {
+                window: Some(window),
+                width: 640,
+                height: 480,
+            },
+        )
+        .expect("the window is given a size");
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    assert_eq!(sizes_since(&client, w, told), vec![(640, 480)]);
+
+    // It answers: acknowledges the configure and commits 640 × 480.
+    map(&mut compositor, &mut client, w, (640, 480));
+    let resized = Rect::new(x, y, 640.0, 480.0);
+    let described = compositor.windows()[0].clone();
+    assert_eq!(
+        (described.place, described.rect),
+        (Some(resized), Some(resized))
+    );
+    assert!(described.floating);
+    assert_eq!(
+        sizes_since(&client, w, told),
+        vec![(640, 480), (0, 0)],
+        "the size asked once, then its client chooses again"
+    );
+
+    // It chooses 500 × 400 on its own: the window follows, from its corner, with no configure.
+    let configures = compositor.counters().configures;
+    map(&mut compositor, &mut client, w, (500, 400));
+    assert_eq!(place(&compositor, window), Rect::new(x, y, 500.0, 400.0));
+    assert_eq!(compositor.counters().configures, configures);
+    assert_eq!(sizes_since(&client, w, told), vec![(640, 480), (0, 0)]);
+    assert_rests(&mut compositor);
+}
+
+/// A window given the size it is asked already, its minimum and maximum both 640 × 480, is told
+/// it in a configure all the same: the commit that answers it ends the ask, though its size does
+/// not change, and the window is placed at the size it commits. Told nothing, its client would
+/// have nothing to answer, and the window would await a commit for ever.
+#[test]
+fn a_floating_window_given_the_size_it_is_asked_already_is_told_it_and_its_answer_ends_the_ask() {
+    let (mut compositor, seat) = with_agent_seat();
+    let mut client = Client::connect_to(&mut compositor, seat);
+    let w = client.create_window();
+    client.set_min_size(w, 640, 480);
+    client.set_max_size(w, 640, 480);
+    client.commit(w);
+    client.roundtrip(&mut compositor);
+    map(&mut compositor, &mut client, w, (640, 480));
+    let described = compositor.windows()[0].clone();
+    let window = described.id;
+    assert!(described.floating, "a window of a fixed size floats");
+    let at = Rect::new(
+        AGENT_OUTPUT_X + (1920.0 - 640.0) / 2.0,
+        (1080.0 - 480.0) / 2.0,
+        640.0,
+        480.0,
+    );
+    assert_eq!(place(&compositor, window), at);
+    let told = client.window(w).configures.len();
+    assert_eq!(sizes_since(&client, w, told - 1), vec![(640, 480)]);
+
+    compositor
+        .command(
+            Caller::on_seat(seat),
+            Command::SetFloatingSize {
+                window: Some(window),
+                width: 640,
+                height: 480,
+            },
+        )
+        .expect("the window is given a size");
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    assert!(compositor.layout().awaits_commit(window));
+
+    // Its client answers as a client does: it acknowledges the newest configure, if one came,
+    // and commits its size, the same as before.
+    if client.window(w).configures.len() > told {
+        client.ack(w);
+    }
+    client.attach(w, 640, 480, RED);
+    client.commit(w);
+    client.roundtrip(&mut compositor);
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    assert!(
+        !compositor.layout().awaits_commit(window),
+        "its answer ends the ask"
+    );
+    assert_eq!(
+        sizes_since(&client, w, told),
+        vec![(640, 480)],
+        "told the size once"
+    );
+    assert_eq!(
+        place(&compositor, window),
+        at,
+        "placed at what it committed"
+    );
+    assert_rests(&mut compositor);
+}
+
+/// `SetFloatingSize` with no window sizes the window the seat focuses. It is refused, arming
+/// nothing, for no focused window, a tiled one, a minimised one, a side of 0 or above the
+/// layout's bound, and a window the seat does not hold.
+#[test]
+fn a_size_given_with_no_window_sizes_the_focused_one_and_refusals_arm_nothing() {
+    let (mut compositor, seat) = with_agent_seat();
+    let caller = Caller::on_seat(seat);
+    let sized = |window: Option<WindowId>, width: u32, height: u32| Command::SetFloatingSize {
+        window,
+        width,
+        height,
+    };
+    assert_eq!(
+        compositor.command(caller, sized(None, 640, 480)),
+        Err(Refusal::NoFocusedWindow)
+    );
+    assert_eq!(compositor.next_deadline(), None);
+
+    compositor
+        .set_seat_opens_floating(seat, true)
+        .expect("the seat opens windows floating");
+    let mut client = Client::connect_to(&mut compositor, seat);
+    let floating = client.open_window(&mut compositor);
+    map(&mut compositor, &mut client, floating, (320, 240));
+    compositor
+        .set_seat_opens_floating(seat, false)
+        .expect("the seat tiles again");
+    let tiled = client.open_window(&mut compositor);
+    map(&mut compositor, &mut client, tiled, (300, 200));
+    let windows = compositor.windows();
+    let (floating_id, tiled_id) = (windows[0].id, windows[1].id);
+    assert_eq!(compositor.layout().focused(seat), Some(tiled_id));
+    assert_eq!(compositor.next_deadline(), None);
+
+    let unknown = WindowId(99);
+    for (command, refusal) in [
+        (sized(None, 640, 480), Refusal::WindowTiled),
+        (sized(Some(tiled_id), 640, 480), Refusal::WindowTiled),
+        (sized(Some(floating_id), 0, 480), Refusal::InvalidValue),
+        (sized(Some(floating_id), 640, 0), Refusal::InvalidValue),
+        (
+            sized(Some(floating_id), 100_001, 480),
+            Refusal::InvalidValue,
+        ),
+        (
+            sized(Some(floating_id), 640, u32::MAX),
+            Refusal::InvalidValue,
+        ),
+        (
+            sized(Some(unknown), 640, 480),
+            Refusal::WindowNotOnSeat(unknown, seat),
+        ),
+    ] {
+        assert_eq!(
+            compositor.command(caller, command.clone()),
+            Err(refusal),
+            "{command:?}"
+        );
+        assert_eq!(compositor.next_deadline(), None, "{command:?} arms nothing");
+    }
+
+    client.set_minimized(floating);
+    client.roundtrip(&mut compositor);
+    run_armed_deadlines(&mut compositor);
+    assert_eq!(
+        compositor.command(caller, sized(Some(floating_id), 640, 480)),
+        Err(Refusal::WindowMinimised)
+    );
+    assert_eq!(compositor.next_deadline(), None, "a refusal arms nothing");
+
+    compositor
+        .command(caller, Command::FocusWindow(floating_id))
+        .expect("the window comes back, focused");
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    let told = client.window(floating).configures.len();
+    compositor
+        .command(caller, sized(None, 640, 480))
+        .expect("the focused window is given a size");
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    assert_eq!(sizes_since(&client, floating, told), vec![(640, 480)]);
 }

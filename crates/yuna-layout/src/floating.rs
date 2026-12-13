@@ -6,7 +6,9 @@
 //! A floating window chooses its own size, as in niri: it is asked 0 on each axis not fixed, and
 //! its rectangle follows what its client commits, keeping its top-left corner. A rule's size, or
 //! a resize by the compositor, is asked instead and kept
-//! ([ADR-0026](../../../docs/adr/0026-real-clients-in-the-layout.md)).
+//! ([ADR-0026](../../../docs/adr/0026-real-clients-in-the-layout.md)); a size a command gives it
+//! is asked once, and the window goes on following its commits
+//! ([ADR-0183](../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
 
 use crate::area::Area;
 use crate::geometry::nearest_in_direction;
@@ -173,8 +175,9 @@ impl Floating {
 
     /// Every window with its rectangle on the output and the size it is asked, bottom to top,
     /// snapped to the grid. A window is asked 0 on each axis, to choose its own size, but on an
-    /// axis whose size is fixed; or the size a rule or the compositor set. It is drawn at what its
-    /// client committed, from its corner, as niri draws a tile at its window's size.
+    /// axis whose size is fixed; or the size a rule or the compositor set; or, until its next
+    /// commit, the size the compositor asked once. It is drawn at what its client committed, from
+    /// its corner, as niri draws a tile at its window's size.
     pub fn arrange(&self, area: &Area, out: &mut Vec<Arranged>) {
         for f in &self.windows {
             let sizing = area.sizing(f.window);
@@ -189,6 +192,8 @@ impl Floating {
             );
             let configure = if sizing.floating_size_set {
                 whole_size(f.rect.size())
+            } else if let Some(asked) = sizing.floating_size_asked {
+                whole_size(asked)
             } else {
                 sizing.fixed_axes()
             };

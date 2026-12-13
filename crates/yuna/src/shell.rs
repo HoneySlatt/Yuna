@@ -11,16 +11,17 @@
 //! [`Layout::size_on_open`](yuna_layout::Layout::size_on_open) foretells; its first buffer opens
 //! it in the layout, with its parent, its limits and its window geometry; each later commit
 //! passes on its limits and geometry when they change, and its geometry, changed or not, when it
-//! answers the configure of a size its output's change of mode asked
-//! ([`Layout::awaits_commit`](yuna_layout::Layout::awaits_commit)); a commit without a buffer,
-//! or the destruction of its toplevel or of its surface, closes it. Its configures follow the layout's
-//! arrangement, at refresh boundaries (`frames.rs`). Fullscreen and maximise requests always get
-//! a configure, as xdg-shell asks, even when the layout refuses them or nothing changes. A window
-//! the layout refuses to open, or that would pass a cap on windows ([`MAX_WINDOWS_PER_CLIENT`],
-//! [`MAX_WINDOWS`]), is not shown; its client gets frame callbacks at the hidden windows' rate.
-//! A second `xdg_toplevel` on a surface whose first lives ends its client with xdg-shell's
-//! `already_constructed`, which Smithay does not send; one on a surface its client destroyed is
-//! ignored. Popups are in `popups.rs`; activation requests, in `activation.rs`.
+//! answers the configure of a size its output's change of mode, or the command
+//! `SetFloatingSize`, asked ([`Layout::awaits_commit`](yuna_layout::Layout::awaits_commit)); a
+//! commit without a buffer, or the destruction of its toplevel or of its surface, closes it. Its
+//! configures follow the layout's arrangement, at refresh boundaries (`frames.rs`). Fullscreen
+//! and maximise requests always get a configure, as xdg-shell asks, even when the layout refuses
+//! them or nothing changes. A window the layout refuses to open, or that would pass a cap on
+//! windows ([`MAX_WINDOWS_PER_CLIENT`], [`MAX_WINDOWS`]), is not shown; its client gets frame
+//! callbacks at the hidden windows' rate. A second `xdg_toplevel` on a surface whose first lives
+//! ends its client with xdg-shell's `already_constructed`, which Smithay does not send; one on a
+//! surface its client destroyed is ignored. Popups are in `popups.rs`; activation requests, in
+//! `activation.rs`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::PoisonError;
@@ -109,9 +110,10 @@ pub(crate) struct Toplevel {
     /// The token of an activation asked before it was mapped: judged when it is.
     pub waiting_activation: Option<TokenOrigin>,
     /// The first configure sent with a size while the layout awaits its commit, after its
-    /// output's change of mode asked it another size: the commit that acknowledges it, or a
-    /// later one, reaches the layout whatever its size, so that a client that keeps its size is
-    /// placed by it again. An `xdg_toplevel`'s alone: an X11 window's record keeps its own.
+    /// output's change of mode asked it another size, or the command `SetFloatingSize` asked it
+    /// one ([`State::set_floating_size`]): the commit that acknowledges it, or a later one,
+    /// reaches the layout whatever its size, so that a client that keeps its size is placed by
+    /// it again. An `xdg_toplevel`'s alone: an X11 window's record keeps its own.
     pub size_asked: Option<Serial>,
     /// Whose window it counts as against the cap on windows, while it is mapped.
     owner: Option<WindowOwner>,
@@ -548,7 +550,7 @@ impl State {
 
     /// A commit of a mapped toplevel: its limits and window geometry go to the layout when they
     /// changed, and its geometry, changed or not, when the commit answers the size its output's
-    /// change of mode asked ([`Toplevel::size_asked`]).
+    /// change of mode, or the command `SetFloatingSize`, asked ([`Toplevel::size_asked`]).
     fn update_window(&mut self, root: &WlSurface) {
         let geometry = window_geometry(root);
         let limits = size_limits(root);
@@ -970,11 +972,9 @@ impl State {
     }
 
     /// Minimising asked by a window's client, whichever its shell
-    /// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)):
-    /// the layout takes the window out, and the next arrangement tells it it is hidden, after
-    /// which it gets nothing, frame callbacks included, until activation or `FocusWindow` brings
-    /// it back. Asked before the window is mapped, it is ignored: xdg-shell owes no answer, and
-    /// the window opens shown.
+    /// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)),
+    /// done by [`State::minimise_window`]. Asked before the window is mapped, it is ignored:
+    /// xdg-shell owes no answer, and the window opens shown.
     pub(crate) fn request_minimise(&mut self, root: &WlSurface) {
         let Some(window) = self
             .toplevels
@@ -984,20 +984,64 @@ impl State {
             tracing::debug!("minimising a window not mapped is ignored");
             return;
         };
-        // Asked again, it changes nothing, and no output need arrange anything.
+        if let Err(refused) = self.minimise_window(window) {
+            tracing::warn!(error = %refused, window = window.0, "minimising failed");
+        }
+    }
+
+    /// Minimises `window`, the one way whoever asks: its client, through
+    /// [`State::request_minimise`], or a caller, through the command `Minimise`
+    /// ([ADR-0168](../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
+    /// The layout takes the window out, and the next arrangement tells it it is hidden, an X11
+    /// window `IconicState` and `_NET_WM_STATE_HIDDEN` too, after which it gets nothing, frame
+    /// callbacks included, until activation or `FocusWindow` brings it back. A window minimised
+    /// already is left as it is, and nothing is arranged for it. Refused as the layout refuses,
+    /// for a window it does not hold.
+    pub(crate) fn minimise_window(&mut self, window: WindowId) -> Result<(), Refusal> {
         if self.layout.is_minimised(window) {
-            return;
+            return Ok(());
         }
-        match self.layout.minimise(window) {
-            Ok(()) => {
-                // It waits for nothing from now on, not even until the arrangement.
-                self.hidden_window_stops_waiting(root);
-                self.mark_layout_changed(Change::Animated);
-            }
-            Err(error) => {
-                tracing::warn!(error = %refusal(error), window = window.0, "minimising failed");
-            }
+        self.layout.minimise(window).map_err(refusal)?;
+        // It waits for nothing from now on, not even until the arrangement. A window the layout
+        // holds with no client (a test seam) has nothing to wait for.
+        let root = self
+            .windows
+            .get(&window)
+            .and_then(|surface| self.toplevels.get(surface))
+            .map(|toplevel| toplevel.wl_surface().clone());
+        if let Some(root) = root {
+            self.hidden_window_stops_waiting(&root);
         }
+        self.mark_layout_changed(Change::Animated);
+        Ok(())
+    }
+
+    /// Gives floating `window` a size, as the command `SetFloatingSize` asks
+    /// ([ADR-0183](../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)):
+    /// the layout asks it of the window's client once ([`Layout::set_floating_size`]), and the
+    /// window is owed a configure at the next arrangement, sent even when it was asked that size
+    /// already, so that its client has a configure to answer and its answer ends the ask. An
+    /// `xdg_toplevel` records that configure as [`Toplevel::size_asked`]; an X11 window, told its
+    /// rectangle again, takes its next commit as its answer. Refused as the layout refuses.
+    ///
+    /// [`Layout::set_floating_size`]: yuna_layout::Layout::set_floating_size
+    pub(crate) fn set_floating_size(
+        &mut self,
+        window: WindowId,
+        size: Size,
+    ) -> Result<(), Refusal> {
+        self.layout
+            .set_floating_size(window, size)
+            .map_err(refusal)?;
+        if let Some(toplevel) = self
+            .windows
+            .get(&window)
+            .and_then(|surface| self.toplevels.get_mut(surface))
+        {
+            toplevel.configure_owed = true;
+        }
+        self.mark_layout_changed(Change::Animated);
+        Ok(())
     }
 
     /// Answers a mapped window's request with a configure: at the next arrangement if the layout

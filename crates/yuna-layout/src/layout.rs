@@ -634,10 +634,11 @@ impl Layout {
     }
 
     /// Whether `window` is placed at the size it is asked rather than one its client committed:
-    /// before its first commit, and after its output's change of mode asked it another size,
-    /// until the next commit given to [`Layout::commit_size`]. The compositor then gives the
-    /// commit that answers that size whatever its size, so that a client that keeps its own is
-    /// placed by it again. False for a window the model does not know.
+    /// before its first commit, and after its output's change of mode asked it another size or
+    /// [`Layout::set_floating_size`] asked it one, until the next commit given to
+    /// [`Layout::commit_size`]. The compositor then gives the commit that answers that size
+    /// whatever its size, so that a client that keeps its own is placed by it again. False for a
+    /// window the model does not know.
     pub fn awaits_commit(&self, window: WindowId) -> bool {
         self.windows
             .get(&window)
@@ -914,6 +915,37 @@ impl Layout {
         };
         let target = self.named_slot_or_create(si, name);
         if target != source {
+            self.move_window(si, source, window, target, true);
+        }
+        self.tidy(si);
+        Ok(())
+    }
+
+    /// Moves the seat's focused window to the workspace `output` shows, keeping what a move to a
+    /// workspace keeps: floating or tiled, fullscreen, its column's width and full width. As
+    /// every move to another workspace, it unpins a pinned window, and moves a dialog alone, its
+    /// parent staying where it is. The seat follows it there, `output` becoming its active
+    /// output, and a special workspace shown over `output` is hidden, as when the window moves to
+    /// a workspace there by name
+    /// ([ADR-0183](../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
+    /// A window on `output` already, on the workspace it shows or the special one over it,
+    /// stays where it is, pinned or not. Nothing happens when the seat focuses no window.
+    /// Refused for an unknown output ([`LayoutError::UnknownOutput`]) and another seat's
+    /// ([`LayoutError::OutputOfAnotherSeat`]).
+    pub fn move_to_output(&mut self, seat: SeatId, output: OutputId) -> Result<(), LayoutError> {
+        let si = self.seat_index(seat)?;
+        let (owner, oi) = self.output_index(output)?;
+        if owner != si {
+            return Err(LayoutError::OutputOfAnotherSeat);
+        }
+        let Some((source, window)) = self.focused_with_slot(si) else {
+            return Ok(());
+        };
+        if source.output() != Some(oi) {
+            let target = Slot::Output {
+                output: oi,
+                index: self.seats[si].outputs[oi].shown,
+            };
             self.move_window(si, source, window, target, true);
         }
         self.tidy(si);
@@ -1438,7 +1470,8 @@ impl Layout {
 
     /// Floats a tiled window, at the rectangle it last floated at or centred at its tiled size;
     /// or tiles a floating window, where a new window would go. A fullscreen window leaves
-    /// fullscreen first; a pinned one is unpinned.
+    /// fullscreen first; a pinned one is unpinned. A tiled window is asked its tile's size: a
+    /// floating size asked and not yet answered ([`Layout::set_floating_size`]) is asked no more.
     /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
     pub fn set_floating(&mut self, window: WindowId, floating: bool) -> Result<(), LayoutError> {
         let (si, slot) = self.find_placed_window(window)?;
@@ -1471,6 +1504,7 @@ impl Layout {
         if let (Some(rect), Some(record)) = (new_rect, self.windows.get_mut(&window)) {
             record.floating_rect = Some(rect);
             record.float_after_fullscreen = false;
+            record.sizing.floating_size_asked = None;
         }
         self.tidy(si);
         Ok(())
@@ -1496,6 +1530,68 @@ impl Layout {
         let resized = after.size() != before.size();
         if let (true, Some(record)) = (resized, self.windows.get_mut(&window)) {
             record.sizing.floating_size_set = true;
+        }
+        self.tidy(si);
+        Ok(())
+    }
+
+    /// Asks a floating window's client for `size`, in logical units, once, its top-left corner
+    /// kept: the size a command gives it
+    /// ([ADR-0183](../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
+    /// The size is kept within the minimum and maximum its client set, on each axis where it set
+    /// one: a window of a fixed size is asked that size. It may be larger than its output, up to
+    /// [`MAX_SIZE`]; its corner moves only when the window would no longer keep enough of itself
+    /// on the working area to grab it, as [`Layout::set_floating_rect`] keeps it.
+    ///
+    /// Unlike that resize, the size is not kept: the window follows its client's commits all
+    /// along, as a floating window that chooses its own size does
+    /// ([ADR-0169](../../../docs/adr/0169-floating-an-agents-seat-whose-windows-float-at-their-own-size.md)).
+    /// A window that a rule's size or an earlier resize held at a size is freed from it for good:
+    /// from this ask on, it follows its client's commits, until a resize holds it again.
+    ///
+    /// How the size reaches one configure, and how following resumes:
+    ///
+    /// 1. From now until the next commit given to [`Layout::commit_size`], [`Layout::arrange`]
+    ///    gives the window the size, in whole units, as the size it is asked
+    ///    ([`Placed::configure`]), in place of 0 on each axis not fixed, or of a rule's size. The
+    ///    compositor owes the window a configure for each ask that succeeds, sent at the next
+    ///    arrangement even when the window was asked that size already, so that its client has a
+    ///    configure to answer.
+    /// 2. Meanwhile the window awaits a commit ([`Layout::awaits_commit`]): it is placed at the
+    ///    size asked, and the compositor gives the layout the commit that answers that configure
+    ///    whatever its size, so that a client that keeps its own size ends the ask too.
+    /// 3. That commit ends the ask: the window takes the size committed, keeping its corner, and
+    ///    is asked 0 × 0 again, or its fixed size. The compositor's next configure, sent when the
+    ///    size asked changed back, lets its client choose its size, and every later commit moves
+    ///    the window's size, as before the ask. A commit of another size given before the
+    ///    configure went out ends the ask too, and the size then reaches no configure: the
+    ///    client chose its own meanwhile, and its choice stands.
+    ///
+    /// Tiling the window, or making it fullscreen, before it answers ends the ask, unanswered:
+    /// it is asked its tiled size instead.
+    ///
+    /// Refused for a size zero, negative, not finite or above [`MAX_SIZE`]
+    /// ([`LayoutError::InvalidValue`]), a tiled window, a fullscreen one included
+    /// ([`LayoutError::WindowTiled`]), and a minimised one ([`LayoutError::WindowMinimised`]).
+    pub fn set_floating_size(&mut self, window: WindowId, size: Size) -> Result<(), LayoutError> {
+        if !valid_size(size) {
+            return Err(LayoutError::InvalidValue);
+        }
+        let (si, slot) = self.find_placed_window(window)?;
+        let size = self
+            .windows
+            .get(&window)
+            .map_or(size, |record| record.sizing.within_limits(size));
+        let (workspace, area) = self.workspace_mut(si, slot);
+        let Some(rect) = workspace.floating.rect(window) else {
+            return Err(LayoutError::WindowTiled);
+        };
+        let resized = Rect::new(rect.x, rect.y, size.w, size.h);
+        workspace.floating.set_rect(window, resized, area.as_ref());
+        if let Some(record) = self.windows.get_mut(&window) {
+            record.sizing.floating_size_set = false;
+            record.sizing.floating_size_asked = Some(size);
+            record.sizing.committed = None;
         }
         self.tidy(si);
         Ok(())
@@ -1527,8 +1623,9 @@ impl Layout {
     /// Records the window geometry a window's client committed. Scrolling columns follow it, the
     /// focused column staying where it is on screen; a dwindle window is drawn at it inside its
     /// slot, a fullscreen one centred on its output; and a floating one takes it, keeping its
-    /// top-left corner, unless a rule or the compositor set its size (ADR-0026). Refused for a
-    /// size zero, negative, not finite or above 100,000.
+    /// top-left corner, unless a rule or the compositor set its size (ADR-0026). It ends the ask
+    /// of a floating size asked once ([`Layout::set_floating_size`]). Refused for a size zero,
+    /// negative, not finite or above 100,000.
     pub fn commit_size(&mut self, window: WindowId, size: Size) -> Result<(), LayoutError> {
         if !valid_size(size) {
             return Err(LayoutError::InvalidValue);
@@ -1538,6 +1635,8 @@ impl Layout {
         let mut follows = false;
         if let Some(record) = self.windows.get_mut(&window) {
             record.sizing.committed = Some(size);
+            // The commit that answers a size asked once, or any later one, ends the ask.
+            record.sizing.floating_size_asked = None;
             follows = !record.sizing.floating_size_set;
         }
         if follows {
@@ -1607,8 +1706,9 @@ impl Layout {
 
     /// Makes a window fullscreen, or not. A fullscreen window is always tiled, as in niri: a
     /// floating one moves into the tiled layout, and floats again where it was when it leaves
-    /// fullscreen. Either way the window stops being fake fullscreen: the two states exclude each
-    /// other, and a client asking to leave fullscreen leaves both (niri). Refused for a pinned
+    /// fullscreen; a floating size asked and not yet answered ([`Layout::set_floating_size`]) is
+    /// asked no more. Either way the window stops being fake fullscreen: the two states exclude
+    /// each other, and a client asking to leave fullscreen leaves both (niri). Refused for a pinned
     /// window, as in Hyprland: unpin it first; and in dwindle while another window's fullscreen
     /// holds the focus, so that no client takes a game's screen (the owner's choice, ADR-0019).
     /// Refused for a minimised window ([`LayoutError::WindowMinimised`]).
@@ -1656,6 +1756,10 @@ impl Layout {
             record.float_after_fullscreen = float_after;
             record.floating_rect = saved_rect;
             record.fake_fullscreen = false;
+            if fullscreen {
+                // Tiled now, it is asked the output's size, not a floating size it never answered.
+                record.sizing.floating_size_asked = None;
+            }
         }
         self.tidy(si);
         Ok(())
@@ -2181,6 +2285,13 @@ impl Layout {
                     "{window:?} would float back, but it is not fullscreen"
                 ));
             }
+            if record.sizing.floating_size_asked.is_some()
+                && !self.window(*window).is_some_and(|i| i.floating)
+            {
+                return Err(format!(
+                    "{window:?} is asked a floating size, but it does not float"
+                ));
+            }
         }
         self.check_ids()
     }
@@ -2526,6 +2637,7 @@ fn opening_sizing(options: &OpenOptions) -> Sizing {
         max: options.max_size,
         committed: options.committed,
         floating_size_set: false,
+        floating_size_asked: None,
     }
 }
 

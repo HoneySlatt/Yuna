@@ -3,9 +3,9 @@
 //! what a command with no window acts on, and what a caller sees when one is refused. Each
 //! operation's own behaviour is the layout model's, tested there and in the stories that use it.
 
-use yuna::OWNER_SEAT;
-use yuna_ipc::{Command, Event, Refusal};
-use yuna_types::{Direction, WindowId};
+use yuna::{OWNER_SEAT, OutputMode};
+use yuna_ipc::{Caller, Command, Event, Refusal};
+use yuna_types::{Direction, OutputId, WindowId};
 
 use crate::client::Client;
 use crate::{RED, manual_compositor, open_and_commit, owner, run_armed_deadlines};
@@ -304,4 +304,186 @@ fn a_command_on_a_minimised_window_is_refused_or_brings_it_back() {
     assert!(!info.minimised);
     assert_eq!(info.workspace.as_deref(), Some("two"));
     assert_eq!(compositor.layout().focused(OWNER_SEAT), Some(minimised));
+}
+
+/// `MoveWindowToOutput` moves a window to the workspace another output of the caller's seat
+/// shows, and the seat follows it: that output is the active one, the window focused there.
+/// Moved to the output it is on, it stays. A minimised window named comes back first, then moves
+/// ([ADR-0183](../../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
+#[test]
+fn a_window_moved_to_another_output_of_the_seat_lands_on_the_workspace_it_shows() {
+    let mut compositor = manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    open_and_commit(&mut compositor, &mut client, RED);
+    let second = open_and_commit(&mut compositor, &mut client, RED);
+    run_armed_deadlines(&mut compositor);
+    let main = compositor.outputs()[0];
+    let side = compositor
+        .add_output(OWNER_SEAT, OutputMode::default())
+        .expect("a second output");
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    let (first_id, second_id) = (WindowId(1), WindowId(2));
+    assert_eq!(compositor.layout().focused(OWNER_SEAT), Some(second_id));
+
+    compositor
+        .command(
+            owner(),
+            Command::MoveWindowToOutput {
+                window: None,
+                output: side,
+            },
+        )
+        .expect("the focused window moves");
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    let layout = compositor.layout();
+    let side_shown = layout
+        .shown_workspaces(side)
+        .expect("side's workspaces")
+        .main
+        .id;
+    let place = layout.window_place(second_id).expect("its place");
+    assert_eq!((place.output, place.workspace), (Some(side), side_shown));
+    assert_eq!(layout.active_output(OWNER_SEAT), Some(side));
+    assert_eq!(layout.focused(OWNER_SEAT), Some(second_id));
+    assert_eq!(
+        layout.window_place(first_id).expect("its place").output,
+        Some(main)
+    );
+    let described = compositor
+        .windows()
+        .into_iter()
+        .find(|description| description.id == second_id)
+        .expect("the window is described");
+    assert_eq!(described.output, Some(side), "shown there");
+
+    // To the output it is on: it stays.
+    compositor
+        .command(
+            owner(),
+            Command::MoveWindowToOutput {
+                window: Some(second_id),
+                output: side,
+            },
+        )
+        .expect("nothing to move");
+    assert_eq!(compositor.layout().window_place(second_id), Some(place));
+
+    // Minimised, it comes back first, then moves.
+    client.set_minimized(second);
+    client.roundtrip(&mut compositor);
+    run_armed_deadlines(&mut compositor);
+    assert!(compositor.layout().is_minimised(second_id));
+    compositor
+        .command(
+            owner(),
+            Command::MoveWindowToOutput {
+                window: Some(second_id),
+                output: main,
+            },
+        )
+        .expect("the window comes back and moves");
+    let layout = compositor.layout();
+    let info = layout.window(second_id).expect("still there");
+    assert!(!info.minimised);
+    assert_eq!(info.output, Some(main));
+    assert_eq!(layout.focused(OWNER_SEAT), Some(second_id));
+}
+
+/// ADR-0183's commands reach neither another seat's windows nor its outputs, nor an output or a
+/// window that does not exist: each is refused as if it were not there, nothing changed and
+/// nothing armed.
+#[test]
+fn the_commands_of_adr_0183_reach_neither_another_seats_windows_nor_outputs() {
+    let mut compositor = manual_compositor();
+    let mut owners = Client::connect(&mut compositor);
+    open_and_commit(&mut compositor, &mut owners, RED);
+    run_armed_deadlines(&mut compositor);
+    let owners_window = compositor.windows()[0].id;
+    let owners_output = compositor.outputs()[0];
+    let agent = compositor.add_seat().expect("an agent's seat");
+    let agents_output = compositor
+        .add_output(agent, OutputMode::default())
+        .expect("the agent's output");
+    run_armed_deadlines(&mut compositor);
+    owners.roundtrip(&mut compositor);
+    assert_eq!(compositor.next_deadline(), None);
+    let as_agent = Caller::on_seat(agent);
+    let window = Some(owners_window);
+    for command in [
+        Command::Minimise(window),
+        Command::SetFloatingSize {
+            window,
+            width: 640,
+            height: 480,
+        },
+        Command::MoveWindowToOutput {
+            window,
+            output: agents_output,
+        },
+    ] {
+        assert_eq!(
+            compositor.command(as_agent, command.clone()),
+            Err(Refusal::WindowNotOnSeat(owners_window, agent)),
+            "{command:?}"
+        );
+        assert_eq!(compositor.next_deadline(), None, "{command:?}");
+    }
+    for output in [owners_output, OutputId(99)] {
+        let command = Command::MoveWindowToOutput {
+            window: None,
+            output,
+        };
+        assert_eq!(
+            compositor.command(as_agent, command.clone()),
+            Err(Refusal::OutputNotOnSeat(output, agent)),
+            "{command:?}"
+        );
+        assert_eq!(compositor.next_deadline(), None, "{command:?}");
+    }
+    // The owner's window, named, to the agent's output: the owner reaches no output of the agent.
+    let to_agents_output = Command::MoveWindowToOutput {
+        window,
+        output: agents_output,
+    };
+    assert_eq!(
+        compositor.command(owner(), to_agents_output),
+        Err(Refusal::OutputNotOnSeat(agents_output, OWNER_SEAT))
+    );
+    assert_eq!(compositor.next_deadline(), None);
+    let layout = compositor.layout();
+    assert!(!layout.is_minimised(owners_window));
+    assert_eq!(
+        layout
+            .window_place(owners_window)
+            .expect("its place")
+            .output,
+        Some(owners_output)
+    );
+}
+
+/// `MoveWindowToOutput` with no window, while the caller's seat focuses none, is refused
+/// `NoFocusedWindow`, to any output of the seat, and arms nothing.
+#[test]
+fn a_move_to_an_output_with_no_window_focused_is_refused_and_arms_nothing() {
+    let mut compositor = manual_compositor();
+    let side = compositor
+        .add_output(OWNER_SEAT, OutputMode::default())
+        .expect("a second output");
+    run_armed_deadlines(&mut compositor);
+    assert_eq!(compositor.layout().focused(OWNER_SEAT), None);
+    assert_eq!(compositor.next_deadline(), None);
+    for output in [compositor.outputs()[0], side] {
+        let command = Command::MoveWindowToOutput {
+            window: None,
+            output,
+        };
+        assert_eq!(
+            compositor.command(owner(), command.clone()),
+            Err(Refusal::NoFocusedWindow),
+            "{command:?}"
+        );
+        assert_eq!(compositor.next_deadline(), None, "{command:?} arms nothing");
+    }
 }

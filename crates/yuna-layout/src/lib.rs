@@ -222,13 +222,16 @@ pub struct Placed {
     /// top-left corner at the rectangle's, the window clipped to it. Its size is what the client
     /// committed; before its first commit, or after its output's mode changed the size it is
     /// asked until it commits again, the size it is asked, or for a floating window that
-    /// chooses its own, the size it opened at. A dwindle window is clipped to its slot, a
-    /// fullscreen one to the output. Columns scrolled out of view lie outside the output. Empty only for a dwindle
-    /// window whose slot is empty, in a tree deeper than its space.
+    /// chooses its own, the size it opened at; after the compositor asked a floating window a
+    /// size once ([`Layout::set_floating_size`]), that size until it commits again. A dwindle
+    /// window is clipped to its slot, a fullscreen one to the output. Columns scrolled out of
+    /// view lie outside the output. Empty only for a dwindle window whose slot is empty, in a
+    /// tree deeper than its space.
     pub rect: Rect,
     /// The size its client is asked, in whole logical units: at least 1 × 1 for a tiled or
     /// fullscreen window; for a floating window that chooses its own size, 0 on each axis not
-    /// fixed by its minimum and maximum.
+    /// fixed by its minimum and maximum, but the size the compositor asked it once until its next
+    /// commit ([`Layout::set_floating_size`]).
     pub configure: Size,
     /// Whether it is tiled; floating otherwise.
     pub tiled: bool,

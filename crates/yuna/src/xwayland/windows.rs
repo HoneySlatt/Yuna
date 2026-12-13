@@ -188,8 +188,9 @@ pub(super) struct X11Window {
     /// The size last given to the layout, in logical units.
     committed: Option<Size>,
     /// Yuna told it a size while the layout awaits its commit, after its output's change of mode
-    /// asked it another size: its next commit reaches the layout whatever its size. X11
-    /// acknowledges no configure, so the first commit after it answers.
+    /// asked it another size, or the command `SetFloatingSize` asked it one: its next commit
+    /// reaches the layout whatever its size. X11 acknowledges no configure, so the first commit
+    /// after it answers.
     size_asked: bool,
     /// Where it is drawn while it is an override-redirect window shown (`menus.rs`).
     pub(super) menu: Option<MenuPlace>,
@@ -1055,8 +1056,8 @@ impl State {
     }
 
     /// A commit of the open X11 window of `root` that answers the size its output's change of
-    /// mode asked: the size it last gave the layout is forgotten, so that
-    /// [`State::x11_update_window`] gives it again, changed or not.
+    /// mode, or the command `SetFloatingSize`, asked: the size it last gave the layout is
+    /// forgotten, so that [`State::x11_update_window`] gives it again, changed or not.
     fn x11_answer_size_asked(&mut self, root: &WlSurface) {
         let Some(x11) = self
             .toplevels

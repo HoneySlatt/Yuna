@@ -57,6 +57,7 @@ mod x11_bounds;
 mod x11_client;
 mod x11_crash;
 mod x11_drags;
+mod x11_floating_size;
 mod x11_menus;
 mod x11_minimising;
 mod x11_misbehaving;

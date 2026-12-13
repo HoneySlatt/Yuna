@@ -113,6 +113,10 @@ enum Op {
         seat: u64,
         name: usize,
     },
+    MoveToOutput {
+        seat: u64,
+        output: u64,
+    },
     Open {
         seat: u64,
         window: u64,
@@ -135,6 +139,11 @@ enum Op {
         y: i16,
         w: u16,
         h: u16,
+    },
+    SetFloatingSize {
+        window: u64,
+        w: f64,
+        h: f64,
     },
     SetFullscreen(u64, bool),
     SetFakeFullscreen(u64, bool),
@@ -250,6 +259,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (seat(), direction())
             .prop_map(|(seat, direction)| Op::MoveToWorkspaceRelative { seat, direction }),
         1 => (seat(), name.clone()).prop_map(|(seat, name)| Op::MoveToSpecial { seat, name }),
+        2 => (seat(), output()).prop_map(|(seat, output)| Op::MoveToOutput { seat, output }),
         8 => (
             (seat(), window(), prop::bool::weighted(0.25), prop::bool::weighted(0.1)),
             proptest::option::weighted(0.2, width()),
@@ -280,6 +290,8 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (window(), any::<bool>()).prop_map(|(w, on)| Op::SetFloating(w, on)),
         1 => (window(), any::<i16>(), any::<i16>(), any::<u16>(), any::<u16>())
             .prop_map(|(window, x, y, w, h)| Op::SetFloatingRect { window, x, y, w, h }),
+        2 => (window(), length(), length())
+            .prop_map(|(window, w, h)| Op::SetFloatingSize { window, w, h }),
         3 => (window(), any::<bool>()).prop_map(|(w, on)| Op::SetFullscreen(w, on)),
         1 => (window(), any::<bool>()).prop_map(|(w, on)| Op::SetFakeFullscreen(w, on)),
         2 => (window(), any::<bool>()).prop_map(|(w, on)| Op::SetFullWidth(w, on)),
@@ -338,12 +350,14 @@ fn acting_seat(layout: &Layout, op: &Op) -> Option<SeatId> {
         | Op::MoveToWorkspace { seat, .. }
         | Op::MoveToWorkspaceRelative { seat, .. }
         | Op::MoveToSpecial { seat, .. }
+        | Op::MoveToOutput { seat, .. }
         | Op::Open { seat, .. } => Some(SeatId(seat)),
         Op::RemoveOutput(o) | Op::ConfigureOutput { output: o, .. } => output_seat(o),
         Op::Close(w)
         | Op::FocusWindow(w)
         | Op::SetFloating(w, _)
         | Op::SetFloatingRect { window: w, .. }
+        | Op::SetFloatingSize { window: w, .. }
         | Op::SetFullscreen(w, _)
         | Op::SetFakeFullscreen(w, _)
         | Op::SetFullWidth(w, _)
@@ -728,6 +742,7 @@ fn apply(layout: &mut Layout, op: &Op) -> Result<(), NotDone> {
             layout.move_to_workspace_relative(s(seat), direction)
         }
         Op::MoveToSpecial { seat, name } => layout.move_to_special(s(seat), NAMES[name]),
+        Op::MoveToOutput { seat, output } => layout.move_to_output(s(seat), OutputId(output)),
         Op::Open { seat, window, .. } => {
             let options = open_options(op).expect("an Open operation");
             layout.open_window(s(seat), WindowId(window), options)
@@ -739,6 +754,9 @@ fn apply(layout: &mut Layout, op: &Op) -> Result<(), NotDone> {
             WindowId(window),
             Rect::new(f64::from(x), f64::from(y), f64::from(w), f64::from(h)),
         ),
+        Op::SetFloatingSize { window, w, h } => {
+            layout.set_floating_size(WindowId(window), Size { w, h })
+        }
         Op::SetFullscreen(w, on) => layout.set_fullscreen(WindowId(w), on),
         Op::SetFakeFullscreen(w, on) => layout.set_fake_fullscreen(WindowId(w), on),
         Op::SetFullWidth(w, on) => layout.set_full_width(WindowId(w), on),

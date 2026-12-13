@@ -1,13 +1,13 @@
 //! Minimising an `xdg_toplevel`
 //! ([ADR-0168](../../../../docs/adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)):
-//! a window that asks `set_minimized` leaves the layout, is told it is suspended, and gets
-//! nothing after that, not even a hidden window's frame callback a second; activation and
-//! `FocusWindow` bring it back to its place.
+//! a window that asks `set_minimized`, or that the command `Minimise` names, leaves the layout,
+//! is told it is suspended, and gets nothing after that, not even a hidden window's frame
+//! callback a second; activation and `FocusWindow` bring it back to its place.
 
 use std::time::Duration;
 
 use yuna::{Compositor, OWNER_SEAT, OutputMode, WindowDescription};
-use yuna_ipc::{Caller, Command};
+use yuna_ipc::{Caller, Command, Refusal};
 use yuna_types::{SeatId, WindowId};
 
 use crate::client::{Client, State};
@@ -289,4 +289,160 @@ fn with_animations_a_minimised_window_is_not_called_back_while_the_others_move()
     assert!(told.states.contains(&State::Suspended));
     assert!(described(&compositor, WindowId(2)).minimised);
     assert_eq!(compositor.next_deadline(), None, "nothing armed at the end");
+}
+
+/// The story above with the command in place of the client's request: on an agent's seat, a game
+/// that `Minimise` names while it draws gets nothing for 10 s of clock, as one that minimised
+/// itself, and `FocusWindow` brings it back in its place
+/// ([ADR-0183](../../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
+#[test]
+fn a_window_minimised_by_the_command_gets_nothing_for_ten_seconds_then_comes_back_in_its_place() {
+    let (mut compositor, seat) = with_agent_seat();
+    let caller = Caller::on_seat(seat);
+    let mut client = Client::connect_to(&mut compositor, seat);
+    let neighbour = client.open_window(&mut compositor);
+    map(&mut compositor, &mut client, neighbour);
+    let game = client.open_window(&mut compositor);
+    map(&mut compositor, &mut client, game);
+    let windows = compositor.windows();
+    let (neighbour_id, game_id) = (windows[0].id, windows[1].id);
+    let place = described(&compositor, game_id).place;
+    assert!(place.is_some());
+    let size = {
+        let last = client.window(game).configures.last().expect("a configure");
+        (last.width, last.height)
+    };
+
+    // It draws, a frame callback with each commit, and the command minimises it.
+    client.request_frame(game);
+    client.commit(game);
+    client.roundtrip(&mut compositor);
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    assert!(!client.window(game).frames.is_empty(), "it was drawing");
+    client.request_frame(game);
+    client.commit(game);
+    client.roundtrip(&mut compositor);
+    compositor
+        .command(caller, Command::Minimise(Some(game_id)))
+        .expect("the window is minimised");
+    run_refresh(&mut compositor);
+    client.roundtrip(&mut compositor);
+
+    let told = client.window(game).configures.last().expect("a configure");
+    assert_eq!(told.states, tiled_and(&[State::Suspended]));
+    let description = described(&compositor, game_id);
+    assert!(description.minimised);
+    assert_eq!((description.output, description.place), (None, None));
+    assert_eq!(compositor.layout().focused(seat), Some(neighbour_id));
+
+    // As it blocks, it asks a frame callback and feedback once more: nothing comes after.
+    client.request_frame(game);
+    client.request_feedback(game);
+    client.commit(game);
+    client.roundtrip(&mut compositor);
+    let before = received(&client, game);
+    let counters = compositor.counters();
+    assert_eq!(compositor.next_deadline(), None, "nothing is armed for it");
+
+    compositor
+        .advance(Duration::from_secs(10))
+        .expect("the manual clock moves");
+    // Read before the client's roundtrip, which wakes Yuna.
+    let after = compositor.counters();
+    client.roundtrip(&mut compositor);
+    assert_eq!(received(&client, game), before, "it got nothing in 10 s");
+    assert_eq!(after.frame_callbacks, counters.frame_callbacks);
+    assert_eq!(after.configures, counters.configures);
+    assert_eq!(after.frames_drawn, counters.frames_drawn);
+    assert_eq!(after.wakeups, counters.wakeups);
+    assert_eq!(compositor.next_deadline(), None);
+
+    compositor
+        .command(caller, Command::FocusWindow(game_id))
+        .expect("the window comes back");
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    let told = client.window(game).configures.last().expect("a configure");
+    assert_eq!(told.states, tiled_and(&[State::Activated]));
+    assert_eq!((told.width, told.height), size, "at its size");
+    let description = described(&compositor, game_id);
+    assert!(!description.minimised);
+    assert_eq!(description.place, place, "in its place");
+    assert!(description.focused);
+    assert!(
+        client.window(game).frames.len() > before.0,
+        "its frame callbacks come again"
+    );
+}
+
+/// `Minimise` with no window minimises the window the seat focuses. A window minimised already
+/// is left as it is, the command answered as done, and nothing armed. It is refused, arming
+/// nothing, when the seat focuses no window, and for a window the seat does not hold: another
+/// seat's or none.
+#[test]
+fn minimise_with_no_window_minimises_the_focused_one_and_refusals_arm_nothing() {
+    let (mut compositor, seat) = with_agent_seat();
+    let caller = Caller::on_seat(seat);
+    assert_eq!(
+        compositor.command(caller, Command::Minimise(None)),
+        Err(Refusal::NoFocusedWindow)
+    );
+    assert_eq!(compositor.next_deadline(), None);
+
+    let mut client = Client::connect_to(&mut compositor, seat);
+    let first = client.open_window(&mut compositor);
+    map(&mut compositor, &mut client, first);
+    let second = client.open_window(&mut compositor);
+    map(&mut compositor, &mut client, second);
+    let windows = compositor.windows();
+    let (first_id, second_id) = (windows[0].id, windows[1].id);
+    assert_eq!(compositor.layout().focused(seat), Some(second_id));
+
+    compositor
+        .command(caller, Command::Minimise(None))
+        .expect("the focused window is minimised");
+    run_refresh(&mut compositor);
+    client.roundtrip(&mut compositor);
+    assert!(compositor.layout().is_minimised(second_id));
+    assert!(!compositor.layout().is_minimised(first_id));
+    assert_eq!(compositor.layout().focused(seat), Some(first_id));
+    let told = client
+        .window(second)
+        .configures
+        .last()
+        .expect("a configure");
+    assert_eq!(told.states, tiled_and(&[State::Suspended]));
+    assert_eq!(compositor.next_deadline(), None);
+
+    let counters = compositor.counters();
+    assert_eq!(
+        compositor.command(caller, Command::Minimise(Some(second_id))),
+        Ok(())
+    );
+    assert_eq!(compositor.next_deadline(), None, "minimised already");
+    assert_eq!(compositor.counters().configures, counters.configures);
+
+    let mut owners = Client::connect(&mut compositor);
+    let owners_window = owners.open_window(&mut compositor);
+    map(&mut compositor, &mut owners, owners_window);
+    let owners_id = compositor
+        .windows()
+        .into_iter()
+        .find(|description| description.seat == OWNER_SEAT)
+        .expect("the owner's window")
+        .id;
+    let unknown = WindowId(99);
+    for window in [owners_id, unknown] {
+        assert_eq!(
+            compositor.command(caller, Command::Minimise(Some(window))),
+            Err(Refusal::WindowNotOnSeat(window, seat))
+        );
+        assert_eq!(
+            compositor.next_deadline(),
+            None,
+            "{window:?}: nothing armed"
+        );
+    }
+    assert!(!compositor.layout().is_minimised(owners_id));
 }

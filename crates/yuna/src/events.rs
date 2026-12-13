@@ -18,9 +18,9 @@
 //! - where it rests: the arrangement (`frames.rs`, `State::arrange`) marks each window whose
 //!   [`Placed`] rectangle or workspace changed, or that came into or left an output's
 //!   arrangement; a window shown on another output, or on none (`State::move_to_output`,
-//!   `State::drop_output`); the window a command moves to a workspace or along its strip, and
-//!   the windows of a workspace that loses its name ([`moved_by`], read before `command.rs` runs
-//!   the command);
+//!   `State::drop_output`); the window a command moves to a workspace, to an output or along its
+//!   strip, and the windows of a workspace that loses its name ([`moved_by`], read before
+//!   `command.rs` runs the command);
 //! - an output added, configured, moved or removed (`output.rs`);
 //! - the focus, at each change of the layout (`State::mark_layout_changed`);
 //! - a client that left (`Compositor::free_departed_clients`) or connections refused
@@ -352,7 +352,8 @@ pub(crate) fn moved_by(state: &State, seat: SeatId, command: &Command) -> Vec<Wi
     }
     match command {
         Command::MoveWindowToWorkspace { window, .. }
-        | Command::MoveWindowToSpecial { window, .. } => window
+        | Command::MoveWindowToSpecial { window, .. }
+        | Command::MoveWindowToOutput { window, .. } => window
             .or_else(|| state.layout.focused(seat))
             .into_iter()
             .collect(),

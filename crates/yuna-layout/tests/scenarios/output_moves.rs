@@ -1,9 +1,10 @@
 //! What happens to an output's neighbours, the seat's active output and the workspaces when an
-//! output comes, goes or changes mode, and where a window sent to a special workspace lands.
+//! output comes, goes or changes mode, and where a window sent to a special workspace or to
+//! another output lands.
 
 use crate::harness::*;
-use yuna_layout::{LayoutError, Options, OutputConfig};
-use yuna_types::{Direction, OutputId, Point};
+use yuna_layout::{LayoutError, OpenOptions, Options, OutputConfig};
+use yuna_types::{Direction, OutputId, Point, Size};
 
 const THIRD: OutputId = OutputId(3);
 
@@ -198,4 +199,137 @@ fn a_mode_change_moves_only_the_outputs_right_of_the_changed_one() {
     assert_eq!(m.layout.output_rect(THIRD).unwrap().x, 4480.0);
     assert_eq!(m.layout.output_rect(MAIN).unwrap().x, 0.0);
     assert_eq!(m.layout.output_rect(below).unwrap().x, 1920.0);
+}
+
+/// ADR-0183: a window moved to another output lands on the workspace that output shows, at the
+/// end of its strip, focused, and the seat follows it there; the output it left keeps its other
+/// windows.
+#[test]
+fn a_window_moved_to_an_output_lands_on_the_workspace_it_shows() {
+    let mut m = three_outputs();
+    m.open(1);
+    m.open(2);
+    let (_, side_shown) = m.workspaces(SIDE);
+    let side_workspace = m.workspace_id(SIDE, side_shown);
+    m.ok(|l| l.move_to_output(OWNER, SIDE));
+    assert_eq!(m.info(2).output, Some(SIDE));
+    assert_eq!(m.placement(2).workspace, side_workspace);
+    assert!(m.placement(2).tiled);
+    assert_eq!(m.layout.active_output(OWNER), Some(SIDE));
+    assert_eq!(m.focused(), Some(2));
+    assert_eq!((m.shown(MAIN), m.shown(SIDE)), (vec![1], vec![2]));
+}
+
+/// A window moved to the output it is on stays where it is: nothing changes.
+#[test]
+fn a_window_moved_to_its_own_output_stays() {
+    let mut m = three_outputs();
+    m.open(1);
+    m.open(2);
+    let before = format!("{:?}", m.layout);
+    m.ok(|l| l.move_to_output(OWNER, MAIN));
+    assert_eq!(before, format!("{:?}", m.layout));
+}
+
+/// A floating window keeps its layer and its place from the working area's corner, on the output
+/// it moves to.
+#[test]
+fn a_floating_window_moved_to_an_output_keeps_its_place_there() {
+    let mut m = three_outputs();
+    let floating = OpenOptions {
+        floating: true,
+        committed: Some(Size { w: 400.0, h: 300.0 }),
+        ..OpenOptions::default()
+    };
+    m.open_with(OWNER, 1, floating);
+    assert_rect(m.rect(1), rect(760.0, 390.0, 400.0, 300.0));
+    m.ok(|l| l.move_to_output(OWNER, THIRD));
+    assert!(m.info(1).floating);
+    assert_rect(m.rect(1), rect(3840.0 + 760.0, 390.0, 400.0, 300.0));
+}
+
+/// A special workspace shown over the output a window moves to is hidden, so that the window is
+/// seen; a window on the special workspace shown over the output it is moved to stays there.
+#[test]
+fn moving_to_an_output_hides_its_special_workspace_but_for_a_window_on_it() {
+    let mut m = three_outputs();
+    m.ok(|l| l.focus_output(OWNER, SIDE));
+    m.ok(|l| l.toggle_special(OWNER, "scratch"));
+    m.open(1);
+    assert!(m.info(1).special);
+    m.ok(|l| l.move_to_output(OWNER, SIDE));
+    let info = m.info(1);
+    assert_eq!((info.special, info.output), (true, Some(SIDE)), "it stays");
+
+    m.ok(|l| l.focus_output(OWNER, MAIN));
+    m.open(2);
+    m.ok(|l| l.move_to_output(OWNER, SIDE));
+    assert_eq!(m.layout.shown_special(SIDE).unwrap(), None);
+    let info = m.info(2);
+    assert_eq!((info.special, info.output), (false, Some(SIDE)));
+    assert_eq!(m.focused(), Some(2));
+}
+
+/// With no window focused, a move to an output does nothing; an unknown output and another
+/// seat's are refused, nothing changed.
+#[test]
+fn moving_to_an_output_needs_a_focused_window_and_an_output_of_the_seat() {
+    let mut m = three_outputs();
+    let before = format!("{:?}", m.layout);
+    m.ok(|l| l.move_to_output(OWNER, SIDE));
+    assert_eq!(before, format!("{:?}", m.layout));
+
+    m.open(1);
+    let agents = OutputId(4);
+    m.ok(|l| l.add_seat(AGENT));
+    m.ok(|l| l.add_output(AGENT, agents, output(5760.0, 1920, 1080, 1.0)));
+    m.refused(LayoutError::OutputOfAnotherSeat, |l| {
+        l.move_to_output(OWNER, agents)
+    });
+    m.refused(LayoutError::UnknownOutput(OutputId(9)), |l| {
+        l.move_to_output(OWNER, OutputId(9))
+    });
+    assert_eq!(m.info(1).output, Some(MAIN));
+}
+
+/// A pinned window moved to another output is unpinned there, as every move to another
+/// workspace unpins one; moved to the output it is pinned on, it stays, pinned.
+#[test]
+fn a_pinned_window_moved_to_another_output_is_unpinned() {
+    let mut m = three_outputs();
+    let floating = OpenOptions {
+        floating: true,
+        ..OpenOptions::default()
+    };
+    m.open_with(OWNER, 1, floating);
+    m.ok(|l| l.set_pinned(w(1), true));
+    m.ok(|l| l.move_to_output(OWNER, MAIN));
+    assert!(m.info(1).pinned, "on its own output, it stays pinned");
+    m.ok(|l| l.move_to_output(OWNER, SIDE));
+    let info = m.info(1);
+    assert_eq!(
+        (info.output, info.floating, info.pinned),
+        (Some(SIDE), true, false)
+    );
+    assert_eq!(m.focused(), Some(1));
+}
+
+/// A dialog moved to another output goes alone, as a move to a workspace moves it: its parent
+/// stays where it is.
+#[test]
+fn a_dialog_moved_to_another_output_leaves_its_parent() {
+    let mut m = three_outputs();
+    m.open(1);
+    let dialog = OpenOptions {
+        parent: Some(w(1)),
+        ..OpenOptions::default()
+    };
+    m.open_with(OWNER, 2, dialog);
+    assert_eq!(m.focused(), Some(2));
+    m.ok(|l| l.move_to_output(OWNER, SIDE));
+    let moved = m.info(2);
+    assert_eq!((moved.output, moved.floating), (Some(SIDE), true));
+    assert_eq!(m.info(1).output, Some(MAIN));
+    assert_eq!(m.shown(MAIN), vec![1]);
+    assert_eq!(m.focused(), Some(2));
 }

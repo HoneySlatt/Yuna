@@ -1,19 +1,23 @@
 //! What decides a window's size beyond its place: the limits its client asks, the size it
-//! committed, and whether a rule set its floating size
-//! ([ADR-0026](../../../docs/adr/0026-real-clients-in-the-layout.md)).
+//! committed, whether a rule set its floating size, and a floating size the compositor asked once
+//! ([ADR-0026](../../../docs/adr/0026-real-clients-in-the-layout.md),
+//! [ADR-0183](../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
 //!
 //! Each window has two sizes. The size it is **asked** is what the compositor sends in a
 //! configure: whole logical units, as Wayland carries them; widths of scrolling columns are
 //! floored, every other length rounded. The size it is **drawn** at is what
 //! its client **committed**, its xdg window geometry; before its first commit, the size it is
-//! asked, and so after its output's mode changed the size it is asked, until it commits again
-//! ([`Layout::configure_output`](crate::Layout::configure_output)). Scrolling columns and
-//! floating windows are placed from drawn sizes, as in niri; dwindle draws each window inside
-//! its slot, clipped to it.
+//! asked, and so after its output's mode changed the size it is asked
+//! ([`Layout::configure_output`](crate::Layout::configure_output)), or after the compositor
+//! asked a floating window a size once
+//! ([`Layout::set_floating_size`](crate::Layout::set_floating_size)), until it commits again.
+//! Scrolling columns and floating windows are placed from drawn sizes, as in niri; dwindle draws
+//! each window inside its slot, clipped to it.
 
 use yuna_types::Size;
 
-/// A window's size limits, its committed size, and whether a rule set its floating size.
+/// A window's size limits, its committed size, whether a rule set its floating size, and a
+/// floating size asked once.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Sizing {
     /// The smallest size its client asks; 0 on an axis for none.
@@ -21,11 +25,17 @@ pub(crate) struct Sizing {
     /// The largest size its client asks; 0 on an axis for none.
     pub max: Size,
     /// Its window geometry as its client last committed it; none before its first commit, and
-    /// after its output's change of mode asked it another size, until it commits again.
+    /// after its output's change of mode asked it another size or the compositor asked it a
+    /// floating size, until it commits again.
     pub committed: Option<Size>,
     /// A rule or the compositor set its floating size: floating, it is asked that size and keeps
     /// it, rather than following what its client commits.
     pub floating_size_set: bool,
+    /// A size the compositor asked of it once, floating
+    /// ([`Layout::set_floating_size`](crate::Layout::set_floating_size)): asked until its next
+    /// commit, which ends the ask; it follows its client's commits all along. Tiled, or made
+    /// fullscreen, it is asked no more: only a floating window holds one.
+    pub floating_size_asked: Option<Size>,
 }
 
 impl Sizing {
@@ -56,6 +66,19 @@ impl Sizing {
         Size {
             w: axis(self.min.w, self.max.w),
             h: axis(self.min.h, self.max.h),
+        }
+    }
+
+    /// `size` within its client's minimum and maximum, on each axis where it set one: no larger
+    /// than its maximum, no smaller than its minimum.
+    pub fn within_limits(&self, size: Size) -> Size {
+        let axis = |value: f64, min: f64, max: f64| {
+            let at_most = if max > 0.0 { value.min(max) } else { value };
+            at_most.max(min)
+        };
+        Size {
+            w: axis(size.w, self.min.w, self.max.w),
+            h: axis(size.h, self.min.h, self.max.h),
         }
     }
 }
@@ -103,6 +126,27 @@ mod tests {
         assert!(height_only.fixed_height());
         assert!(!Sizing::default().fixed_height());
         assert_eq!(Sizing::default().fixed_axes(), size(0.0, 0.0));
+    }
+
+    #[test]
+    fn a_size_within_limits_keeps_to_those_set() {
+        let size = |w, h| Size { w, h };
+        let limited = Sizing {
+            min: size(200.0, 0.0),
+            max: size(800.0, 600.0),
+            ..Sizing::default()
+        };
+        assert_eq!(limited.within_limits(size(100.0, 50.0)), size(200.0, 50.0));
+        assert_eq!(
+            limited.within_limits(size(1000.0, 700.0)),
+            size(800.0, 600.0)
+        );
+        assert_eq!(
+            limited.within_limits(size(640.0, 480.0)),
+            size(640.0, 480.0)
+        );
+        let free = Sizing::default();
+        assert_eq!(free.within_limits(size(9000.0, 1.0)), size(9000.0, 1.0));
     }
 
     #[test]

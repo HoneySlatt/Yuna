@@ -363,8 +363,8 @@ step; in short:
   same way, so that no client waits for ever. Those waiting for callbacks are kept in a set
   ordered by when each is due (`HiddenFrames`): the deadline takes the windows due, never walks
   every window.
-- **Minimised windows** are hidden, told `suspended`, and called back never: their client asked
-  to disappear ([ADR-0168](adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)). They count among no
+- **Minimised windows** are hidden, told `suspended`, and called back never: their client, or a
+  command, asked them to disappear ([ADR-0168](adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)). They count among no
   hidden windows waiting, so nothing of Yuna runs for them until activation or `FocusWindow`
   brings them back; the frame callbacks they asked meanwhile come at the first refresh that
   shows them.
@@ -408,8 +408,12 @@ A caller (a test, MCP's `workspaces` tool, later key bindings and Hollow) asks
    `OutputNotOnSeat`, alike, so that an agent neither reaches nor learns of another seat's.
 2. A window given as none is the one the caller's seat focuses: `NoFocusedWindow` when none is.
 3. `CloseWindow` asks the window's client to close it
-   ([A window's life](#a-windows-life)); every other command becomes the layout's operations for
-   the caller's seat, and the layout's refusal becomes a `Refusal` in its own words.
+   ([A window's life](#a-windows-life)); `Minimise` takes the path of a client's own minimising,
+   `State::minimise_window`, so that a window minimises one way whoever asks; `SetFloatingSize`
+   is the layout's ask and a configure owed to the window, `State::set_floating_size`, so that a
+   window asked that size already still has a configure to answer; every other command becomes
+   the layout's operations for the caller's seat, and the layout's refusal becomes a `Refusal` in
+   its own words.
 4. A command that changed the layout arms every output's next refresh, animated; a refused one
    arms nothing.
 

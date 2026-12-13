@@ -1,11 +1,12 @@
 //! The dispatch of `yuna-ipc`'s commands: each [`Command`] turned into the layout's operations for
-//! its [`Caller`]'s seat, or into a request to a window's client
+//! its [`Caller`]'s seat, into a request to a window's client, or, to minimise, into the path a
+//! client's own minimising takes; a floating window given a size is also owed a configure
 //! ([ADR-0146](../../../docs/adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md)).
 
 use yuna_ipc::{Caller, Command, Refusal};
 use yuna_layout::{Layout, LayoutError};
 use yuna_motion::Change;
-use yuna_types::{SeatId, WindowId};
+use yuna_types::{SeatId, Size, WindowId};
 
 use crate::state::State;
 
@@ -17,6 +18,29 @@ pub(crate) fn run(state: &mut State, caller: Caller, command: Command) -> Result
     if let Command::CloseWindow(window) = command {
         let window = target(&state.layout, caller.seat, window)?;
         return state.close_window(window);
+    }
+    // The path a client's own minimising takes, so that a window minimises one way whoever asks
+    // (ADR-0168): beyond the layout's operation, the window stops waiting for a hidden window's
+    // frame callbacks at once, not at the next arrangement.
+    if let Command::Minimise(window) = command {
+        let window = target(&state.layout, caller.seat, window)?;
+        return state.minimise_window(window);
+    }
+    // Beyond the layout's ask, the window is owed a configure even when it is asked that size
+    // already, so that its client's answer ends the ask (`State::set_floating_size`).
+    if let Command::SetFloatingSize {
+        window,
+        width,
+        height,
+    } = command
+    {
+        let window = target(&state.layout, caller.seat, window)?;
+        // Exact: every `u32` is an `f64`. The layout refuses 0 and what passes its bound.
+        let size = Size {
+            w: f64::from(width),
+            h: f64::from(height),
+        };
+        return state.set_floating_size(window, size);
     }
     let moved = crate::events::moved_by(state, caller.seat, &command);
     let applied = apply_to_layout(&mut state.layout, caller.seat, command);
@@ -70,6 +94,11 @@ fn apply_to_layout(layout: &mut Layout, seat: SeatId, command: Command) -> Appli
                 layout.move_to_special(seat, &special)
             });
         }
+        Command::MoveWindowToOutput { window, output } => {
+            return move_named(layout, seat, window, |layout| {
+                layout.move_to_output(seat, output)
+            });
+        }
         Command::SetTiling(tiling) => layout.set_tiling(seat, tiling),
         Command::SetFullWidth { window, on } => {
             return on_window(layout, seat, window, |layout, window| {
@@ -86,9 +115,10 @@ fn apply_to_layout(layout: &mut Layout, seat: SeatId, command: Command) -> Appli
                 layout.set_floating(window, on)
             });
         }
-        // `CloseWindow` is answered by `run` before the layout is reached. `Command` is
-        // `#[non_exhaustive]` for the programs outside the workspace that match on it; a variant
-        // added there is dispatched here in the same change, and tested.
+        // `CloseWindow`, `Minimise` and `SetFloatingSize` are answered by `run` before the layout
+        // is reached.
+        // `Command` is `#[non_exhaustive]` for the programs outside the workspace that match on
+        // it; a variant added there is dispatched here in the same change, and tested.
         _ => {
             return Applied {
                 result: Err(Refusal::UnknownCommand),
@@ -133,8 +163,9 @@ fn on_window(
 
 /// Focuses `window` when one is named, then moves the focused window with `step`; refused when
 /// none is named and `seat` focuses none. A window named is the caller's own (`check_reach`):
-/// once it is focused, the layout refuses its move only for an unknown seat, which that check
-/// excludes too, so a refused move never leaves the focus changed.
+/// once it is focused, the layout refuses its move only for an unknown seat, or an output not the
+/// seat's for a move to an output, which that check excludes too, so a refused move never leaves
+/// the focus changed.
 fn move_named(
     layout: &mut Layout,
     seat: SeatId,

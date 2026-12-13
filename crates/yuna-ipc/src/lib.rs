@@ -108,6 +108,15 @@ pub enum Command {
         /// The special workspace's name.
         special: String,
     },
+    /// Moves a window to the workspace an output shows, as [`Command::MoveWindowToWorkspace`]
+    /// moves one: a window named is focused first, which brings a minimised one back first, and
+    /// the seat follows it there. A window on that output already stays where it is (ADR-0183).
+    MoveWindowToOutput {
+        /// The window; the focused one when none.
+        window: Option<WindowId>,
+        /// The output, one of the caller's seat.
+        output: OutputId,
+    },
     /// Sets how the focused workspace tiles its windows.
     SetTiling(Tiling),
     /// Makes a window's column as wide as its output, or not.
@@ -131,8 +140,26 @@ pub enum Command {
         /// Floating when true.
         on: bool,
     },
+    /// Asks a floating window's client for a size, once, in one configure, sent even when the
+    /// window has that size already: its top-left corner kept, larger than its output allowed,
+    /// up to the layout's bound (100,000 on a side), within the minimum and maximum its client
+    /// set. The window follows its client's commits after, as a floating window that chooses its
+    /// own size does, freed for good from a size a rule or an earlier resize held it at
+    /// (ADR-0169, ADR-0183).
+    SetFloatingSize {
+        /// The window; the focused one when none.
+        window: Option<WindowId>,
+        /// Its width, in logical units: 1 at least.
+        width: u32,
+        /// Its height, in logical units: 1 at least.
+        height: u32,
+    },
     /// Asks a window's client to close it; the window stays until the client does.
     CloseWindow(Option<WindowId>),
+    /// Minimises a window, as its client would ask: it leaves the layout and gets nothing, frame
+    /// callbacks included, until [`Command::FocusWindow`] brings it back to its place
+    /// (ADR-0168). A window minimised already stays so.
+    Minimise(Option<WindowId>),
 }
 
 impl Command {
@@ -144,10 +171,13 @@ impl Command {
             Command::FocusWindow(window) => Some(window),
             Command::MoveWindowToWorkspace { window, .. }
             | Command::MoveWindowToSpecial { window, .. }
+            | Command::MoveWindowToOutput { window, .. }
             | Command::SetFullWidth { window, .. }
             | Command::SetFullscreen { window, .. }
             | Command::SetFloating { window, .. }
-            | Command::CloseWindow(window) => window,
+            | Command::SetFloatingSize { window, .. }
+            | Command::CloseWindow(window)
+            | Command::Minimise(window) => window,
             Command::Focus(_)
             | Command::FocusOutput(_)
             | Command::FocusWorkspace(_)
@@ -164,7 +194,9 @@ impl Command {
     /// match lists every variant, so that a new one states its output here.
     pub fn output(&self) -> Option<OutputId> {
         match *self {
-            Command::FocusOutput(output) => Some(output),
+            Command::FocusOutput(output) | Command::MoveWindowToOutput { output, .. } => {
+                Some(output)
+            }
             Command::AddWorkspace { output, .. } => output,
             Command::FocusWindow(_)
             | Command::Focus(_)
@@ -179,7 +211,9 @@ impl Command {
             | Command::SetFullWidth { .. }
             | Command::SetFullscreen { .. }
             | Command::SetFloating { .. }
-            | Command::CloseWindow(_) => None,
+            | Command::SetFloatingSize { .. }
+            | Command::CloseWindow(_)
+            | Command::Minimise(_) => None,
         }
     }
 }
@@ -221,7 +255,8 @@ pub enum Refusal {
     /// The window's workspace is on no output, or its seat has none, so the window cannot be
     /// focused ([`Command::FocusWindow`], and the moves of a window named, which focus it first).
     WorkspaceWithoutOutput,
-    /// The window is tiled, where only a floating window can be placed.
+    /// The window is tiled, where only a floating window can be placed or given a size
+    /// ([`Command::SetFloatingSize`]); a fullscreen window is tiled.
     WindowTiled,
     /// The window is pinned and was asked to be fullscreen; the caller unpins it first, as in
     /// Hyprland.
@@ -236,8 +271,8 @@ pub enum Refusal {
     /// The window to pin or unpin is not floating; a fullscreen window is tiled.
     PinnedNotFloating,
     /// The window is minimised, where the command moves or reshapes it in its layout
-    /// ([`Command::SetFullscreen`], [`Command::SetFullWidth`], [`Command::SetFloating`]):
-    /// [`Command::FocusWindow`] brings it back first.
+    /// ([`Command::SetFullscreen`], [`Command::SetFullWidth`], [`Command::SetFloating`],
+    /// [`Command::SetFloatingSize`]): [`Command::FocusWindow`] brings it back first.
     WindowMinimised,
     /// The window is on no output, where it is placed on its output.
     WindowWithoutOutput,
@@ -309,6 +344,42 @@ mod tests {
             "no workspace named \"two\""
         );
         assert_eq!(Refusal::NoFocusedWindow.to_string(), "no window is focused");
+    }
+
+    /// ADR-0183's commands name the window they act on, none for the focused one, and the
+    /// output a window moves to, so that the compositor checks both are the caller's seat's.
+    #[test]
+    fn the_commands_of_adr_0183_name_their_window_and_output() {
+        let (window, output) = (WindowId(7), OutputId(2));
+        for named in [Some(window), None] {
+            let commands = [
+                Command::Minimise(named),
+                Command::SetFloatingSize {
+                    window: named,
+                    width: 640,
+                    height: 480,
+                },
+                Command::MoveWindowToOutput {
+                    window: named,
+                    output,
+                },
+            ];
+            for command in commands {
+                assert_eq!(command.window(), named, "{command:?}");
+            }
+        }
+        let moved = Command::MoveWindowToOutput {
+            window: None,
+            output,
+        };
+        assert_eq!(moved.output(), Some(output));
+        assert_eq!(Command::Minimise(Some(window)).output(), None);
+        let sized = Command::SetFloatingSize {
+            window: Some(window),
+            width: 640,
+            height: 480,
+        };
+        assert_eq!(sized.output(), None);
     }
 
     /// The sentence of every reason, which MCP's agents read: changing one changes the contract.
