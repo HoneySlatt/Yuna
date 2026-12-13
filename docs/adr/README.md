@@ -138,7 +138,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0115](0115-priorities-uwui-first-the-owners-activity-measures-that-check-their-load.md) | Priorities: uwui first, the owner's activity, measures that check their load | Accepted; supersedes 0003 and 0060 |
 | [0116](0116-agents-seats-each-agent-in-its-own-yuna.md) | Agents' seats: each agent in its own Yuna, apart from the owner's seat | Superseded by 0138; supersedes 0015, 0058, 0060, 0078 and 0089 |
 | [0117](0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md) | An agent's seat through MCP: its tools, input, keyboard, text and closing | Accepted; supersedes 0043 and 0095 |
-| [0118](0118-frames-presentation-times-and-the-clock.md) | Frames, presentation times and the clock | Accepted; supersedes 0023, 0031, 0054 and 0058 |
+| [0118](0118-frames-presentation-times-and-the-clock.md) | Frames, presentation times and the clock | Accepted; supersedes 0023, 0031, 0054 and 0058; superseded in part by 0172 |
 | [0119](0119-emulated-vrr-as-amdgpu-and-the-owners-monitor-do.md) | Emulated VRR, as amdgpu and the owner's monitor do | Accepted; supersedes 0046, 0051 and 0054 |
 | [0120](0120-the-mcp-server-a-private-yuna-on-stdio.md) | The MCP server: a private Yuna on stdio, its own MCP layer | Accepted; supersedes 0033, 0049 and 0054 |
 | [0121](0121-captures-what-is-seen-at-the-logical-size.md) | Captures: what is seen, at the logical size, for agents and clients | Accepted; supersedes 0034, 0038, 0054 and 0089; supersedes in part 0062 |
@@ -192,4 +192,5 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0169](0169-floating-an-agents-seat-whose-windows-float-at-their-own-size.md) | `--floating`: an agent's seat whose windows float at their own size | Accepted |
 | [0170](0170-a-command-interface-for-programs-an-ipc-socket-and-yuna-msg.md) | A command interface for programs: an IPC socket and `yuna msg` | Accepted |
 | [0171](0171-the-field-watched-every-six-weeks-the-updates-with-it.md) | The field watched every six weeks, the updates with it | Accepted; supersedes in part 0125 |
+| [0172](0172-hidden-windows-get-no-frame-callbacks-hidden-games-keep-their-pace.md) | Hidden windows get no frame callbacks; hidden games keep their pace | Accepted; supersedes in part 0118 |
 | [0173](0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md) | The window manager's capabilities: fullscreen and maximise, not yet minimise | Accepted |

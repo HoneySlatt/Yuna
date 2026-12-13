@@ -842,7 +842,8 @@ lore.kernel.org (refused; the DRM pulls read as merge commits in Linus's tree), 
   was hidden. A window rule, `offscreen-fps`, keeps them for games that stall when hidden.
   Chromium uses xdg-shell's `suspended` from version 6, and a callback timeout below it
   (`e770f4225`, 2026-12-07). Yuna sends one a second and `suspended`
-  ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)). *A decision put to the owner.*
+  ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)). *Decided by the owner:
+  [ADR-0172](adr/0172-hidden-windows-get-no-frame-callbacks-hidden-games-keep-their-pace.md).*
 - KWin's and Mutter's main branches send `wp_presentation` version 3 and its `fixed_rate` and
   `variable_rate` flags (KWin `5c3aa832`, 2026-12-09; Mutter `f46648ab`, 2026-12-02). KWin's main
   offers `commit-timing-v1` by default; Hyprland's main offers `color-representation-v1`

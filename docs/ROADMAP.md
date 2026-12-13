@@ -168,7 +168,7 @@ audit.
 | Smithay's revision | Upstream git, one revision pinned, raised at each stage's end ([ADR-0112](adr/0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md)) |
 | Smithay's fork | A repository of its own, generic patches, listed in `smithay-patches.md`; main on it from M1.6 ([ADR-0112](adr/0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md)) |
 | Headless backend | Yuna's own code on Smithay, drawn on llvmpipe unless the GPU is asked ([ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)) |
-| Frames and clock | Drawn on damage, ahead of their boundary, presented honestly, deadlines owned by a clock tests step; hidden windows once a second ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) |
+| Frames and clock | Drawn on damage, ahead of their boundary, presented honestly, deadlines owned by a clock tests step; hidden windows once a second ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)), none from 2c but hidden games and windows a rule paces ([ADR-0172](adr/0172-hidden-windows-get-no-frame-callbacks-hidden-games-keep-their-pace.md)) |
 | Motion | The layout jumps; a pure crate, `yuna-motion`, turns its jumps into springs that keep their velocity, sampled at each frame's presentation; off headless unless asked ([ADR-0052](adr/0052-motion-in-a-pure-crate.md) to [ADR-0127](adr/0127-motions-budget-no-frame-lost-to-motion.md), [ADR-0109](adr/0109-animations-and-effects-what-moves-reduced-motion-and-games.md)) |
 | Decorations | Server side: no title bars ([ADR-0024](adr/0024-no-title-bars.md)) |
 | The other projects | Every protocol listed and tested; hidden games paced; Yuna 0.1 the owner's projects' test compositor; GPU resets survived; Nix modules in Yuna; fuzzing and crash reports ([ADR-0058](adr/0058-what-yuna-takes-from-the-owners-other-projects.md)) |
@@ -302,7 +302,8 @@ on the KMS mock pass. The owner then sets 2c's scope from 2a's and 2b's figures.
 - Session restore ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)).
 - The protocols games and the owner's applications need, as `docs/protocols.md` sets them:
   pointer constraints and relative pointer, `fifo-v1` and `commit-timing-v1`, a hidden game paced
-  at its configured rate.
+  at its configured rate, and with it no frame callback for other hidden windows
+  ([ADR-0172](adr/0172-hidden-windows-get-no-frame-callbacks-hidden-games-keep-their-pace.md)).
 - The owner's uses ([ADR-0061](adr/0061-yunas-uses.md)): tablets, pointer warp, `xdg-foreign`, Wine's and plugins'
   windows placed; `keyboard-shortcuts-inhibit`; windows never captured; a test output in a
   window; picture in picture; windows back in place after a reboot, on by default.

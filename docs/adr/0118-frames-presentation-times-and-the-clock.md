@@ -4,7 +4,9 @@
   [0031](0031-frames-drawn-ahead-of-their-boundary.md),
   [0054](0054-motion-sampled-at-presentation-drawn-apart-from-told.md) (motion's frames, what a
   client is told) and [0058](0058-what-yuna-takes-from-the-owners-other-projects.md) (hidden
-  games, `fifo-v1` and `commit-timing-v1`)
+  games, `fifo-v1` and `commit-timing-v1`); superseded in part by
+  [0172](0172-hidden-windows-get-no-frame-callbacks-hidden-games-keep-their-pace.md) (hidden
+  windows' frame callbacks)
 - Date: 2026-11-18
 
 ## Context
