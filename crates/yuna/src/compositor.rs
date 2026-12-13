@@ -719,8 +719,8 @@ impl Compositor {
             .unwrap_or_default()
     }
 
-    /// From now on, marks what events tell where it changes, and marks every window and output
-    /// there is now, so that the first [`Compositor::take_events`] tells them
+    /// From now on, marks what events tell where it changes, and marks every window, output and
+    /// workspace there is now, so that the first [`Compositor::take_events`] tells them
     /// ([ADR-0153](../../../docs/adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)):
     /// what the MCP server does as it starts, and `yuna --headless`'s IPC socket at its first
     /// subscriber. Before, nothing is marked, kept or built. Each call is a watcher, which
@@ -734,7 +734,8 @@ impl Compositor {
     /// told is dropped, and nothing more is marked or built, as before the first watch. The IPC
     /// socket's server ends its watch when its last subscriber leaves
     /// ([ADR-0182](../../../docs/adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)).
-    /// A watch begun again tells every window and output there is then, as the first did.
+    /// A watch begun again tells every window, output and workspace there is then, as the first
+    /// did.
     pub fn unwatch_events(&mut self) {
         self.event_watchers = self.event_watchers.saturating_sub(1);
         if self.event_watchers == 0 {
@@ -748,7 +749,13 @@ impl Compositor {
     /// closed. A window's place is told once no arrangement is pending, at a later call
     /// otherwise. Its cost follows what changed, not the windows: it reads the windows marked
     /// alone, counted by [`Compositor::windows_described_for_events`]; a build that places a
-    /// window also reads each output's arrangement once, which the count leaves out. None unless
+    /// window also reads each output's arrangement once, which the count leaves out. It reads
+    /// the workspaces only when one may have changed (`events.rs`): after a command that may add,
+    /// rename or empty one, a window closed on an unnamed workspace its output was not last told
+    /// to show, an output added or removed, or a change of the workspace an output shows; it
+    /// then reads every output's, counted by [`Compositor::workspaces_described_for_events`],
+    /// copying their windows' ids, counted by
+    /// [`Compositor::workspace_window_ids_copied_for_events`]. None unless
     /// [`Compositor::watch_events`] was called.
     pub fn take_events(&mut self) -> Vec<Event> {
         crate::events::take(&mut self.state)
@@ -760,6 +767,22 @@ impl Compositor {
     #[doc(hidden)]
     pub fn windows_described_for_events(&self) -> u64 {
         self.state.events.windows_described()
+    }
+
+    /// How many workspaces [`Compositor::take_events`] read since [`Compositor::watch_events`]:
+    /// one for each workspace a call read, so that a test checks that a call reads none while
+    /// none may have changed. For tests.
+    #[doc(hidden)]
+    pub fn workspaces_described_for_events(&self) -> u64 {
+        self.state.events.workspaces_described()
+    }
+
+    /// How many window ids [`Compositor::take_events`] copied from the workspaces it read since
+    /// [`Compositor::watch_events`], each workspace's windows once a call that read it: what a
+    /// read of the workspaces costs beside their count. For tests.
+    #[doc(hidden)]
+    pub fn workspace_window_ids_copied_for_events(&self) -> u64 {
+        self.state.events.workspace_window_ids_copied()
     }
 
     /// Moves agent seat `seat`'s pointer to (`x`, `y`), logical units from the top-left corner

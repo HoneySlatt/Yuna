@@ -34,7 +34,8 @@
 //! unread, a `focus`, a `window_closed` or a `client_refused` holds nothing, a `window_placed` its
 //! workspace's name, 32 bytes for a short one, an `output_added` 208 bytes; read, a `focus` adds a
 //! line of 64 bytes, a `window_placed` 144 to 176, a `window_opened` with short texts 160, an
-//! `output_added` 288. A `window_opened` with both texts at the cut holds 1 KB, and 2.2 KB read;
+//! `output_added` 288; a workspace's event, not counted, its name, as a `window_placed`. A
+//! `window_opened` with both texts at the cut holds 1 KB, and 2.2 KB read;
 //! 7.3 KB read at the very worst, its texts all control characters. A seat's log of
 //! [`MAX_EVENTS`] holds 192 KiB of ring once full, some 7.7 MB at the very worst, every event read,
 //! about 0.4 MB in practice, 0.2 MB unread. A subscriber holds one message beyond its socket's
@@ -86,11 +87,17 @@ pub enum Kind {
     OutputRemoved,
     /// An output of the seat changed: its mode, or its place.
     OutputChanged,
+    /// A workspace came to be listed on an output of the seat.
+    WorkspaceAdded,
+    /// A workspace's name, its output or whether its output shows it changed.
+    WorkspaceChanged,
+    /// A workspace is listed no more.
+    WorkspaceRemoved,
 }
 
 impl Kind {
     /// Every kind, in the order MCP's `events` describes them.
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 17] = [
         Kind::WindowOpened,
         Kind::WindowClosed,
         Kind::WindowChanged,
@@ -105,6 +112,9 @@ impl Kind {
         Kind::OutputAdded,
         Kind::OutputRemoved,
         Kind::OutputChanged,
+        Kind::WorkspaceAdded,
+        Kind::WorkspaceChanged,
+        Kind::WorkspaceRemoved,
     ];
 
     /// Its name, in snake case, as serde reads it.
@@ -124,6 +134,9 @@ impl Kind {
             Kind::OutputAdded => "output_added",
             Kind::OutputRemoved => "output_removed",
             Kind::OutputChanged => "output_changed",
+            Kind::WorkspaceAdded => "workspace_added",
+            Kind::WorkspaceChanged => "workspace_changed",
+            Kind::WorkspaceRemoved => "workspace_removed",
         }
     }
 
@@ -143,6 +156,9 @@ impl Kind {
             Event::OutputAdded { .. } => Kind::OutputAdded,
             Event::OutputChanged { .. } => Kind::OutputChanged,
             Event::OutputRemoved { .. } => Kind::OutputRemoved,
+            Event::WorkspaceAdded { .. } => Kind::WorkspaceAdded,
+            Event::WorkspaceChanged { .. } => Kind::WorkspaceChanged,
+            Event::WorkspaceRemoved { .. } => Kind::WorkspaceRemoved,
             Event::ClientLeft { .. } => Kind::ClientLeft,
             Event::ClientRefused { .. } => Kind::ClientRefused,
             _ => return None,
@@ -648,8 +664,8 @@ mod tests {
     }
 
     /// Each of the compositor's kinds is one the log knows: the list names every kind
-    /// `yuna_ipc::Event` has, thirteen, MCP's own `program_exited` apart; and each tells its
-    /// window when it tells a window's own fact, never for the focus.
+    /// `yuna_ipc::Event` has, sixteen, MCP's own `program_exited` apart; and each tells its
+    /// window when it tells a window's own fact, never for the focus nor a workspace.
     #[test]
     fn every_kind_of_the_compositors_is_known() {
         use yuna_ipc::Event;
@@ -717,6 +733,33 @@ mod tests {
             (Event::OutputAdded { seat, output }, Kind::OutputAdded),
             (Event::OutputChanged { seat, output }, Kind::OutputChanged),
             (Event::OutputRemoved { seat, output }, Kind::OutputRemoved),
+            (
+                Event::WorkspaceAdded {
+                    seat,
+                    workspace_id: WorkspaceId(3),
+                    name: None,
+                    output,
+                    shown: true,
+                },
+                Kind::WorkspaceAdded,
+            ),
+            (
+                Event::WorkspaceChanged {
+                    seat,
+                    workspace_id: WorkspaceId(3),
+                    name: Some("web".to_owned()),
+                    output,
+                    shown: false,
+                },
+                Kind::WorkspaceChanged,
+            ),
+            (
+                Event::WorkspaceRemoved {
+                    seat,
+                    workspace_id: WorkspaceId(3),
+                },
+                Kind::WorkspaceRemoved,
+            ),
             (
                 Event::ClientLeft {
                     seat,
@@ -822,6 +865,47 @@ mod tests {
         assert_eq!(
             responsive,
             json!({"seq": 1, "time_ns": 40, "kind": "window_responsive", "window": 1})
+        );
+        let added = logged(
+            yuna_ipc::Event::WorkspaceAdded {
+                seat,
+                workspace_id: WorkspaceId(6),
+                name: Some("web".to_owned()),
+                output: OutputId(2),
+                shown: false,
+            },
+            None,
+        );
+        assert_eq!(
+            added,
+            json!({"seq": 1, "time_ns": 40, "kind": "workspace_added", "workspace_id": 6,
+                   "name": "web", "output": 2, "shown": false})
+        );
+        let changed = logged(
+            yuna_ipc::Event::WorkspaceChanged {
+                seat,
+                workspace_id: WorkspaceId(6),
+                name: None,
+                output: OutputId(1),
+                shown: true,
+            },
+            None,
+        );
+        assert_eq!(
+            changed,
+            json!({"seq": 1, "time_ns": 40, "kind": "workspace_changed", "workspace_id": 6,
+                   "name": null, "output": 1, "shown": true})
+        );
+        let removed = logged(
+            yuna_ipc::Event::WorkspaceRemoved {
+                seat,
+                workspace_id: WorkspaceId(6),
+            },
+            None,
+        );
+        assert_eq!(
+            removed,
+            json!({"seq": 1, "time_ns": 40, "kind": "workspace_removed", "workspace_id": 6})
         );
         let refused = logged(
             yuna_ipc::Event::ClientRefused {

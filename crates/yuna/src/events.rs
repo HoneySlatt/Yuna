@@ -6,9 +6,9 @@
 //! Nothing is marked, kept or built until someone watches (`Compositor::watch_events`): the MCP
 //! server watches from its start; in `yuna --headless`, the IPC socket's server watches while one
 //! of its connections subscribes, and ends its watch (`Compositor::unwatch_events`) when the last
-//! leaves, which drops the marks and what was told: a watch begun again marks every window and
-//! output there is then, as the first did. Unwatched, each change point costs one test of an
-//! `Option`; a command reads nothing for the events ([`EventMarks::watching`]).
+//! leaves, which drops the marks and what was told: a watch begun again marks every window,
+//! output and workspace there is then, as the first did. Unwatched, each change point costs one
+//! test of an `Option`; a command reads nothing for the events ([`EventMarks::watching`]).
 //!
 //! **Marks.** Each change point calls in here with what changed, never a description:
 //!
@@ -29,6 +29,15 @@
 //!   (`shell.rs`'s `request_fullscreen`, `xwayland/windows.rs`'s `x11_state_request`), and
 //!   minimising, whoever asks (`State::minimise_window`);
 //! - an output added, configured, moved or removed (`output.rs`);
+//! - that a workspace may have been added, renamed, moved or emptied where the workspace each
+//!   output shows would not tell it (see **Workspaces**): a command that may add, rename or empty
+//!   one ([`moved_by`]); a window closed on an unnamed workspace that an output lists, other than
+//!   the one the last build saw that output show (`State::close`); an output added or removed,
+//!   whose workspaces move (`output.rs`). A window's opening adds and drops none: it opens on the
+//!   workspace its seat's active output shows, the special one over it or its parent's, and a seat
+//!   without an output keeps it on a workspace no output lists, told added once an output brings
+//!   it. Yuna sets neither of the layout's options under which an opening would make one: a
+//!   workspace a rule names, an empty one kept last;
 //! - at each change of the layout (`State::mark_layout_changed`): the focus, and the state of
 //!   the windows another window's operation changes, which no change point names (see the
 //!   build);
@@ -48,8 +57,28 @@
 //! ([`Layout::window_place`](yuna_layout::Layout::window_place)), at the same cost. A build that
 //! places windows reads each output's arrangement once, a lookup per window it holds. A window's
 //! state is read from the layout (`Layout::window`), at a cost that grows with its workspace's
-//! windows. Its order is `yuna_ipc::Event`'s; [`watch`] marks every window and output there is
-//! then, so that the first build tells them, a window's state included.
+//! windows. Its order is `yuna_ipc::Event`'s; [`watch`] marks every window, output and
+//! workspace there is then, so that the first build tells them, a window's state included.
+//!
+//! **Workspaces.** A build compares the workspaces with what it told when one may have changed:
+//! when one was marked, or when, after a change of the layout, an output shows another workspace
+//! than the one told (`Layout::shown_workspaces`, a lookup per output), as an activation, a click
+//! or a command may make it. That comparison also sees the workspaces the layout drops: an unnamed
+//! one, once it is empty and its output shows another. One that its output was told to show goes
+//! only once that output shows another; any other must first lose its name or its last window,
+//! which the marks above see: its name by `RemoveWorkspace`, its last window by a close, or by a
+//! move, which takes a window out of the workspace its output shows. The build then reads every
+//! output's workspaces as the reads list them (`Layout::workspaces`), counted in
+//! [`EventMarks::workspaces_described`], each one's windows' ids copied, counted in
+//! [`EventMarks::workspace_window_ids_copied`]; tells each that differs from what was told added or
+//! changed, then each told that is listed no more removed. So a build reads no workspace while none
+//! changed: a round at rest, a client that draws, a title, a window's size or state, the focus, a
+//! window opened, moved within its workspace, or closed on a named workspace or the one its output
+//! was told to show, an output configured or moved. When one may have changed, it reads them all,
+//! the layout giving no lighter read: its cost follows the workspaces and the windows on outputs,
+//! not what changed among them. A change point that came to add, rename, move or empty a workspace
+//! otherwise would need its mark here: the oracle, `tests/headless/event_stream.rs`, compares the
+//! workspaces after each of its steps.
 //!
 //! **A state no change point names.** Two changes reach a window through another's operation,
 //! so the build after a change of the layout reads them itself:
@@ -67,14 +96,16 @@
 //! that told which windows' state an operation changed would cost what changed alone.
 //!
 //! **Bounds.** What was told: one entry per open window, at most
-//! [`MAX_WINDOWS`](crate::MAX_WINDOWS), with three texts of [`MAX_EVENT_TEXT`] at most, and its
-//! id again among those told fullscreen or minimised; one per output, at most
-//! [`MAX_OUTPUTS`](crate::MAX_OUTPUTS); one per seat that focuses a window. The
-//! marks: the windows marked since the last build, the open ones and those opened and closed
-//! meanwhile, each of the latter with two texts of [`MAX_EVENT_TEXT`]; the clients that left and
-//! the refusals since. Each watcher builds at the end of each round, the MCP server and the IPC
-//! socket's server alike, and logs what it built in its seats' logs (`ipc/log.rs`), so that these
-//! hold what one round brought; a caller that watches and never builds keeps them growing.
+//! [`MAX_WINDOWS`](crate::MAX_WINDOWS), with three texts of [`MAX_EVENT_TEXT`] at most, and its id
+//! again among those told fullscreen or minimised; one per output, at most
+//! [`MAX_OUTPUTS`](crate::MAX_OUTPUTS), with the workspace it shows; one per workspace the outputs
+//! hold, as many as the layout holds, which has no bound on them ([debt](../../../docs/debt.md)),
+//! each with a name of [`MAX_EVENT_TEXT`] at most; one per seat that focuses a window. The marks:
+//! the windows marked since the last build, the open ones and those opened and closed meanwhile,
+//! each of the latter with two texts of [`MAX_EVENT_TEXT`]; the clients that left and the refusals
+//! since. Each watcher builds at the end of each round, the MCP server and the IPC socket's server
+//! alike, and logs what it built in its seats' logs (`ipc/log.rs`), so that these hold what one
+//! round brought; a caller that watches and never builds keeps them growing.
 //!
 //! **Limits.** A window's process id, shell and texts are read when a build first tells it, or at
 //! its close: a window whose client left before is told opened without its process id, and an X11
@@ -85,7 +116,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use yuna_ipc::{Command, Event, MAX_EVENT_TEXT, ProtocolError};
-use yuna_layout::Placed;
+use yuna_layout::{Layout, Placed, WorkspaceInfo};
 use yuna_types::{OutputId, Rect, SeatId, WindowId, WorkspaceId};
 
 use crate::MAX_CLIENTS_PER_SEAT;
@@ -103,19 +134,32 @@ struct Marks {
     windows: HashMap<WindowId, WindowMark>,
     /// The outputs marked since the last build: added, changed or removed, as the build finds.
     outputs: HashSet<OutputId>,
-    /// Whether the layout changed since the last build: a seat's focus may have moved, and a
-    /// window's state through another's operation.
+    /// Whether the layout changed since the last build: a seat's focus may have moved, a
+    /// window's state through another's operation, and the workspace an output shows.
     layout_changed: bool,
+    /// Whether a workspace may have been added, renamed, moved or emptied since the last build
+    /// where the comparison of the workspaces the outputs show would not see it: a command that
+    /// may add, rename or empty one, a window closed that may empty one, an output added or
+    /// removed, or watching began.
+    workspaces: bool,
     /// The clients that left and the refusals since the last build, in the order they came.
     clients: Vec<Event>,
     told: Told,
     /// How many windows the builds read, since watching began.
     described: u64,
+    /// How many workspaces the builds read, since watching began.
+    workspaces_described: u64,
+    /// How many window ids the builds copied from the workspaces they read, since watching
+    /// began.
+    workspace_window_ids: u64,
     /// The marked windows' ids, by id, for a build: its capacity kept.
     order: Vec<WindowId>,
     /// Windows' places in their outputs' arrangements, for the arrangement's comparison and a
     /// build: its capacity kept.
     places: HashMap<WindowId, Arranged>,
+    /// The workspaces a build listed, for those it told that are listed no more: its capacity
+    /// kept.
+    listed: HashSet<WorkspaceId>,
 }
 
 /// What may have changed of a window since the last build.
@@ -148,6 +192,44 @@ struct Told {
     fullscreen: HashSet<WindowId>,
     /// The windows told minimised, which whoever focuses one brings back.
     minimised: HashSet<WindowId>,
+    /// The workspaces told, by id.
+    workspaces: HashMap<WorkspaceId, ToldWorkspace>,
+    /// The workspace each output was told it shows: what a change of the layout is compared
+    /// with, for a workspace shown that nothing marked.
+    shown: HashMap<OutputId, WorkspaceId>,
+}
+
+/// A workspace as `WorkspaceAdded` and `WorkspaceChanged` tell it, its name cut.
+#[derive(Debug, Clone, PartialEq)]
+struct ToldWorkspace {
+    seat: SeatId,
+    name: Option<String>,
+    output: OutputId,
+    shown: bool,
+}
+
+impl ToldWorkspace {
+    /// The event that tells it, workspace `workspace_id`: added, or changed.
+    fn event(&self, workspace_id: WorkspaceId, added: bool) -> Event {
+        let (seat, name, output, shown) = (self.seat, self.name.clone(), self.output, self.shown);
+        if added {
+            Event::WorkspaceAdded {
+                seat,
+                workspace_id,
+                name,
+                output,
+                shown,
+            }
+        } else {
+            Event::WorkspaceChanged {
+                seat,
+                workspace_id,
+                name,
+                output,
+                shown,
+            }
+        }
+    }
 }
 
 /// What the builds told of an open window.
@@ -248,7 +330,8 @@ impl EventMarks {
             .map(|marks| marks.windows.entry(window).or_default())
     }
 
-    /// `window` opened on `seat`.
+    /// `window` opened on `seat`. No workspace was made or dropped for it (see the module's
+    /// documentation).
     pub(crate) fn window_opened(&mut self, window: WindowId, seat: SeatId) {
         if let Some(mark) = self.window(window) {
             mark.opened = Some(seat);
@@ -294,23 +377,51 @@ impl EventMarks {
         })
     }
 
-    /// `window` closed; `facts`, what it was, when no build told it opened
-    /// ([`EventMarks::awaits_opening`]).
-    pub(crate) fn window_closed(&mut self, window: WindowId, facts: Option<WindowFacts>) {
-        if let Some(mark) = self.window(window) {
+    /// `window` closes; `facts`, what it was, when no build told it opened
+    /// ([`EventMarks::awaits_opening`]). Called before `layout` closes it, so that its workspace
+    /// is read where it is: marks the workspaces when that workspace may be left empty and go
+    /// unseen ([`Marks::close_may_drop_unseen`]).
+    pub(crate) fn window_closed(
+        &mut self,
+        window: WindowId,
+        facts: Option<WindowFacts>,
+        layout: &Layout,
+    ) {
+        if let Some(marks) = &mut self.0 {
+            let mark = marks.windows.entry(window).or_default();
             mark.closed = true;
             mark.facts = facts.map(|facts| WindowFacts {
                 app_id: bounded(facts.app_id.as_deref()),
                 title: bounded(facts.title.as_deref()),
                 ..facts
             });
+            if !marks.workspaces && marks.close_may_drop_unseen(layout, window) {
+                marks.workspaces = true;
+            }
         }
     }
 
-    /// `output` was added, configured, moved or removed.
+    /// `output` was configured or moved: its workspaces stay as they are.
     pub(crate) fn output_changed(&mut self, output: OutputId) {
         if let Some(marks) = &mut self.0 {
             marks.outputs.insert(output);
+        }
+    }
+
+    /// `output` was added or removed: its workspaces, or those it takes, may have moved, and a
+    /// workspace been made for it.
+    pub(crate) fn output_added_or_removed(&mut self, output: OutputId) {
+        if let Some(marks) = &mut self.0 {
+            marks.outputs.insert(output);
+            marks.workspaces = true;
+        }
+    }
+
+    /// A workspace may have been added, renamed or emptied, which the next build reads
+    /// ([`take`]).
+    fn workspaces_may_have_changed(&mut self) {
+        if let Some(marks) = &mut self.0 {
+            marks.workspaces = true;
         }
     }
 
@@ -394,16 +505,33 @@ impl EventMarks {
     pub(crate) fn windows_described(&self) -> u64 {
         self.0.as_ref().map_or(0, |marks| marks.described)
     }
+
+    /// How many workspaces the builds read since watching began, each counted once a build that
+    /// read it: what the tests check a build's cost by.
+    pub(crate) fn workspaces_described(&self) -> u64 {
+        self.0
+            .as_ref()
+            .map_or(0, |marks| marks.workspaces_described)
+    }
+
+    /// How many window ids the builds copied from the workspaces they read since watching
+    /// began: what the tests check a build's cost by, beside the workspaces.
+    pub(crate) fn workspace_window_ids_copied(&self) -> u64 {
+        self.0
+            .as_ref()
+            .map_or(0, |marks| marks.workspace_window_ids)
+    }
 }
 
-/// From now on, marks what events tell, and marks every window and output there is now, and the
-/// focus, so that the first build tells them. Watching again changes nothing.
+/// From now on, marks what events tell, and marks every window, output and workspace there is
+/// now, and the focus, so that the first build tells them. Watching again changes nothing.
 pub(crate) fn watch(state: &mut State) {
     if state.events.0.is_some() {
         return;
     }
     let mut marks = Marks {
         layout_changed: true,
+        workspaces: true,
         ..Marks::default()
     };
     for &window in state.windows.keys() {
@@ -417,16 +545,20 @@ pub(crate) fn watch(state: &mut State) {
     state.events.0 = Some(marks);
 }
 
-/// What `command` may change that no arrangement sees, read before it runs: marks the state of
-/// the window it floats, tiles or makes fullscreen, the one named or the one the seat focuses,
-/// a window hidden included; and gives the windows whose workspace it may change, for the caller
-/// to mark moved once the command changed the layout, which no arrangement sees when they are
-/// hidden before and after: the window a move names or the seat focuses, and the windows of a
-/// workspace that loses its name. Nothing while nobody watches, so that a command reads nothing
-/// for the events then.
+/// What `command` may change that no arrangement sees, read before it runs: marks the
+/// workspaces when it may add, rename or empty one ([`may_add_rename_or_empty_a_workspace`]);
+/// marks the state of the window it floats, tiles or makes fullscreen, the one named or the one
+/// the seat focuses, a window hidden included; and gives the windows whose workspace it may
+/// change, for the caller to mark moved once the command changed the layout, which no
+/// arrangement sees when they are hidden before and after: the window a move names or the seat
+/// focuses, and the windows of a workspace that loses its name. Nothing while nobody watches, so
+/// that a command reads nothing for the events then.
 pub(crate) fn moved_by(state: &mut State, seat: SeatId, command: &Command) -> Vec<WindowId> {
     if !state.events.watching() {
         return Vec::new();
+    }
+    if may_add_rename_or_empty_a_workspace(command) {
+        state.events.workspaces_may_have_changed();
     }
     match command {
         Command::SetFloating { window, .. } | Command::SetFullscreen { window, .. } => {
@@ -447,6 +579,25 @@ pub(crate) fn moved_by(state: &mut State, seat: SeatId, command: &Command) -> Ve
     }
 }
 
+/// Whether `command` may add, rename or empty a workspace, which the build would not see by the
+/// workspaces the outputs show alone: a name new to the seat makes one (`AddWorkspace`,
+/// `FocusWorkspace`, `MoveWindowToWorkspace`); `RemoveWorkspace` takes one's name; a move takes a
+/// window out of the workspace its output shows, which may be left empty, and go once hidden,
+/// that output showing again the one the last build told (`MoveWindowToWorkspace`,
+/// `MoveWindowToSpecial`, `MoveWindowToOutput`). The rest change at most which workspace an
+/// output shows, which the build compares, and what lies within one workspace.
+fn may_add_rename_or_empty_a_workspace(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::AddWorkspace { .. }
+            | Command::RemoveWorkspace(_)
+            | Command::FocusWorkspace(_)
+            | Command::MoveWindowToWorkspace { .. }
+            | Command::MoveWindowToSpecial { .. }
+            | Command::MoveWindowToOutput { .. }
+    )
+}
+
 /// The events since the last build, in `yuna_ipc::Event`'s order; none while nobody watches.
 pub(crate) fn take(state: &mut State) -> Vec<Event> {
     let Some(mut marks) = state.events.0.take() else {
@@ -455,6 +606,7 @@ pub(crate) fn take(state: &mut State) -> Vec<Event> {
     let mut events = Vec::new();
     marks.build_outputs(state, &mut events);
     let layout_changed = std::mem::take(&mut marks.layout_changed);
+    marks.build_workspaces(state, layout_changed, &mut events);
     if layout_changed {
         marks.mark_states_others_change(state);
     }
@@ -504,6 +656,100 @@ impl Marks {
             }
         }
         self.outputs.clear();
+    }
+
+    /// The workspaces, when one may have changed, or, the layout having changed, an output shows
+    /// another than the one told: added and changed output by output, in the order the outputs
+    /// were created, each output's in the order the layout lists them; then those told that are
+    /// listed no more, removed, by id.
+    fn build_workspaces(&mut self, state: &State, layout_changed: bool, events: &mut Vec<Event>) {
+        let marked = std::mem::take(&mut self.workspaces);
+        if !marked && !(layout_changed && self.shown_moved(state)) {
+            return;
+        }
+        self.listed.clear();
+        self.told.shown.clear();
+        for output in &state.outputs {
+            let Ok(workspaces) = state.layout.workspaces(output.id) else {
+                continue;
+            };
+            for WorkspaceInfo {
+                id,
+                name,
+                shown,
+                windows,
+                ..
+            } in workspaces
+            {
+                self.workspaces_described += 1;
+                self.workspace_window_ids += windows.len() as u64;
+                self.listed.insert(id);
+                if shown {
+                    self.told.shown.insert(output.id, id);
+                }
+                let now = ToldWorkspace {
+                    seat: output.seat,
+                    name: name.map(cut_in_place),
+                    output: output.id,
+                    shown,
+                };
+                let added = match self.told.workspaces.get(&id) {
+                    None => true,
+                    Some(told) if *told != now => false,
+                    Some(_) => continue,
+                };
+                events.push(now.event(id, added));
+                self.told.workspaces.insert(id, now);
+            }
+        }
+        let mut removed: Vec<(WorkspaceId, SeatId)> = self
+            .told
+            .workspaces
+            .iter()
+            .filter(|(id, _)| !self.listed.contains(id))
+            .map(|(&id, told)| (id, told.seat))
+            .collect();
+        removed.sort_unstable();
+        for (workspace_id, seat) in removed {
+            self.told.workspaces.remove(&workspace_id);
+            events.push(Event::WorkspaceRemoved { seat, workspace_id });
+        }
+    }
+
+    /// Whether closing `window`, which the layout still holds, may leave its workspace empty and
+    /// have it go unseen by a build that compares the workspaces the outputs show alone: an
+    /// unnamed workspace an output lists, other than the one the last build saw that output show.
+    /// That one goes only once its output shows another, which the build sees; a named one, a
+    /// special one and one without an output, which the reads do not list, never go unseen. A
+    /// workspace no build told counts as unnamed, though one added since marked the workspaces
+    /// already. A lookup of the window's workspace among its seat's.
+    fn close_may_drop_unseen(&self, layout: &Layout, window: WindowId) -> bool {
+        let Some(place) = layout.window_place(window) else {
+            return false;
+        };
+        let Some(output) = place.output.filter(|_| !place.special) else {
+            return false;
+        };
+        let shown_when_told = self.told.shown.get(&output) == Some(&place.workspace);
+        let named = self
+            .told
+            .workspaces
+            .get(&place.workspace)
+            .is_some_and(|told| told.name.is_some());
+        !shown_when_told && !named
+    }
+
+    /// Whether an output shows another workspace than the one told, or is one no build told of:
+    /// a lookup per output.
+    fn shown_moved(&self, state: &State) -> bool {
+        state.outputs.iter().any(|output| {
+            let shown = state
+                .layout
+                .shown_workspaces(output.id)
+                .ok()
+                .map(|shown| shown.main.id);
+            shown != self.told.shown.get(&output.id).copied()
+        })
     }
 
     /// Marks the state of the windows whose state another window's operation may have changed,
@@ -815,10 +1061,13 @@ mod tests {
         marks.window_texts_changed(WindowId(1));
         marks.window_state_changed(WindowId(1));
         marks.output_changed(OutputId(1));
+        marks.output_added_or_removed(OutputId(2));
         marks.focus_may_have_moved();
         marks.client_refused(SeatId(2), 1);
         assert!(marks.0.is_none());
         assert!(!marks.awaits_opening(WindowId(1)));
         assert_eq!(marks.windows_described(), 0);
+        assert_eq!(marks.workspaces_described(), 0);
+        assert_eq!(marks.workspace_window_ids_copied(), 0);
     }
 }

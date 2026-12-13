@@ -1,10 +1,10 @@
 //! Costs of the commit and arrangement paths that must follow the work asked, never grow faster
 //! (Stage 1's audit, m1.13): one commit of a window applying its whole tree of subsurfaces, an
 //! arrangement beside thousands of windows refused by the cap, new windows' first commits on a seat
-//! full of windows, the build of events among a client's 1,000 windows (ADR-0153), pages of
-//! windows among them, and a round of MCP's `windows` calls that wait beside an agent's windows
-//! (ADR-0183). Each story checks what it can count, never a time: a time
-//! depends on the machine. The stories of the commit and arrangement paths also print their
+//! full of windows, the build of events among a client's 1,000 windows (ADR-0153) and among 200
+//! workspaces (ADR-0182), pages of windows among them, and a round of MCP's `windows` calls that
+//! wait beside an agent's windows (ADR-0183). Each story checks what it can count, never a time: a
+//! time depends on the machine. The stories of the commit and arrangement paths also print their
 //! times, and run at the size `YUNA_COST_SIZE` gives, for the measurements made in release
 //! (`docs/measurements.md`).
 //!
@@ -23,6 +23,7 @@ use wayland_client::protocol::{
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
 use yuna::{
     ClockMode, Compositor, Counters, HIDDEN_FRAME_INTERVAL, MAX_WINDOWS_PER_CLIENT, OWNER_SEAT,
+    OutputMode,
 };
 use yuna_ipc::{Command, Event};
 use yuna_types::{Direction, SeatId, Size, WindowId};
@@ -620,6 +621,198 @@ fn a_build_of_events_reads_the_windows_that_changed_alone() {
         read + 1,
         "an arrangement that moved nothing made a window read"
     );
+}
+
+/// The workspace events `events` tell, by kind.
+fn workspace_kinds(events: &[Event]) -> Vec<&'static str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::WorkspaceAdded { .. } => Some("added"),
+            Event::WorkspaceChanged { .. } => Some("changed"),
+            Event::WorkspaceRemoved { .. } => Some("removed"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the builds of events read of the workspaces since watching began: the workspaces
+/// (`Compositor::workspaces_described_for_events`), and the window ids copied from them
+/// (`Compositor::workspace_window_ids_copied_for_events`).
+fn workspaces_read(compositor: &Compositor) -> (u64, u64) {
+    (
+        compositor.workspaces_described_for_events(),
+        compositor.workspace_window_ids_copied_for_events(),
+    )
+}
+
+/// 200 named workspaces beside the owner's unnamed one, which holds a window, each told added by
+/// the first build of events. Then what changes no workspace, each step built alone: a title,
+/// an arrangement that moves nothing, the window's client making it fullscreen and not, a
+/// second window opened on the workspace shown, the focus moved, a window moved along its strip,
+/// floated and tiled, made fullscreen and not by commands, the output given another mode, and
+/// the second window closed on the workspace shown. Each build reads no workspace and copies no
+/// window id, as the compositor counts them: a build reads the workspaces only once one may have
+/// changed, never at every change of the layout, command or window opened or closed (ADR-0153,
+/// ADR-0182). A command that adds one, and one that shows another, read every workspace once,
+/// copying the window's id once, and tell what changed alone.
+#[test]
+fn a_build_of_events_reads_the_workspaces_once_one_may_have_changed_alone() {
+    const NAMED: usize = 200;
+    let (mut compositor, mut client, window) = a_mapped_window();
+    for n in 0..NAMED {
+        let added = Command::AddWorkspace {
+            name: format!("w{n}"),
+            output: None,
+        };
+        compositor
+            .command(owner(), added)
+            .expect("a workspace added");
+    }
+    settle(&mut compositor, &mut client);
+    let listed = NAMED as u64 + 1;
+
+    compositor.watch_events();
+    let told = compositor.take_events();
+    assert_eq!(workspace_kinds(&told), vec!["added"; NAMED + 1]);
+    assert_eq!(workspaces_read(&compositor), (listed, 1));
+
+    // Each step's build, with what it read of the workspaces, gathered so that a failure shows
+    // them all.
+    let mut read = workspaces_read(&compositor);
+    let mut reads = Vec::new();
+    let mut build = |compositor: &mut Compositor, step: &'static str| {
+        let told = compositor.take_events();
+        assert_eq!(
+            workspace_kinds(&told),
+            Vec::<&str>::new(),
+            "{step}: {told:?}"
+        );
+        let now = workspaces_read(compositor);
+        reads.push((step, now.0 - read.0, now.1 - read.1));
+        read = now;
+        told
+    };
+    client.set_app_id_and_title(window, "org.example.Workspaces", "renamed");
+    client.roundtrip(&mut compositor);
+    let changed = build(&mut compositor, "a title");
+    assert!(
+        matches!(&changed[..], [Event::WindowChanged { .. }]),
+        "{changed:?}"
+    );
+    compositor.rearrange();
+    settle(&mut compositor, &mut client);
+    let rearranged = build(&mut compositor, "an arrangement that moves nothing");
+    assert_eq!(rearranged, Vec::<Event>::new());
+    for (fullscreen, step) in [
+        (true, "the client's fullscreen"),
+        (false, "the client's fullscreen ended"),
+    ] {
+        client.set_fullscreen(window, fullscreen);
+        client.roundtrip(&mut compositor);
+        settle(&mut compositor, &mut client);
+        let told = build(&mut compositor, step);
+        assert!(
+            told.iter()
+                .any(|event| matches!(event, Event::WindowStateChanged { .. })),
+            "{told:?}"
+        );
+    }
+    let second = client.open_window(&mut compositor);
+    client.ack(second);
+    client.attach(second, 100, 100, GREY);
+    client.commit(second);
+    client.roundtrip(&mut compositor);
+    settle(&mut compositor, &mut client);
+    let opened = build(&mut compositor, "a window opened on the workspace shown");
+    assert!(
+        opened
+            .iter()
+            .any(|event| matches!(event, Event::WindowOpened { .. })),
+        "{opened:?}"
+    );
+    let commands = [
+        (Command::Focus(Direction::Left), "the focus moved"),
+        (
+            Command::MoveFocused(Direction::Right),
+            "a window moved along its strip",
+        ),
+        (
+            Command::SetFloating {
+                window: None,
+                on: true,
+            },
+            "a window floated",
+        ),
+        (
+            Command::SetFloating {
+                window: None,
+                on: false,
+            },
+            "a window tiled",
+        ),
+        (
+            Command::SetFullscreen {
+                window: None,
+                on: true,
+            },
+            "a command's fullscreen",
+        ),
+        (
+            Command::SetFullscreen {
+                window: None,
+                on: false,
+            },
+            "a command's fullscreen ended",
+        ),
+    ];
+    for (command, step) in commands {
+        compositor.command(owner(), command).expect(step);
+        settle(&mut compositor, &mut client);
+        build(&mut compositor, step);
+    }
+    let mode = OutputMode::new(1280, 720, 60.0, 1.0).expect("a mode");
+    compositor
+        .configure_output(OUTPUT, mode)
+        .expect("the output configured");
+    settle(&mut compositor, &mut client);
+    build(&mut compositor, "the output given another mode");
+    client.close(second);
+    client.roundtrip(&mut compositor);
+    settle(&mut compositor, &mut client);
+    let closed = build(&mut compositor, "a window closed on the workspace shown");
+    assert!(
+        closed
+            .iter()
+            .any(|event| matches!(event, Event::WindowClosed { .. })),
+        "{closed:?}"
+    );
+    for (step, workspaces, ids) in &reads {
+        eprintln!("{step}: {workspaces} workspaces read, {ids} window ids copied");
+    }
+    let none: Vec<_> = reads.iter().map(|&(step, _, _)| (step, 0, 0)).collect();
+    assert_eq!(
+        reads, none,
+        "a build read workspaces while none could have changed"
+    );
+
+    let added = Command::AddWorkspace {
+        name: "one more".to_owned(),
+        output: None,
+    };
+    compositor
+        .command(owner(), added)
+        .expect("a workspace added");
+    assert_eq!(workspace_kinds(&compositor.take_events()), ["added"]);
+    assert_eq!(workspaces_read(&compositor), (2 * listed + 1, 2));
+    let shown = Command::FocusWorkspace("w100".to_owned());
+    compositor.command(owner(), shown).expect("w100 shown");
+    assert_eq!(
+        workspace_kinds(&compositor.take_events()),
+        ["changed", "changed"],
+        "the unnamed one hidden, w100 shown"
+    );
+    assert_eq!(workspaces_read(&compositor), (3 * listed + 2, 3));
 }
 
 /// What the pages of windows read, between two counts (`Counters`' fields `…_for_pages`): the

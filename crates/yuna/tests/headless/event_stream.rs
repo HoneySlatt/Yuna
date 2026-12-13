@@ -13,18 +13,24 @@
 //! and the clock's advances between them.
 //!
 //! After every step, the events taken (`Compositor::take_events`) are folded into a state: each
-//! window with its facts, each output, each seat's focus. A window told opened is tiled, not
-//! fullscreen, not minimised and answering until an event says otherwise (`yuna_ipc::Event`). The
-//! state must equal what `Compositor::windows` and `Compositor::output_descriptions` describe,
-//! field by field: a window's texts, which both cut at the same bound and no event gives past it;
-//! its process and shell; whether it floats, is fullscreen, is minimised and answers; and, once no
-//! arrangement is pending, its output, its workspace by id and by name, and its place (ADR-0153,
-//! ADR-0182). Each event must change what it folds into, and a window is told at most once a step
-//! for each kind: a fact told twice, or changed and changed back and told, fails. An output is
-//! told changed exactly when its description changed since the last step. A window opened and
-//! closed within one round leaves nothing to compare: its step must tell it opened, then closed.
-//! Every window here is a Wayland one, which Yuna never pings: an X11 window unresponsive, then
-//! answering again, is `x11_windows.rs`'s story.
+//! window with its facts, each output, each workspace, each seat's focus. A window told opened is
+//! tiled, not fullscreen, not minimised and answering until an event says otherwise
+//! (`yuna_ipc::Event`). The state must equal what `Compositor::windows`,
+//! `Compositor::output_descriptions` and the layout's workspaces describe, field by field: a
+//! window's texts, which both cut at the same bound and no event gives past it; its process and
+//! shell; whether it floats, is fullscreen, is minimised and answers; and, once no arrangement is
+//! pending, its output, its workspace by id and by name, and its place (ADR-0153, ADR-0182); each
+//! workspace each output lists, by id, with its seat, its name, cut, its output and whether that
+//! output shows it, and, once no arrangement is pending, which windows it holds. Each event must
+//! change what it folds into, a window is told at most once a step for each kind, and a workspace
+//! once a step: a fact told twice, or changed and changed back and told, fails. A workspace's event
+//! must name an output told and not removed. A step's events must come in `yuna_ipc::Event`'s
+//! order: outputs added or changed, outputs removed, workspaces added or changed, output by output
+//! in the order they were created and each output's in the order it lists them, workspaces removed,
+//! by id, windows, the focus, the clients. An output is told changed exactly when its description
+//! changed since the last step. A window opened and closed within one round leaves nothing to
+//! compare: its step must tell it opened, then closed. Every window here is a Wayland one, which
+//! Yuna never pings: an X11 window unresponsive, then answering again, is `x11_windows.rs`'s story.
 //!
 //! Two tests share the cases: animations off, as both headless modes default, and on. A failure
 //! shrinks to the shortest sequence that still fails, printed as its steps; proptest keeps its
@@ -32,7 +38,7 @@
 //! time they took and the events they told, by kind; `PROPTEST_CASES=<n>` runs `n` in each.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
@@ -326,10 +332,72 @@ fn kind(event: &Event) -> &'static str {
         Event::OutputAdded { .. } => "output_added",
         Event::OutputChanged { .. } => "output_changed",
         Event::OutputRemoved { .. } => "output_removed",
+        Event::WorkspaceAdded { .. } => "workspace_added",
+        Event::WorkspaceChanged { .. } => "workspace_changed",
+        Event::WorkspaceRemoved { .. } => "workspace_removed",
         Event::ClientLeft { .. } => "client_left",
         Event::ClientRefused { .. } => "client_refused",
         _ => "unknown",
     }
+}
+
+/// An event's place in a build's order (`yuna_ipc::Event`): outputs added or changed, outputs
+/// removed, workspaces added or changed, workspaces removed, the windows' events, the focus, the
+/// clients'. A build's events never go down in it.
+fn rank(event: &Event) -> u8 {
+    match event {
+        Event::OutputAdded { .. } | Event::OutputChanged { .. } => 0,
+        Event::OutputRemoved { .. } => 1,
+        Event::WorkspaceAdded { .. } | Event::WorkspaceChanged { .. } => 2,
+        Event::WorkspaceRemoved { .. } => 3,
+        Event::Focus { .. } => 5,
+        Event::ClientLeft { .. } | Event::ClientRefused { .. } => 6,
+        _ => 4,
+    }
+}
+
+/// Fails for a build's workspace events out of `yuna_ipc::Event`'s order within their kinds:
+/// those added and changed must come by their output's place among the outputs, in the order
+/// they were created, then by their place in that output's list, as `compositor` gives them now,
+/// never going back; those removed by increasing id. [`rank`] checks the kinds' order.
+fn check_workspace_order(events: &[Event], compositor: &Compositor) -> Result<(), String> {
+    let mut places = HashMap::new();
+    for (output_index, output) in compositor.output_descriptions().iter().enumerate() {
+        let workspaces = compositor
+            .layout()
+            .workspaces(output.id)
+            .map_err(|error| format!("output {}: {error:?}", output.id.0))?;
+        for (list_index, workspace) in workspaces.iter().enumerate() {
+            places.insert(workspace.id, (output_index, list_index));
+        }
+    }
+    let mut last_place = None;
+    let mut last_removed = None;
+    for event in events {
+        match event {
+            Event::WorkspaceAdded { workspace_id, .. }
+            | Event::WorkspaceChanged { workspace_id, .. } => {
+                let place = places
+                    .get(workspace_id)
+                    .copied()
+                    .ok_or_else(|| format!("{event:?} names a workspace no output lists"))?;
+                if last_place.is_some_and(|last| place < last) {
+                    return Err(format!(
+                        "{event:?}, at (output, list) {place:?}, told after {last_place:?}"
+                    ));
+                }
+                last_place = Some(place);
+            }
+            Event::WorkspaceRemoved { workspace_id, .. } => {
+                if last_removed.is_some_and(|last| *workspace_id <= last) {
+                    return Err(format!("{event:?} told after workspace {last_removed:?}"));
+                }
+                last_removed = Some(*workspace_id);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// A window as the events told it.
@@ -350,12 +418,22 @@ struct ToldWindow {
     unresponsive: bool,
 }
 
+/// A workspace as the events told it.
+#[derive(Debug, Clone, PartialEq)]
+struct ToldWorkspace {
+    seat: SeatId,
+    name: Option<String>,
+    output: OutputId,
+    shown: bool,
+}
+
 /// What the events told, folded.
 #[derive(Debug, Default)]
 struct Folded {
     windows: BTreeMap<u64, ToldWindow>,
     /// Each output's seat.
     outputs: BTreeMap<u64, SeatId>,
+    workspaces: BTreeMap<u64, ToldWorkspace>,
     focus: BTreeMap<SeatId, u64>,
 }
 
@@ -369,7 +447,8 @@ impl Folded {
 
     /// Folds one build's events in; `before` and `now` are the outputs described at the last
     /// build and at this one. Fails for an event that changes nothing, a window told twice in
-    /// a kind, and an output told changed exactly when it did not change.
+    /// a kind, a workspace told twice, an event out of the build's order, and an output told
+    /// changed exactly when it did not change.
     fn fold(
         &mut self,
         events: &[Event],
@@ -377,8 +456,25 @@ impl Folded {
         now: &[OutputDescription],
     ) -> Result<(), String> {
         let mut once = HashSet::new();
+        let mut workspaces_once = HashSet::new();
         let mut changed_outputs = Vec::new();
+        for pair in events.windows(2) {
+            if rank(&pair[1]) < rank(&pair[0]) {
+                return Err(format!("{:?} told after {:?}", pair[1], pair[0]));
+            }
+        }
         for event in events {
+            let workspace = match event {
+                Event::WorkspaceAdded { workspace_id, .. }
+                | Event::WorkspaceChanged { workspace_id, .. }
+                | Event::WorkspaceRemoved { workspace_id, .. } => Some(workspace_id.0),
+                _ => None,
+            };
+            if let Some(workspace) = workspace
+                && !workspaces_once.insert(workspace)
+            {
+                return Err(format!("workspace {workspace} told twice in a build"));
+            }
             let window = match event {
                 Event::WindowOpened { window, .. }
                 | Event::WindowChanged { window, .. }
@@ -537,6 +633,48 @@ impl Folded {
                     return Err(format!("{event:?} names an output never told added"));
                 }
             }
+            Event::WorkspaceAdded {
+                seat,
+                workspace_id,
+                name,
+                output,
+                shown,
+            }
+            | Event::WorkspaceChanged {
+                seat,
+                workspace_id,
+                name,
+                output,
+                shown,
+            } => {
+                check_cut(name)?;
+                if self.outputs.get(&output.0) != Some(seat) {
+                    return Err(format!("{event:?} names an output not told its seat's"));
+                }
+                let now = ToldWorkspace {
+                    seat: *seat,
+                    name: name.clone(),
+                    output: *output,
+                    shown: *shown,
+                };
+                let added = matches!(event, Event::WorkspaceAdded { .. });
+                match (self.workspaces.insert(workspace_id.0, now.clone()), added) {
+                    (None, true) => {}
+                    (Some(_), true) => {
+                        return Err(format!("workspace {} told added twice", workspace_id.0));
+                    }
+                    (None, false) => {
+                        return Err(format!("{event:?} names a workspace never told added"));
+                    }
+                    (Some(told), false) if told == now => return unchanged(),
+                    (Some(_), false) => {}
+                }
+            }
+            Event::WorkspaceRemoved { workspace_id, .. } => {
+                if self.workspaces.remove(&workspace_id.0).is_none() {
+                    return Err(format!("{event:?} names a workspace never told added"));
+                }
+            }
             Event::ClientLeft { .. } | Event::ClientRefused { .. } => {}
             _ => return Err(format!("{event:?}: a kind the oracle does not know")),
         }
@@ -546,7 +684,7 @@ impl Folded {
     /// Compares what was told with what `compositor` describes now: the windows, every field
     /// the events tell (not their drawn rectangle nor when their motion ends), their texts within
     /// the cut, their output, workspace and place once no
-    /// arrangement is pending; each seat's focus; the outputs.
+    /// arrangement is pending; each seat's focus; the outputs; the workspaces.
     fn compare(&self, compositor: &Compositor) -> Result<(), String> {
         let windows = compositor.windows();
         let pending = compositor.arrangement_pending();
@@ -613,6 +751,55 @@ impl Folded {
                 "outputs {outputs:?} described, {:?} told",
                 self.outputs
             ));
+        }
+        self.compare_workspaces(compositor, pending)
+    }
+
+    /// Compares the workspaces told with those the layout lists on each output: each one's seat,
+    /// name, cut, output and whether it is shown; and, once no arrangement is pending, the
+    /// windows each holds with the windows told on it, in no order.
+    fn compare_workspaces(&self, compositor: &Compositor, pending: bool) -> Result<(), String> {
+        let mut described = BTreeMap::new();
+        let mut holds = BTreeMap::new();
+        for output in compositor.output_descriptions() {
+            let workspaces = compositor
+                .layout()
+                .workspaces(output.id)
+                .map_err(|error| format!("output {}: {error:?}", output.id.0))?;
+            for workspace in workspaces {
+                let id = workspace.id.0;
+                let listed = ToldWorkspace {
+                    seat: output.seat,
+                    name: workspace.name.as_deref().map(cut),
+                    output: output.id,
+                    shown: workspace.shown,
+                };
+                if described.insert(id, listed).is_some() {
+                    return Err(format!("workspace {id} listed twice"));
+                }
+                let windows: BTreeSet<u64> = workspace.windows.iter().map(|w| w.0).collect();
+                holds.insert(id, windows);
+            }
+        }
+        if described != self.workspaces {
+            return Err(format!(
+                "workspaces {described:?} described, {:?} told",
+                self.workspaces
+            ));
+        }
+        if pending {
+            return Ok(());
+        }
+        for (id, windows) in holds {
+            let told: BTreeSet<u64> = self
+                .windows
+                .iter()
+                .filter(|(_, window)| window.workspace_id == Some(WorkspaceId(id)))
+                .map(|(&window, _)| window)
+                .collect();
+            if told != windows {
+                return Err(format!("workspace {id} holds {windows:?}, told {told:?}"));
+            }
         }
         Ok(())
     }
@@ -911,6 +1098,7 @@ impl Run {
         for event in &events {
             *self.tally.entry(kind(event)).or_default() += 1;
         }
+        check_workspace_order(&events, &self.compositor)?;
         self.folded.fold(&events, &self.outputs, &now)?;
         self.outputs = now;
         self.folded.compare(&self.compositor)?;
@@ -1034,9 +1222,10 @@ fn the_event_stream_tells_what_the_compositor_describes_with_animations() {
 /// off and on, every command of theirs applied: a workspace that loses its name, its windows
 /// shown, then hidden on it; a window whose output is removed while it slides, told its output
 /// once the motion ends; a window moved to another output of its seat, floated, given a size,
-/// minimised and brought back; and a fullscreen that another window's operation ends, in
-/// dwindle: a fullscreen window moved into a workspace not shown that holds one, which no output
-/// arranges before or after, and another window focused beside a fullscreen one.
+/// minimised and brought back; a fullscreen that another window's operation ends, in dwindle: a
+/// fullscreen window moved into a workspace not shown that holds one, which no output arranges
+/// before or after, and another window focused beside a fullscreen one; and workspaces added,
+/// shown, named no more, removed once emptied and hidden, and moved by their output's removal.
 #[test]
 fn sequences_written_out() {
     let on_first = |order| Step::Command { seat: 0, order };
@@ -1135,6 +1324,52 @@ fn sequences_written_out() {
                 on_first(Order::Fullscreen(true)),
                 Step::Advance(20),
                 on_first(Order::MoveToWorkspace(1)),
+                Step::Advance(20),
+            ],
+        ),
+        // "one" added, then shown, the unnamed workspace beneath hidden with its window, which
+        // closes: that workspace goes.
+        (
+            FirstSeat::Agent,
+            vec![
+                on_first(Order::AddWorkspace(0)),
+                open.clone(),
+                Step::Advance(20),
+                on_first(Order::FocusWorkspace(0)),
+                Step::Advance(20),
+                Step::Close { slot: 0, window: 0 },
+                Step::Advance(20),
+            ],
+        ),
+        // "two" shown with a window, named no more, then hidden: it goes when its window closes.
+        (
+            FirstSeat::Agent,
+            vec![
+                on_first(Order::FocusWorkspace(1)),
+                open.clone(),
+                Step::Advance(20),
+                on_first(Order::RemoveWorkspace(1)),
+                on_first(Order::FocusWorkspace(0)),
+                Step::Advance(20),
+                Step::Close { slot: 0, window: 0 },
+                Step::Advance(20),
+            ],
+        ),
+        // A window moved to the seat's second output, the fourth, and "one" added there; that
+        // output removed, both its workspaces move to the first, hidden there.
+        (
+            FirstSeat::Agent,
+            vec![
+                Step::AddOutput {
+                    seat: 0,
+                    mode: Mode(2),
+                },
+                open.clone(),
+                Step::Advance(20),
+                on_first(Order::MoveToOutput(3)),
+                on_first(Order::AddWorkspace(0)),
+                Step::Advance(20),
+                Step::RemoveOutput { output: 3 },
                 Step::Advance(20),
             ],
         ),
@@ -1463,4 +1698,482 @@ fn texts_of_600_bytes_are_cut_alike_in_the_reads_and_the_events() {
         let found: Vec<WindowId> = page.iter().map(|listed| listed.id).collect();
         assert_eq!(found, wanted, "{} bytes asked", asked.len());
     }
+}
+
+/// The workspace events `events` tell, each as its kind, its workspace's id, and its name,
+/// output and whether it is shown when the kind tells them.
+type ToldOfWorkspace = (&'static str, u64, Option<(Option<String>, u64, bool)>);
+
+fn workspace_events(events: &[Event]) -> Vec<ToldOfWorkspace> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::WorkspaceAdded {
+                workspace_id,
+                name,
+                output,
+                shown,
+                ..
+            }
+            | Event::WorkspaceChanged {
+                workspace_id,
+                name,
+                output,
+                shown,
+                ..
+            } => Some((
+                kind(event),
+                workspace_id.0,
+                Some((name.clone(), output.0, *shown)),
+            )),
+            Event::WorkspaceRemoved { workspace_id, .. } => {
+                Some((kind(event), workspace_id.0, None))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The id of the workspace the layout lists on `output` with `name`.
+fn workspace_named(compositor: &Compositor, output: OutputId, name: Option<&str>) -> u64 {
+    compositor
+        .layout()
+        .workspaces(output)
+        .expect("the output's workspaces")
+        .into_iter()
+        .find(|workspace| workspace.name.as_deref() == name)
+        .unwrap_or_else(|| panic!("no workspace {name:?} on output {}", output.0))
+        .id
+        .0
+}
+
+/// Each change of a workspace is one event, of its own kind, with what the reads list, the
+/// oracle folding each step beside (ADR-0182): a workspace added, hidden; shown, the unnamed
+/// one it hides, empty, removed; a window opened on it, which tells no workspace; named no more;
+/// an output added with its workspace, the window moved there; that output removed, its
+/// workspace moved to the seat's first output, hidden there. A workspace added and removed
+/// within one build is not told. A title, a window floated, a rearrangement: no workspace told.
+#[test]
+fn each_change_of_a_workspace_is_told_once() {
+    let command = |order| Step::Command { seat: 0, order };
+    let mut run = Run::new(Animations::Off, FirstSeat::Agent);
+    let started = run.check(false).expect("the start");
+    let first_output = run
+        .compositor
+        .layout()
+        .outputs(run.seats[0])
+        .expect("its outputs")[0];
+    let first = workspace_named(&run.compositor, first_output, None);
+    assert!(
+        workspace_events(&started).contains(&(
+            "workspace_added",
+            first,
+            Some((None, first_output.0, true))
+        )),
+        "{started:?}"
+    );
+
+    let added = run.steps(&[command(Order::AddWorkspace(0))]);
+    let one = workspace_named(&run.compositor, first_output, Some("one"));
+    assert_eq!(
+        workspace_events(&added),
+        [(
+            "workspace_added",
+            one,
+            Some((Some("one".to_owned()), first_output.0, false))
+        )],
+        "{added:?}"
+    );
+
+    let shown = run.steps(&[command(Order::FocusWorkspace(0))]);
+    assert_eq!(
+        workspace_events(&shown),
+        [
+            (
+                "workspace_changed",
+                one,
+                Some((Some("one".to_owned()), first_output.0, true))
+            ),
+            ("workspace_removed", first, None),
+        ],
+        "{shown:?}"
+    );
+
+    let opened = run.steps(&[
+        Step::Open {
+            slot: 0,
+            app_id: None,
+            title: None,
+        },
+        Step::Advance(20),
+        Step::SetTitle {
+            slot: 0,
+            window: 0,
+            title: Text::Short(1),
+        },
+        command(Order::Floating(true)),
+        Step::Advance(20),
+    ]);
+    assert_eq!(workspace_events(&opened), [], "{opened:?}");
+    let before = run.compositor.workspaces_described_for_events();
+    run.compositor.rearrange();
+    let rearranged = run.steps(&[Step::Advance(20)]);
+    assert_eq!(rearranged, [], "a rearrangement tells nothing");
+    assert_eq!(
+        run.compositor.workspaces_described_for_events(),
+        before,
+        "a rearrangement reads no workspace"
+    );
+
+    let unnamed = run.steps(&[command(Order::RemoveWorkspace(0))]);
+    assert_eq!(
+        workspace_events(&unnamed),
+        [("workspace_changed", one, Some((None, first_output.0, true)))],
+        "{unnamed:?}"
+    );
+
+    let output_added = run.steps(&[Step::AddOutput {
+        seat: 0,
+        mode: Mode(0),
+    }]);
+    let second_output = *run
+        .compositor
+        .layout()
+        .outputs(run.seats[0])
+        .expect("its outputs")
+        .last()
+        .expect("its second output");
+    let second = workspace_named(&run.compositor, second_output, None);
+    assert_eq!(
+        workspace_events(&output_added),
+        [(
+            "workspace_added",
+            second,
+            Some((None, second_output.0, true))
+        )],
+        "{output_added:?}"
+    );
+    // The fourth output among every seat's: the owner's, each seat's first, then this one.
+    run.steps(&[command(Order::MoveToOutput(3)), Step::Advance(20)]);
+    let output_removed = run.steps(&[Step::RemoveOutput { output: 3 }, Step::Advance(20)]);
+    assert_eq!(
+        workspace_events(&output_removed),
+        [(
+            "workspace_changed",
+            second,
+            Some((None, first_output.0, false))
+        )],
+        "{output_removed:?}"
+    );
+
+    run.apply(&command(Order::AddWorkspace(1)));
+    let gone = run.steps(&[command(Order::RemoveWorkspace(1))]);
+    assert_eq!(workspace_events(&gone), [], "{gone:?}");
+}
+
+/// Takes `compositor`'s events, folds them into `folded`, `outputs` the outputs described at the
+/// last build, and compares what they told with what it describes; gives the events.
+fn fold_and_compare(
+    compositor: &mut Compositor,
+    folded: &mut Folded,
+    outputs: &mut Vec<OutputDescription>,
+) -> Vec<Event> {
+    let events = compositor.take_events();
+    let now = compositor.output_descriptions();
+    if let Err(error) = check_workspace_order(&events, compositor) {
+        panic!("{error}: {events:?}");
+    }
+    if let Err(error) = folded.fold(&events, outputs, &now) {
+        panic!("{error}: {events:?}");
+    }
+    *outputs = now;
+    if let Err(error) = folded.compare(compositor) {
+        panic!("{error}: {events:?}");
+    }
+    events
+}
+
+/// A window's activation that shows its workspace, hidden, changes the workspace its output
+/// shows with no command, no window opened or closed and no output changed, which are what mark
+/// a workspace: the build after it compares the workspace each output shows, and tells both
+/// workspaces changed, the oracle folding beside (ADR-0182).
+#[test]
+fn an_activation_that_shows_a_hidden_workspace_is_told() {
+    let mut compositor = crate::manual_compositor();
+    compositor.watch_events();
+    let mut folded = Folded::default();
+    let mut outputs = Vec::new();
+    fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    let mut client = Client::connect(&mut compositor);
+    let start = compositor.now();
+    let a = crate::open_and_commit(&mut compositor, &mut client, RED);
+    let b = crate::open_and_commit(&mut compositor, &mut client, crate::BLUE);
+    crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 1));
+    client.bind_keyboard(&mut compositor);
+    // Asked while b has the keyboard, used once b's workspace is hidden.
+    let token = client.request_token(&mut compositor, Some(client.enter_serial()), Some(b));
+    fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    let shown = Command::FocusWorkspace("one".to_owned());
+    compositor
+        .command(crate::owner(), shown)
+        .expect("one shown");
+    crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 2));
+    let hidden = fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    let one = workspace_named(&compositor, crate::OUTPUT, Some("one"));
+    let unnamed = workspace_named(&compositor, crate::OUTPUT, None);
+    assert_eq!(
+        workspace_events(&hidden),
+        [
+            ("workspace_changed", unnamed, Some((None, 1, false))),
+            (
+                "workspace_added",
+                one,
+                Some((Some("one".to_owned()), 1, true))
+            ),
+        ],
+        "{hidden:?}"
+    );
+
+    let read = compositor.workspaces_described_for_events();
+    client.activate(&token, a);
+    client.roundtrip(&mut compositor);
+    crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 3));
+    let activated = fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    assert_eq!(
+        workspace_events(&activated),
+        [
+            ("workspace_changed", unnamed, Some((None, 1, true))),
+            (
+                "workspace_changed",
+                one,
+                Some((Some("one".to_owned()), 1, false))
+            ),
+        ],
+        "{activated:?}"
+    );
+    assert_eq!(
+        compositor.workspaces_described_for_events(),
+        read + 2,
+        "the output's two workspaces read once"
+    );
+}
+
+/// The id of the workspace `compositor`'s layout shows on `output`.
+fn shown_workspace(compositor: &Compositor, output: OutputId) -> u64 {
+    compositor
+        .layout()
+        .workspaces(output)
+        .expect("the output's workspaces")
+        .into_iter()
+        .find(|workspace| workspace.shown)
+        .expect("a workspace shown")
+        .id
+        .0
+}
+
+/// A window's activation that shows its workspace, hidden, while its output shows an unnamed
+/// empty workspace, which the layout then drops: with no command, no window opened or closed and
+/// no output changed, the build after it compares the workspace each output shows, and tells the
+/// window's workspace shown and the empty one removed, reading the one workspace left, the
+/// oracle folding beside (ADR-0182).
+#[test]
+fn an_activation_that_hides_an_empty_unnamed_workspace_tells_it_removed() {
+    let mut compositor = crate::manual_compositor();
+    compositor.watch_events();
+    let mut folded = Folded::default();
+    let mut outputs = Vec::new();
+    fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    let mut client = Client::connect(&mut compositor);
+    let start = compositor.now();
+    let window = crate::open_and_commit(&mut compositor, &mut client, RED);
+    crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 1));
+    client.bind_keyboard(&mut compositor);
+    // Asked while the window has the keyboard, used once its workspace is hidden.
+    let token = client.request_token(&mut compositor, Some(client.enter_serial()), Some(window));
+    fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    let windows = shown_workspace(&compositor, crate::OUTPUT);
+
+    // "two" made and shown, then named no more: unnamed and empty, kept while it is shown.
+    for command in [
+        Command::FocusWorkspace("two".to_owned()),
+        Command::RemoveWorkspace("two".to_owned()),
+    ] {
+        compositor
+            .command(crate::owner(), command)
+            .expect("the command applies");
+    }
+    crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 2));
+    let hidden = fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    let empty = shown_workspace(&compositor, crate::OUTPUT);
+    assert_eq!(
+        workspace_events(&hidden),
+        [
+            ("workspace_changed", windows, Some((None, 1, false))),
+            ("workspace_added", empty, Some((None, 1, true))),
+        ],
+        "{hidden:?}"
+    );
+
+    let read = (
+        compositor.workspaces_described_for_events(),
+        compositor.workspace_window_ids_copied_for_events(),
+    );
+    client.activate(&token, window);
+    client.roundtrip(&mut compositor);
+    crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 3));
+    let activated = fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    assert_eq!(
+        workspace_events(&activated),
+        [
+            ("workspace_changed", windows, Some((None, 1, true))),
+            ("workspace_removed", empty, None),
+        ],
+        "{activated:?}"
+    );
+    assert_eq!(
+        (
+            compositor.workspaces_described_for_events(),
+            compositor.workspace_window_ids_copied_for_events(),
+        ),
+        (read.0 + 1, read.1 + 1),
+        "the one workspace left read once, its window's id copied"
+    );
+}
+
+/// How [`a_workspace_shown_emptied_and_hidden_within_one_build_is_told_removed`] empties the
+/// workspace it shows.
+#[derive(Debug, Clone, Copy)]
+enum Emptied {
+    /// Its window's client closes the window.
+    Closed,
+    /// The window moves to a special workspace.
+    MovedAside,
+    /// The window moves to the workspace another output shows.
+    MovedToOutput,
+    /// The window moves to a workspace named "two", which the move makes.
+    MovedToWorkspace,
+}
+
+/// Within one build, an unnamed workspace not shown is shown by a window's focus, emptied by
+/// that window's close or move, then hidden again by another window's focus, its output showing
+/// again the workspace the last build told: the layout drops it, and the build tells it removed,
+/// though the workspace each output shows did not change. What empties it marks the workspaces:
+/// the close, on a workspace its output was not told to show, and each move. The oracle checks
+/// one build a step, so that its random cases never reach this.
+#[test]
+fn a_workspace_shown_emptied_and_hidden_within_one_build_is_told_removed() {
+    for emptied_by in [
+        Emptied::Closed,
+        Emptied::MovedAside,
+        Emptied::MovedToOutput,
+        Emptied::MovedToWorkspace,
+    ] {
+        let mut compositor = crate::manual_compositor();
+        compositor.watch_events();
+        let second_output = compositor
+            .add_output(OWNER_SEAT, OutputMode::default())
+            .expect("a second output");
+        let mut folded = Folded::default();
+        let mut outputs = Vec::new();
+        fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+        let mut client = Client::connect(&mut compositor);
+        let start = compositor.now();
+        let emptied = crate::open_and_commit(&mut compositor, &mut client, RED);
+        crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 1));
+        let opened = fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+        let emptied_id = opened_window(&opened);
+        let unnamed = shown_workspace(&compositor, crate::OUTPUT);
+        let shown = Command::FocusWorkspace("one".to_owned());
+        compositor
+            .command(crate::owner(), shown)
+            .expect("one shown");
+        crate::open_and_commit(&mut compositor, &mut client, crate::BLUE);
+        crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 2));
+        let opened = fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+        let staying_id = opened_window(&opened);
+        assert_ne!(shown_workspace(&compositor, crate::OUTPUT), unnamed);
+
+        compositor
+            .command(crate::owner(), Command::FocusWindow(emptied_id))
+            .expect("the unnamed workspace shown");
+        let moved = match emptied_by {
+            Emptied::Closed => None,
+            Emptied::MovedAside => Some(Command::MoveWindowToSpecial {
+                window: None,
+                special: "aside".to_owned(),
+            }),
+            Emptied::MovedToOutput => Some(Command::MoveWindowToOutput {
+                window: None,
+                output: second_output,
+            }),
+            Emptied::MovedToWorkspace => Some(Command::MoveWindowToWorkspace {
+                window: None,
+                workspace: "two".to_owned(),
+            }),
+        };
+        match moved {
+            Some(command) => {
+                if let Err(refusal) = compositor.command(crate::owner(), command) {
+                    panic!("{emptied_by:?}: {refusal}");
+                }
+            }
+            None => {
+                client.close(emptied);
+                client.roundtrip(&mut compositor);
+            }
+        }
+        compositor
+            .command(crate::owner(), Command::FocusWindow(staying_id))
+            .expect("one shown again");
+        crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 3));
+        let told = fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+        let removed: Vec<_> = workspace_events(&told)
+            .into_iter()
+            .filter(|(kind, _, _)| *kind == "workspace_removed")
+            .collect();
+        assert_eq!(
+            removed,
+            [("workspace_removed", unnamed, None)],
+            "{emptied_by:?}: {told:?}"
+        );
+    }
+}
+
+/// Within one build, a focus by a name the seat has no workspace of makes one and shows it, and
+/// a window's focus shows again the workspace the last build told: the build tells the new one
+/// added, hidden, though the workspace each output shows did not change. The focus by name marks
+/// the workspaces.
+#[test]
+fn a_workspace_made_and_hidden_within_one_build_is_told_added() {
+    let mut compositor = crate::manual_compositor();
+    compositor.watch_events();
+    let mut folded = Folded::default();
+    let mut outputs = Vec::new();
+    fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    let mut client = Client::connect(&mut compositor);
+    let start = compositor.now();
+    crate::open_and_commit(&mut compositor, &mut client, RED);
+    crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 1));
+    let opened = fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    let window = opened_window(&opened);
+
+    let made = Command::FocusWorkspace("made".to_owned());
+    compositor
+        .command(crate::owner(), made)
+        .expect("made shown");
+    compositor
+        .command(crate::owner(), Command::FocusWindow(window))
+        .expect("the window's workspace shown again");
+    crate::advance_to(&mut compositor, &mut client, crate::boundary(start, 2));
+    let told = fold_and_compare(&mut compositor, &mut folded, &mut outputs);
+    let made = workspace_named(&compositor, crate::OUTPUT, Some("made"));
+    assert_eq!(
+        workspace_events(&told),
+        [(
+            "workspace_added",
+            made,
+            Some((Some("made".to_owned()), 1, false))
+        )],
+        "{told:?}"
+    );
 }

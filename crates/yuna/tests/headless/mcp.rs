@@ -1491,7 +1491,8 @@ fn a_title_changed_1500_times_in_a_round_is_one_event() {
 fn a_cursor_older_than_the_log_is_told_what_it_missed() {
     let mut mcp = Mcp::new(ClockMode::Manual);
     let seat = mcp.seat();
-    // Each output added, then removed: 2,000 events, besides the seat's first output.
+    // Each output added with its workspace, then removed with it: 4,000 events, besides the
+    // seat's first output and its workspace.
     for _ in 0..1_000 {
         let created = mcp.call(
             "outputs",
@@ -1506,7 +1507,7 @@ fn a_cursor_older_than_the_log_is_told_what_it_missed() {
         assert_eq!(removed["isError"], json!(false), "{removed}");
     }
     let newest = cursor(&mut mcp, seat);
-    assert!(newest >= 2_001, "{newest}");
+    assert_eq!(newest, 4_002);
     let old = events(&mut mcp, json!({"seat": seat, "after": 0}));
     let kept = yuna::mcp::MAX_EVENTS as u64;
     assert_eq!(old["missed"], json!(newest - kept), "{}", old["missed"]);
@@ -1520,7 +1521,15 @@ fn a_cursor_older_than_the_log_is_told_what_it_missed() {
     );
     assert_eq!(on["missed"], json!(0));
     assert_eq!(seqs(&on)[0], numbers[numbers.len() - 1] + 1);
-    assert_eq!(kinds(&on)[0..2], ["output_added", "output_removed"]);
+    assert_eq!(
+        kinds(&on)[0..4],
+        [
+            "output_added",
+            "workspace_added",
+            "output_removed",
+            "workspace_removed"
+        ]
+    );
 }
 
 /// A waiting `events` call fails when its seat closes, rather than wait out its time; one that

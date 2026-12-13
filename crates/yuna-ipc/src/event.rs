@@ -14,24 +14,34 @@ pub const MAX_EVENT_TEXT: usize = 512;
 /// The compositor marks what changes where it changes, and builds events from its marks once a
 /// round, and when a reader asks. A build compares each fact marked with what it last told, so
 /// that a fact changed and changed back tells nothing, and one changed a thousand times tells one
-/// event with its last value: a window is told at most once a build for each kind. A window
-/// opened and closed between two builds is told opened, then closed; an output added and removed
-/// between two builds is not told.
+/// event with its last value: a window is told at most once a build for each kind, a workspace
+/// once a build. A window opened and closed between two builds is told opened, then closed; an
+/// output, or a workspace, added and removed between two builds is not told.
 ///
 /// A build gives its events in this order: outputs added and changed, in the order they were
-/// created, then outputs removed, by id; then window by window, by id: opened, changed, placed,
-/// state changed, unresponsive or responsive, and, for a window opened since the last build and
-/// closed already, closed; then the windows closed that an earlier build told opened, by id; then
-/// the focus, by seat; then the clients that left and the refusals of connections, in the order
-/// they came.
+/// created, then outputs removed, by id; then workspaces added and changed, output by output in
+/// the order the outputs were created, each output's in the order the reads list them, then
+/// workspaces removed, by id; then window by window, by id: opened, changed, placed, state
+/// changed, unresponsive or responsive, and, for a window opened since the last build and closed
+/// already, closed; then the windows closed that an earlier build told opened, by id; then the
+/// focus, by seat; then the clients that left and the refusals of connections, in the order they
+/// came. So a workspace's output is told added before the workspace, and a workspace that leaves
+/// an output removed is told changed, or removed, after that output.
+///
+/// The workspaces told are those the compositor's reads list: each output's own, in its seat. A
+/// special workspace, shown over an output or not, and one without an output, which a seat
+/// without an output keeps, are not told; a window's [`Event::WindowPlaced`] may name one.
 ///
 /// A window told opened is tiled, not fullscreen, not minimised and answering, until an event
 /// says otherwise: one that opens floating, fullscreen or minimised is told
 /// [`Event::WindowStateChanged`] in the build that tells it opened. Folded in this order, the
 /// events give what the compositor's reads give of each window's application id, title, pid,
-/// shell, output, workspace, place and states, of each seat's focus, and which outputs exist;
-/// an output's mode is read again on `OutputChanged`, and a drawn rectangle is read alone
+/// shell, output, workspace, place and states, of each seat's focus, which outputs exist, and
+/// which workspaces exist, each with its name, its output and whether that output shows it, and,
+/// with the windows' workspaces, which windows it holds; an output's mode is read again on
+/// `OutputChanged`, and a drawn rectangle is read alone
 /// ([ADR-0182](../../../docs/adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)).
+/// The order the reads list an output's workspaces in, and a workspace's windows, is not told.
 ///
 /// Plain data, with no wire format: Hollow's is decided with its interface (Stage 2c). It is
 /// `#[non_exhaustive]`, so that a kind added is not a break for the programs that match on it:
@@ -154,6 +164,48 @@ pub enum Event {
         /// Its id.
         output: OutputId,
     },
+    /// A workspace came to be listed, at its output: added by name
+    /// ([`Command::AddWorkspace`](crate::Command::AddWorkspace)); made by a focus or a window's
+    /// move to a name the seat had no workspace of
+    /// ([`Command::FocusWorkspace`](crate::Command::FocusWorkspace),
+    /// [`Command::MoveWindowToWorkspace`](crate::Command::MoveWindowToWorkspace)); made by the
+    /// compositor for an output that has none; or brought to an output of a seat that had none,
+    /// among them the unnamed workspace a window opened there takes.
+    WorkspaceAdded {
+        /// The seat whose output holds it.
+        seat: SeatId,
+        /// Its id, never reused, which the workspace keeps for its life, named or not and on
+        /// whichever output: what [`Event::WindowPlaced`] names it by.
+        workspace_id: WorkspaceId,
+        /// Its name, cut to [`MAX_EVENT_TEXT`]; none for an unnamed workspace.
+        name: Option<String>,
+        /// The output it is on.
+        output: OutputId,
+        /// Whether its output shows it, a special workspace shown over it or not.
+        shown: bool,
+    },
+    /// Its name, its output or whether its output shows it changed, however often since the last
+    /// build: all three as they are now.
+    WorkspaceChanged {
+        /// The seat whose output holds it.
+        seat: SeatId,
+        /// The workspace.
+        workspace_id: WorkspaceId,
+        /// Its name now, cut to [`MAX_EVENT_TEXT`]; none for an unnamed workspace.
+        name: Option<String>,
+        /// The output it is on now.
+        output: OutputId,
+        /// Whether its output shows it now.
+        shown: bool,
+    },
+    /// A workspace is listed no more: unnamed and empty, its output showing another, it went; or
+    /// its seat was left without an output, as a seat removed is.
+    WorkspaceRemoved {
+        /// The seat whose output held it.
+        seat: SeatId,
+        /// The workspace.
+        workspace_id: WorkspaceId,
+    },
     /// A Wayland connection of the seat ended: closed, or for a protocol error.
     ClientLeft {
         /// The seat it belonged to.
@@ -196,6 +248,9 @@ impl Event {
             | Event::OutputAdded { seat, .. }
             | Event::OutputChanged { seat, .. }
             | Event::OutputRemoved { seat, .. }
+            | Event::WorkspaceAdded { seat, .. }
+            | Event::WorkspaceChanged { seat, .. }
+            | Event::WorkspaceRemoved { seat, .. }
             | Event::ClientLeft { seat, .. }
             | Event::ClientRefused { seat, .. } => seat,
         }
@@ -277,6 +332,24 @@ mod tests {
             Event::OutputAdded { seat, output },
             Event::OutputChanged { seat, output },
             Event::OutputRemoved { seat, output },
+            Event::WorkspaceAdded {
+                seat,
+                workspace_id: WorkspaceId(6),
+                name: Some("web".to_owned()),
+                output,
+                shown: true,
+            },
+            Event::WorkspaceChanged {
+                seat,
+                workspace_id: WorkspaceId(6),
+                name: None,
+                output,
+                shown: false,
+            },
+            Event::WorkspaceRemoved {
+                seat,
+                workspace_id: WorkspaceId(6),
+            },
             Event::ClientLeft {
                 seat,
                 client: 3,

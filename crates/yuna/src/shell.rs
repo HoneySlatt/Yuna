@@ -705,7 +705,7 @@ impl State {
             .awaits_opening(window)
             .then(|| self.toplevels.get(&root.id()).map(|t| self.window_facts(t)))
             .flatten();
-        self.events.window_closed(window, facts);
+        self.events.window_closed(window, facts, &self.layout);
         if let Some(output) = shown_on {
             self.leave_output(root, output);
         }

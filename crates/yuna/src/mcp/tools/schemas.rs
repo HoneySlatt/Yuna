@@ -297,7 +297,8 @@ pub fn definitions() -> Value {
                 what windows gives of each window but its rect, motion_ends_ns and colours, \
                 which windows alone gives: one told opened is tiled, not fullscreen, \
                 not minimised and answering until told otherwise, in the same build when it \
-                opens so. Kinds: window_opened \
+                opens so; and what workspaces gives of each workspace, its windows from \
+                window_placed, but the order of the lists. Kinds: window_opened \
                 (window, app_id, title, pid, shell); window_closed (window); window_changed \
                 (window, title, app_id: either changed, however often since the last build); \
                 window_placed (window, output, workspace_id, workspace, place: where it rests in \
@@ -320,12 +321,16 @@ pub fn definitions() -> Value {
                 wait for such a refusal, and are not told if none comes); \
                 output_added and output_changed (output, description: the output as outputs \
                 gives it when the event was recorded, null if it was gone); output_removed \
-                (output). With after, a seq of the seat's or a \
+                (output); workspace_added and workspace_changed (workspace_id, name, output, \
+                shown: a workspace came to an output of the seat, or any of the three changed, \
+                all as they are now, told once a build; a special workspace, which workspaces \
+                does not list, is never told); workspace_removed (workspace_id). With after, a \
+                seq of the seat's or a \
                 reply's next, gives the events after it, only kinds when given, at most 256 a \
                 reply; an after past the seat's newest event is refused. next is the cursor to \
                 give next, the seat's newest event when no more wait, and missed how many \
                 events of the seat after the cursor its log, which keeps its last 1024, \
-                dropped: read windows again then, a page at a time. Without after, no past event: the reply's \
+                dropped: read windows, a page at a time, and workspaces again then. Without after, no past event: the reply's \
                 next reads what comes. With wait_ms, waits up to that long, on real time \
                 whatever the clock, for a first event that matches, and answers once the round \
                 that recorded it ends, or at once when the log dropped events after the \

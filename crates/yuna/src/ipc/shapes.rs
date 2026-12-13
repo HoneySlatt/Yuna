@@ -866,6 +866,27 @@ pub(crate) fn event_fields(
             json!({ "output": output.0, "description": description.map(output_json) })
         }
         Event::OutputRemoved { output, .. } => json!({ "output": output.0 }),
+        // `workspace_id`, as `window_placed` and `windows` name a workspace's id: their
+        // `workspace` is its name.
+        Event::WorkspaceAdded {
+            workspace_id,
+            name,
+            output,
+            shown,
+            ..
+        }
+        | Event::WorkspaceChanged {
+            workspace_id,
+            name,
+            output,
+            shown,
+            ..
+        } => json!({
+            "workspace_id": workspace_id.0, "name": name, "output": output.0, "shown": shown,
+        }),
+        Event::WorkspaceRemoved { workspace_id, .. } => {
+            json!({ "workspace_id": workspace_id.0 })
+        }
         _ => json!({}),
     }
 }
@@ -1021,6 +1042,16 @@ mod tests {
             Ok(Asked::Subscribe(Some(vec![
                 Kind::WindowOpened,
                 Kind::OutputAdded
+            ])))
+        );
+        assert_eq!(
+            read(
+                r#"{"kind":"subscribe","kinds":["workspace_added","workspace_changed","workspace_removed"]}"#
+            ),
+            Ok(Asked::Subscribe(Some(vec![
+                Kind::WorkspaceAdded,
+                Kind::WorkspaceChanged,
+                Kind::WorkspaceRemoved
             ])))
         );
         for line in [

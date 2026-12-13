@@ -8,7 +8,7 @@
 //! Each seat's log numbers its own events from 1
 //! ([ADR-0153](../../../../docs/adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)):
 //! an agent keeps one cursor for each seat, and a reply's `missed` is exact. A reader told it
-//! missed events reads `windows` again.
+//! missed events reads `windows` and `workspaces` again.
 //!
 //! The server records the compositor's events once a round, and before it answers an `events`
 //! call (`Server::record_events`); the compositor builds them from what changed alone, so that a

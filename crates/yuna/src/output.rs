@@ -405,7 +405,7 @@ impl State {
             .map_err(|e| Refusal::OutputRefusedByLayout(Box::new(refusal(e))))?;
         // Taken once the layout holds it: an output refused before spends no id.
         self.take_output_id();
-        self.events.output_changed(id);
+        self.events.output_added_or_removed(id);
         let rect = self.layout.output_rect(id).map_err(refusal)?;
         let output = Output::new(
             format!("HEADLESS-{}", id.0),
@@ -705,7 +705,7 @@ impl State {
         if let Err(error) = self.layout.remove_output(id) {
             tracing::error!(error = %refusal(error), output = id.0, "the layout has no such output");
         }
-        self.events.output_changed(id);
+        self.events.output_added_or_removed(id);
         let leaving: Vec<WlSurface> = self
             .toplevels
             .values()

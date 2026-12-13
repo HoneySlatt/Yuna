@@ -395,6 +395,32 @@ fn facts(window: &Value) -> Value {
     Value::Object(facts)
 }
 
+/// A workspace's facts the events tell, as the oracle compares them: its id, name, output and
+/// whether it is shown; the windows it holds are compared from the windows' own `workspace_id`.
+fn workspace_facts(id: &Value, name: &Value, output: &Value, shown: &Value) -> Value {
+    json!({ "id": id, "name": name, "output": output, "shown": shown })
+}
+
+/// Each workspace of `outputs`, a list of `workspaces`' outputs, with its facts, by id.
+fn workspaces_by_id(outputs: &[Value]) -> Result<BTreeMap<u64, Value>, String> {
+    let mut workspaces = BTreeMap::new();
+    for output in outputs {
+        for workspace in output["workspaces"].as_array().ok_or("no workspaces")? {
+            let id = workspace["id"].as_u64().ok_or("no id")?;
+            let facts = workspace_facts(
+                &workspace["id"],
+                &workspace["name"],
+                &output["output"],
+                &workspace["shown"],
+            );
+            if workspaces.insert(id, facts).is_some() {
+                return Err(format!("workspace {id} listed twice"));
+            }
+        }
+    }
+    Ok(workspaces)
+}
+
 /// What a subscriber read, folded (ADR-0182's oracle on the wire): its state, its pages, and the
 /// events after them. A window told opened is tiled, not fullscreen, not minimised and answering,
 /// and rests nowhere, until an event says otherwise.
@@ -405,6 +431,8 @@ struct Fold {
     /// The log's position of its last state, then of its last event.
     seq: u64,
     outputs: BTreeMap<u64, Value>,
+    /// Each workspace's facts ([`workspace_facts`]), by id.
+    workspaces: BTreeMap<u64, Value>,
     focused: Option<u64>,
     windows: BTreeMap<u64, Value>,
     /// The windows its states and pages held, never to be told opened.
@@ -444,6 +472,8 @@ impl Fold {
                     .iter()
                     .map(|output| (output["id"].as_u64().unwrap_or(0), output.clone()))
                     .collect();
+                self.workspaces =
+                    workspaces_by_id(message["workspaces"].as_array().ok_or("no workspaces")?)?;
                 self.focused = message["focused"].as_u64();
                 self.windows.clear();
                 self.add_windows(message)?;
@@ -533,6 +563,37 @@ impl Fold {
                     .remove(&output)
                     .ok_or_else(|| format!("output {output} removed, never told"))?;
             }
+            "workspace_added" | "workspace_changed" => {
+                let id = message["workspace_id"].as_u64().ok_or("no workspace_id")?;
+                if !self
+                    .outputs
+                    .contains_key(&message["output"].as_u64().unwrap_or(0))
+                {
+                    return Err(format!("workspace {id} on an output never told"));
+                }
+                let facts = workspace_facts(
+                    &message["workspace_id"],
+                    &message["name"],
+                    &message["output"],
+                    &message["shown"],
+                );
+                let before = self.workspaces.insert(id, facts);
+                match (kind, before) {
+                    ("workspace_added", Some(_)) => {
+                        return Err(format!("workspace {id} added twice"));
+                    }
+                    ("workspace_changed", None) => {
+                        return Err(format!("workspace {id} changed, never told"));
+                    }
+                    _ => {}
+                }
+            }
+            "workspace_removed" => {
+                let id = message["workspace_id"].as_u64().ok_or("no workspace_id")?;
+                self.workspaces
+                    .remove(&id)
+                    .ok_or_else(|| format!("workspace {id} removed, never told"))?;
+            }
             "client_left" | "client_refused" => {}
             other => return Err(format!("a kind the oracle does not know: {other}")),
         }
@@ -561,8 +622,10 @@ impl Fold {
     }
 
     /// Compares what it folded with `reads`: every output, the focus, every window's facts, and
-    /// each workspace's windows and name. A workspace without windows, and which is shown, no
-    /// event tells (ADR-0182's events tell windows and outputs): they are not compared.
+    /// the whole of `workspaces`: each workspace's id, name, output and whether it is shown, and
+    /// the windows it holds, which the folded windows' `workspace_id` give. The order of an
+    /// output's workspaces, and of a workspace's windows, is the reads' alone: the lists are
+    /// compared in no order.
     fn compare(&self, reads: &Reads) -> Result<(), String> {
         if !self.synced {
             return Err("not synced".to_owned());
@@ -595,19 +658,32 @@ impl Fold {
                 self.windows
             ));
         }
+        let workspaces = workspaces_by_id(&reads.workspaces)?;
+        if workspaces != self.workspaces {
+            return Err(format!(
+                "workspaces read {workspaces:#?}, folded {:#?}",
+                self.workspaces
+            ));
+        }
         for output in &reads.workspaces {
             for workspace in output["workspaces"].as_array().into_iter().flatten() {
-                for id in workspace["windows"].as_array().into_iter().flatten() {
-                    let id = id.as_u64().unwrap_or(0);
-                    let folded = self
-                        .windows
-                        .get(&id)
-                        .ok_or_else(|| format!("window {id} of a workspace never folded"))?;
-                    if folded["workspace_id"] != workspace["id"]
-                        || folded["workspace"] != workspace["name"]
-                    {
-                        return Err(format!("window {id} folded {folded}, in {workspace}"));
-                    }
+                let read: BTreeSet<u64> = workspace["windows"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .collect();
+                let folded: BTreeSet<u64> = self
+                    .windows
+                    .iter()
+                    .filter(|(_, window)| window["workspace_id"] == workspace["id"])
+                    .map(|(&id, _)| id)
+                    .collect();
+                if read != folded {
+                    return Err(format!(
+                        "workspace {} holds {read:?}, folded {folded:?}",
+                        workspace["id"]
+                    ));
                 }
             }
         }
@@ -670,6 +746,10 @@ enum Order {
     Minimise(usize),
     Focus(usize),
     AddWorkspace(u8),
+    /// The workspace of this number shown, made if it is not there.
+    FocusWorkspace(u8),
+    /// The workspace of this number named no more.
+    RemoveWorkspace(u8),
     MoveToWorkspace(usize, u8),
     AddOutput,
     ConfigureOutput(usize, u16),
@@ -739,6 +819,12 @@ impl Run {
             }
             Order::AddWorkspace(name) => {
                 json!({ "kind": "add_workspace", "name": format!("w{name}") })
+            }
+            Order::FocusWorkspace(name) => {
+                json!({ "kind": "focus_workspace", "name": format!("w{name}") })
+            }
+            Order::RemoveWorkspace(name) => {
+                json!({ "kind": "remove_workspace", "name": format!("w{name}") })
             }
             Order::MoveToWorkspace(window, name) => json!({
                 "kind": "move_window_to_workspace", "window": self.window(window)?,
@@ -855,8 +941,9 @@ impl Run {
 /// `outputs`, `workspaces`, `focused` and `windows` read on another connection, after each of:
 /// windows opened, retitled, floated, made fullscreen and back, minimised and restored, moved to
 /// a workspace and to another output, closed, and opened and closed within one round; an output
-/// added, configured and removed, its windows moved back. A second subscriber, joining once
-/// windows exist, is never told them opened, and folds alike.
+/// added, configured and removed, its windows and workspaces moved back; a workspace added,
+/// shown, named no more, and gone once hidden empty. A second subscriber, joining once windows
+/// exist, is never told them opened, and folds alike.
 #[test]
 fn a_subscription_folds_into_the_reads() {
     let mut run = Run::new("written");
@@ -882,6 +969,9 @@ fn a_subscription_folds_into_the_reads() {
             Step::Command(Order::MoveToWorkspace(0, 2)),
             Step::Command(Order::ConfigureOutput(1, 30)),
             Step::Command(Order::RemoveOutput(1)),
+            Step::Command(Order::FocusWorkspace(3)),
+            Step::Command(Order::RemoveWorkspace(3)),
+            Step::Command(Order::FocusWorkspace(2)),
             Step::Open(3),
             Step::Close(0),
             Step::OpenAndClose,
@@ -905,6 +995,9 @@ fn a_subscription_folds_into_the_reads() {
         "output_added",
         "output_changed",
         "output_removed",
+        "workspace_added",
+        "workspace_changed",
+        "workspace_removed",
     ] {
         assert!(told.contains(kind), "{kind} never told: {told:?}");
     }
@@ -931,6 +1024,8 @@ fn order() -> impl Strategy<Value = Order> {
         window.clone().prop_map(Order::Minimise),
         window.clone().prop_map(Order::Focus),
         (0_u8..2).prop_map(Order::AddWorkspace),
+        (0_u8..2).prop_map(Order::FocusWorkspace),
+        (0_u8..2).prop_map(Order::RemoveWorkspace),
         (window.clone(), 0_u8..2).prop_map(|(window, name)| Order::MoveToWorkspace(window, name)),
         Just(Order::AddOutput),
         (output.clone(), prop::sample::select(vec![30_u16, 60, 75]))

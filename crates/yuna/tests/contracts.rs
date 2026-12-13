@@ -391,6 +391,24 @@ fn every_message_of_a_subscription_is_held() {
         Event::OutputAdded { seat, output },
         Event::OutputRemoved { seat, output },
         Event::OutputChanged { seat, output },
+        Event::WorkspaceAdded {
+            seat,
+            workspace_id: WorkspaceId(3),
+            name: Some("code".to_owned()),
+            output: OutputId(1),
+            shown: true,
+        },
+        Event::WorkspaceChanged {
+            seat,
+            workspace_id: WorkspaceId(3),
+            name: None,
+            output,
+            shown: false,
+        },
+        Event::WorkspaceRemoved {
+            seat,
+            workspace_id: WorkspaceId(3),
+        },
     ];
     let described = OutputDescription {
         id: output,

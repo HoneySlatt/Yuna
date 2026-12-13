@@ -72,12 +72,12 @@
 //! and a peer gone later is found when a write fails.
 //!
 //! **Events are built while one subscribes.** The first subscriber has the compositor watch its
-//! events (`Compositor::watch_events`), and the build that tells every window and output there is
-//! then is dropped: no reader has a cursor before it. Each round's end, the server logs what the
-//! compositor built in its seat's log ([`EventLog`]); when the last subscriber leaves, it stops
-//! watching (`Compositor::unwatch_events`), and nothing is marked or built, and it forgets the
-//! events the log kept ([`EventLog::forget_kept`]), its numbering kept. No cursor reads them any
-//! more: a new subscriber's starts at its state, at the log's newest event.
+//! events (`Compositor::watch_events`), and the build that tells every window, output and workspace
+//! there is then is dropped: no reader has a cursor before it. Each round's end, the server logs
+//! what the compositor built in its seat's log ([`EventLog`]); when the last subscriber leaves, it
+//! stops watching (`Compositor::unwatch_events`), and nothing is marked or built, and it forgets
+//! the events the log kept ([`EventLog::forget_kept`]), its numbering kept. No cursor reads them
+//! any more: a new subscriber's starts at its state, at the log's newest event.
 //!
 //! **Its file.** [`Server::listen`] is called once the seat's Wayland socket is bound, so that
 //! this Yuna holds `wayland-N.lock`: a socket file a killed Yuna left at `yuna-N` is then its to
@@ -658,8 +658,8 @@ impl Server {
             if !self.watching {
                 self.watching = true;
                 compositor.watch_events();
-                // The build that tells every window and output there is: no subscriber has a
-                // cursor before it, and the state tells them.
+                // The build that tells every window, output and workspace there is: no
+                // subscriber has a cursor before it, and the state tells them.
                 let _ = compositor.take_events();
             }
             // Its state is sent once this round's events are logged (`serve`).

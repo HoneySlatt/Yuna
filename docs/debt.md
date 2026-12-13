@@ -559,11 +559,19 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 
 ## The IPC socket
 
-- No event tells a workspace added, removed, renamed or shown: a subscriber reads `workspaces`
-  again for them. ADR-0182's fold holds for windows, outputs and the focus, and for each window's
-  workspace, by id and name; the workspaces that hold no window, and which one is shown, are not
-  folded (`tests/headless/socket/subscription.rs` compares the rest). Kept until the owner
-  decides, at M2.6c's review: events for the workspaces, or the rule written down in ADR-0182.
+- No event tells where a workspace stands in its output's list, nor where a window stands in its
+  workspace: the oracles compare both as sets (`events.rs`). Kept: telling a position would tell
+  again every workspace after one removed; paid if a reader needs the order, with Hollow's
+  interface (Stage 2c).
+- The number of workspaces has no bound: an agent may add them without end, by name, each one
+  more entry in what the events told and one more read at each build that compares them. Kept:
+  no bound is decided (ADR-0131 bounds a name's bytes alone); bounded with the configuration's
+  workspaces (Stage 2b).
+- A build that compares the workspaces reads every output's (`Layout::workspaces`), each
+  workspace's windows' ids copied and unused, however few changed: after a command that may add,
+  rename or empty one, an output added or removed, a window closed on an unnamed workspace not
+  last told shown, or an output that shows another (`events.rs`). Kept: the layout gives no
+  lighter read; one comes with the layout's work at M2.13.
 - A subscription's state and pages wait until no arrangement is pending (`ipc/server.rs`): a
   seat with no output never arranges, so its subscriber gets no state until an output comes, and
   a client that changes the layout after every refresh holds it back as long. Kept: an agent's

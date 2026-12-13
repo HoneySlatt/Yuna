@@ -343,7 +343,26 @@
         "hdr": "PG32UCDM",
         "logical": { "x": 2560.0, "y": 0.0, "width": 1706.6666666666667, "height": 960.0 }
       }
-    }
+    },
+    {
+      "seq": 42,
+      "time_ns": 1500000000,
+      "kind": "workspace_added",
+      "workspace_id": 3,
+      "name": "code",
+      "output": 1,
+      "shown": true
+    },
+    {
+      "seq": 42,
+      "time_ns": 1500000000,
+      "kind": "workspace_changed",
+      "workspace_id": 3,
+      "name": "code",
+      "output": 2,
+      "shown": false
+    },
+    { "seq": 42, "time_ns": 1500000000, "kind": "workspace_removed", "workspace_id": 3 }
   ],
   "refusals": [
     { "refused": { "reason": "unknown_seat", "seat": 3, "message": "no seat 3" } },
