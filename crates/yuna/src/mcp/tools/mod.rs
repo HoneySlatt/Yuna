@@ -29,9 +29,10 @@ pub use arguments::{
 };
 pub use results::{
     ClipboardData, CopiedCapture, ToolResult, capture_json, clipboard_json, containment_name,
-    events_json, frames_json, log_json, output_json, pointer_json, program_json, rest_json,
-    window_json, workspace_json,
+    events_json, frames_json, log_json, pointer_json, program_json, rest_json, window_json,
 };
+// An output's shape is the IPC socket's (ADR-0180), as a window's and a workspace's are.
+pub(crate) use crate::ipc::output_json;
 pub use schemas::definitions;
 
 /// The longest a call may wait: under the 60 s at which Codex gives up on a call by default
@@ -73,7 +74,7 @@ pub const MAX_LOG_READ: u64 = 1 << 20;
 pub const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
 
 /// The most bytes of text `clipboard set` takes: 256 KiB, a quarter of a request's line
-/// ([`MAX_LINE`](super::stdio::MAX_LINE)), so that any text but control characters fits it once
+/// ([`MAX_LINE`](crate::ipc::MAX_LINE)), so that any text but control characters fits it once
 /// escaped as JSON. A client that escapes all but ASCII writes a character of 2 or 3 bytes as
 /// `\uXXXX`, 6 bytes, and one of 4 bytes as two of them, 12: three times its length at most.
 pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 256 << 10;

@@ -34,10 +34,12 @@ mod real;
 
 #[path = "../common/application_environment.rs"]
 mod application_environment;
+// The socket's stories (`socket.rs`) run `yuna --headless` with these too: a file is loaded once
+// in a test binary.
 #[path = "../common/dies_with_test.rs"]
-mod dies_with_test;
+pub(crate) mod dies_with_test;
 #[path = "../common/yuna_run.rs"]
-mod yuna_run;
+pub(crate) mod yuna_run;
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;

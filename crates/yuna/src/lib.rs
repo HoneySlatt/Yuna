@@ -12,14 +12,15 @@
 //! ([ADR-0118](../../../docs/adr/0118-frames-presentation-times-and-the-clock.md)).
 //!
 //! **Threads.** Everything the compositor holds runs on one thread, the *state thread*: the
-//! thread that made it, which runs its event loop, and in `yuna mcp` the server. It never waits
-//! on a client, a program's pipe or an X server: each source only notes what came, and the loop
-//! reads it when it is ready. Beside it run one X11 window manager for each running Xwayland, on
-//! a thread of its own (`yuna-x11-<seat>`, `xwayland/manager/`), which waits on X11 so that the
-//! loop never does; and, in `yuna mcp`, the threads that encode captures (`yuna-capture`,
-//! `mcp/captures.rs`). A panic of the state thread is fatal; one of another thread ends that
-//! thread's work alone (`fatal.rs`). Every thread starts through one spawner, and the table of
-//! tasks in `tasks.rs` gives each its owner, its inbox, its stop and its failure.
+//! thread that made it, which runs its event loop, in `yuna mcp` the server, and in `yuna
+//! --headless` the IPC socket's server (`ipc/`). It never waits on a client, a program's pipe or
+//! an X server: each source only notes what came, and the loop reads it when it is ready. Beside
+//! it run one X11 window manager for each running Xwayland, on a thread of its own
+//! (`yuna-x11-<seat>`, `xwayland/manager/`), which waits on X11 so that the loop never does; and,
+//! in `yuna mcp`, the threads that encode captures (`yuna-capture`, `mcp/captures.rs`). A panic
+//! of the state thread is fatal; one of another thread ends that thread's work alone
+//! (`fatal.rs`). Every thread starts through one spawner, and the table of tasks in `tasks.rs`
+//! gives each its owner, its inbox, its stop and its failure.
 //!
 //! Each module has one job; `docs/ARCHITECTURE.md` lists them (*Modules*) and gives the flows
 //! across them.
@@ -38,6 +39,7 @@ mod events;
 mod frame_record;
 mod frames;
 mod input;
+pub mod ipc;
 mod keymap;
 pub mod mcp;
 mod output;
@@ -120,6 +122,8 @@ pub enum Error {
     Keyboard(String),
     /// The Wayland socket could not be created, most often because `XDG_RUNTIME_DIR` is unset.
     Socket(String),
+    /// The IPC socket could not be created beside the Wayland socket (`ipc/server.rs`).
+    IpcSocket(String),
     /// The event loop or the display failed.
     EventLoop(String),
     /// Only the manual clock can be advanced.
@@ -136,6 +140,7 @@ impl fmt::Display for Error {
             Error::Layout(reason) => write!(f, "layout: {reason}"),
             Error::Keyboard(reason) => write!(f, "keyboard: {reason}"),
             Error::Socket(reason) => write!(f, "Wayland socket: {reason}"),
+            Error::IpcSocket(reason) => write!(f, "IPC socket: {reason}"),
             Error::EventLoop(reason) => write!(f, "event loop: {reason}"),
             Error::NotManual => f.write_str("only the manual clock can be advanced"),
             Error::Refused(reason) => f.write_str(reason),

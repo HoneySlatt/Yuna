@@ -16,6 +16,8 @@
 mod application_environment;
 #[path = "common/folders.rs"]
 mod folders;
+#[path = "common/namespaces.rs"]
+mod namespaces;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -27,6 +29,8 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use namespaces::{REQUIRE_NAMESPACES, unshare_works};
 
 use application_environment::{application_environment, shell_variable};
 use folders::fresh_folder;
@@ -3301,10 +3305,6 @@ fn closing_a_seat_ends_its_program_and_its_child_naming_another_seat_in(mode: Mo
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
 
-/// The variable that turns every skip of namespace mode into a failure, as in `yuna-process`'s
-/// tests: CI sets it, after lifting Ubuntu's refusal of the namespaces.
-const REQUIRE_NAMESPACES: &str = "YUNA_REQUIRE_NAMESPACES";
-
 /// How long a test waits, at most, for the processes of a Yuna that was killed to end: generous,
 /// for a machine under load. None is a timed measurement.
 const GONE_BOUND: Duration = Duration::from_secs(20);
@@ -3912,42 +3912,6 @@ fn a_missing_yuna_init_fails_a_start_with_its_path_and_yuna_runs_on() {
         "{listed}"
     );
     assert!(status.success(), "{status}\n{}", yuna.log());
-}
-
-/// Skips what needs a user namespace, `why` printed; fails instead where [`REQUIRE_NAMESPACES`]
-/// is `1`.
-fn skip_namespaces(why: &str) {
-    assert!(
-        std::env::var_os(REQUIRE_NAMESPACES).is_none_or(|value| value != "1"),
-        "{REQUIRE_NAMESPACES}=1, but {why}"
-    );
-    eprintln!("skipped: {why}");
-}
-
-/// Whether `wrapper`, `unshare` and its options, runs `true`: a user namespace can be made here.
-/// When not, the test is skipped as [`skip_namespaces`] says.
-fn unshare_works(wrapper: &[std::ffi::OsString]) -> bool {
-    let (program, options) = wrapper.split_first().expect("unshare");
-    let ran = Command::new(program)
-        .args(options)
-        .arg("true")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output();
-    match ran {
-        Ok(output) if output.status.success() => true,
-        Ok(output) => {
-            skip_namespaces(&format!(
-                "{wrapper:?} true failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-            false
-        }
-        Err(error) => {
-            skip_namespaces(&format!("{wrapper:?} cannot run: {error}"));
-            false
-        }
-    }
 }
 
 /// A field of `/proc/<pid>/status`, such as `CapAmb`; none once it is gone.

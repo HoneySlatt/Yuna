@@ -20,7 +20,7 @@ use smithay::utils::{Physical, Rectangle};
 use wayland_server::backend::{ClientId, DisconnectReason};
 use wayland_server::{BindError, Display, ListeningSocket};
 use yuna_ipc::{Caller, Command, Done, Event, ProtocolError, Refusal};
-use yuna_layout::{Layout, OpenOptions};
+use yuna_layout::{Layout, OpenOptions, WorkspaceInfo};
 use yuna_motion::{Change, Drawn, Settings};
 use yuna_process::{has_exited, lineage_under_yuna};
 use yuna_types::{OutputId, PixelRect, Rect, SeatId, WindowId, WindowShell, WorkspaceId};
@@ -990,11 +990,17 @@ impl Compositor {
     }
 
     /// Runs until `stop` can be read, then returns: the program's loop. `stop` is the read end
-    /// of the pipe its signal handler writes to. After each round that woke, it logs its
-    /// [`Counters`] at the `debug` level, in one line whose message is `counters`; with
+    /// of the pipe its signal handler writes to. After each round, `between_rounds` serves what
+    /// came for a part outside the compositor, through its interface: `yuna --headless`'s IPC
+    /// socket ([`ipc::Server::serve`](crate::ipc::Server::serve)). After each round that woke, it
+    /// logs its [`Counters`] at the `debug` level, in one line whose message is `counters`; with
     /// [`Compositor::log_rest_each_second`], each second that woke it, its clients named by
     /// process and seat.
-    pub fn run_until(&mut self, stop: OwnedFd) -> Result<(), Error> {
+    pub fn run_until(
+        &mut self,
+        stop: OwnedFd,
+        mut between_rounds: impl FnMut(&mut Compositor),
+    ) -> Result<(), Error> {
         insert_source(
             &self.event_loop.handle(),
             Wake::of(Source::StopSignal),
@@ -1008,6 +1014,7 @@ impl Compositor {
         while !self.state.stop_requested {
             let wakeups = self.state.counters.wakeups;
             self.dispatch(None)?;
+            between_rounds(self);
             self.log_counters_after(wakeups);
             self.log_ended_rest_second(&|_| None);
         }
@@ -1252,6 +1259,19 @@ impl Compositor {
     /// Every output, in the order they were created.
     pub fn output_descriptions(&self) -> Vec<OutputDescription> {
         self.state.describe_outputs()
+    }
+
+    /// `seat`'s outputs, in the order they were created, each with its workspaces as the layout
+    /// lists them: what the IPC socket's and MCP's `workspaces` answer.
+    pub(crate) fn seat_workspaces(&self, seat: SeatId) -> Vec<(OutputId, Vec<WorkspaceInfo>)> {
+        self.output_descriptions()
+            .into_iter()
+            .filter(|output| output.seat == seat)
+            .map(|output| {
+                let workspaces = self.state.layout.workspaces(output.id).unwrap_or_default();
+                (output.id, workspaces)
+            })
+            .collect()
     }
 
     /// Every window the layout holds, all seats together, in the order they opened: where each

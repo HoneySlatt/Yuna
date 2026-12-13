@@ -14,7 +14,7 @@
 //! `clock` names it, `rest` when it is to name only that seat's, and an id of another seat's
 //! output, window or program is unknown there.
 //!
-//! Bounds: a line over [`stdio::MAX_LINE`] ends the connection; while more than
+//! Bounds: a line over [`MAX_LINE`] ends the connection; while more than
 //! [`MAX_QUEUED_OUTPUT`] of replies wait, because the client does not read them, no further
 //! request is answered and its input is not read, and the answer of a call that waited is held,
 //! as its result, until the client has read enough (`Server::answer_waited`): the replies
@@ -46,9 +46,10 @@
 //! - `captures.rs`: `capture`, and the encoders of its images;
 //! - `clock.rs`: `clock`.
 //!
-//! What they share: the protocol in `protocol.rs`, the framing in `stdio.rs`, the tools'
-//! schemas, arguments and results in `tools/`, the programs in `programs/`, the seats' events
-//! in `events.rs`, a capture's PNG in `image.rs`, the accessibility buses in `accessibility/`.
+//! What they share: the protocol in `protocol.rs`, the framing in `crate::ipc::lines`, which the
+//! IPC socket shares, the tools' schemas, arguments and results in `tools/`, the programs in
+//! `programs/`, the seats' events in `events.rs`, a capture's PNG in `image.rs`, the
+//! accessibility buses in `accessibility/`.
 
 mod accessibility;
 mod captures;
@@ -63,7 +64,6 @@ mod programs;
 mod protocol;
 mod seats;
 mod spawn;
-mod stdio;
 mod tools;
 mod waits;
 
@@ -82,6 +82,7 @@ use serde_json::{Value, json};
 use yuna_types::SeatId;
 
 use crate::compositor::Compositor;
+use crate::ipc::lines::{LineReader, LineTooLong, OutputQueue};
 use crate::output::OutputMode;
 use crate::rest::{Source, Wake, insert_source};
 use crate::state::OWNER_SEAT;
@@ -96,10 +97,10 @@ use programs::Programs;
 use protocol::{Call, Message, Revision, RpcError, Session};
 use seats::SeatClosing;
 use spawn::SpawnWait;
-use stdio::{LineReader, LineTooLong, OutputQueue};
 use tools::ToolResult;
 use waits::{EventWait, RestWait, WindowWait};
 
+pub use crate::ipc::MAX_LINE;
 pub use accessibility::{
     APP_DEADLINE, MAX_IN_FLIGHT, MAX_NODES, MAX_TEXT, REWALK_AFTER, REWALK_INTERVAL,
 };
@@ -114,7 +115,6 @@ pub use programs::{
     end_after_panic,
 };
 pub use protocol::{LEGACY_REVISION, MODERN_REVISION};
-pub use stdio::MAX_LINE;
 pub use tools::{
     DEFAULT_CLIPBOARD_BYTES, DEFAULT_LOG_READ, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES,
     MAX_LOG_READ, MAX_WAIT, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE,

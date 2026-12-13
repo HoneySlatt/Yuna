@@ -15,7 +15,9 @@
 //! ([`peer_pidfd`]), declared here by hand: no library of Yuna's gives it
 //! ([ADR-0156](../../../docs/adr/0156-a-clients-pidfd-at-accept-its-life-read-by-poll.md)).
 //! Polled without waiting once the peer's lineage is read ([`has_exited`]), it tells whether the
-//! peer had exited, so whether its pid could have been another process's while Yuna read.
+//! peer had exited, so whether its pid could have been another process's while Yuna read. Its
+//! user and its pid come through the same `getsockopt`, `SO_PEERCRED` ([`peer_credentials`]):
+//! rustix's reading of it fails for a peer the kernel gives no pid.
 
 #![expect(
     unsafe_code,
@@ -139,10 +141,15 @@ const SOL_SOCKET: i32 = 1;
 /// give it other values (ADR-0156).
 const SO_PEERPIDFD: i32 = 77;
 
+/// The option that gives the credentials of a Unix socket's peer, as the kernel recorded them when
+/// it connected: 17 on x86_64 and aarch64, from Linux's `asm-generic/socket.h`, as
+/// [`SO_PEERPIDFD`].
+const SO_PEERCRED: i32 = 17;
+
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!(
-    "SO_PEERPIDFD and SOL_SOCKET have the values of x86_64 and aarch64 alone: give this \
-     architecture's, from its Linux headers, and say so in a new ADR beside ADR-0156"
+    "SO_PEERPIDFD, SO_PEERCRED and SOL_SOCKET have the values of x86_64 and aarch64 alone: give \
+     this architecture's, from its Linux headers, and say so in a new ADR beside ADR-0156"
 );
 
 /// The length of the C `int` that `getsockopt` writes a pidfd into.
@@ -196,6 +203,73 @@ pub fn peer_pidfd(socket: BorrowedFd<'_>) -> io::Result<OwnedFd> {
             ))
         }
     }
+}
+
+/// The kernel's `struct ucred`, which `SO_PEERCRED` writes: `pid_t`, `uid_t` and `gid_t`, an
+/// `int` and two `unsigned int`s on Linux.
+#[repr(C)]
+struct Ucred {
+    pid: i32,
+    uid: u32,
+    /// The peer's group, which the kernel writes and Yuna does not read.
+    _gid: u32,
+}
+
+/// The length of the `struct ucred` that `getsockopt` writes a peer's credentials into.
+const UCRED_LENGTH: u32 = size_of::<Ucred>() as u32;
+
+/// Who is at the other end of a Unix socket, as the kernel recorded it when the peer connected,
+/// or when the pair was made ([`peer_credentials`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerCredentials {
+    /// The peer's effective user, as this process's user namespace names it: the overflow user,
+    /// most often 65534, for one it does not map.
+    pub uid: u32,
+    /// The peer's process, as this process's PID namespace numbers it: none for a process outside
+    /// it, such as a program that asks a Yuna run in a namespace of its own, which the kernel
+    /// gives as pid 0.
+    pub pid: Option<i32>,
+}
+
+/// The credentials of the process at the other end of the Unix socket `socket` (`SO_PEERCRED`):
+/// its user and its pid. Read here rather than through rustix, whose `socket_peercred` holds the
+/// pid as a `NonZeroI32` and fails for a peer the kernel gives pid 0; that peer is answered here,
+/// its pid none.
+pub fn peer_credentials(socket: BorrowedFd<'_>) -> io::Result<PeerCredentials> {
+    let mut credentials = Ucred {
+        pid: 0,
+        uid: 0,
+        _gid: 0,
+    };
+    let mut length = UCRED_LENGTH;
+    // SAFETY: `socket` is borrowed, so open, for the whole call. `credentials` and `length` are
+    // live locals: a `#[repr(C)]` struct of the kernel's `struct ucred` layout, three 4-byte
+    // integers, and a `u32`, the C `socklen_t` the declaration names. The call is told
+    // `credentials`' size, so it writes within it alone, and keeps neither pointer past its
+    // return; `SO_PEERCRED` installs no descriptor.
+    let answer = unsafe {
+        getsockopt(
+            socket.as_raw_fd(),
+            SOL_SOCKET,
+            SO_PEERCRED,
+            (&raw mut credentials).cast(),
+            &raw mut length,
+        )
+    };
+    if answer != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length != UCRED_LENGTH {
+        // Never seen: the kernel writes the whole `struct ucred` it was given room for.
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("SO_PEERCRED gave {length} bytes"),
+        ));
+    }
+    Ok(PeerCredentials {
+        uid: credentials.uid,
+        pid: (credentials.pid > 0).then_some(credentials.pid),
+    })
 }
 
 /// Whether the process of `pidfd` has exited, read without waiting: a pidfd reads as ready once
@@ -553,5 +627,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Either end of a socket pair made in this process has this very process as its peer: its
+    /// user is this process's effective one, its pid this process's. A descriptor that is not a
+    /// socket has no peer. A peer outside Yuna's PID namespace, pid none, is the IPC socket's
+    /// story `a_yuna_in_a_pid_namespace_of_its_own_serves_a_program_outside_it`.
+    #[test]
+    fn a_socket_pairs_peer_credentials_are_this_processs() {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+        let me = rustix::process::getpid().as_raw_nonzero().get();
+        let user = rustix::process::geteuid().as_raw();
+        for end in [ours.as_fd(), theirs.as_fd()] {
+            assert_eq!(
+                peer_credentials(end).expect("its credentials"),
+                PeerCredentials {
+                    uid: user,
+                    pid: Some(me),
+                }
+            );
+        }
+        let (reader, _writer) = std::io::pipe().expect("a pipe");
+        let refused = peer_credentials(reader.as_fd()).expect_err("a pipe has no peer");
+        assert_eq!(
+            refused.raw_os_error(),
+            Some(Errno::NOTSOCK.raw_os_error()),
+            "{refused}"
+        );
     }
 }

@@ -4,6 +4,7 @@ Usage: yuna --headless [--agent-seat [--floating]] [--gpu] [--animations | --red
                        [--output MODE]... [--rest-audit]
        yuna mcp [--gpu] [--animations | --reduced-motion] [--output MODE] [--manual-clock]
                 [--rest-audit]
+       yuna msg [--json] VERB [ARGUMENTS]
        yuna -h | --help
        yuna -V | --version
 
@@ -16,12 +17,24 @@ Commands:
                      windows, give input, and read the clock. Logs to standard error;
                      stops when its input closes, or on SIGTERM or SIGINT, and ends its
                      programs then.
+  msg                Ask a running Yuna through its IPC socket, and print its answer: text,
+                     a line for each output, workspace or window, or with --json the reply's
+                     JSON as it came. VERB is one of:
+                       version, outputs, workspaces, focused
+                       windows [--app-id ID] [--pid PID]
+                                    every window, page after page; with --json, one array
+                       request JSON one request, sent as written, its reply printed as it came
+                     The socket is YUNA_SOCKET, else yuna-N in XDG_RUNTIME_DIR beside
+                     WAYLAND_DISPLAY's wayland-N; without them, msg asks none. When Yuna
+                     does not know a request, msg says whose protocol is the older.
 
 Options:
       --headless     Run without a screen, on virtual outputs drawn offscreen. Prints
                      WAYLAND_DISPLAY=<socket> on standard output, then, when Xwayland is
-                     found, DISPLAY=:<number> and XAUTHORITY=<file> for X11 programs; logs
-                     to standard error, and stops on SIGTERM or SIGINT.
+                     found, DISPLAY=:<number> and XAUTHORITY=<file> for X11 programs, then
+                     YUNA_SOCKET=<path>, its IPC socket for yuna msg, yuna-N beside
+                     wayland-N, once it listens; logs to standard error, and stops on
+                     SIGTERM or SIGINT, its sockets removed.
       --agent-seat   With --headless: serve an agent's seat on the socket rather than the
                      owner's, as an agent's seat of mcp is: a us keyboard, a pointer, Yuna
                      as input method, and the virtual keyboard and pointer for its programs
@@ -53,8 +66,9 @@ Options:
   -V, --version      Print the version
 
 Environment:
-  XDG_RUNTIME_DIR    The folder the Wayland socket is created in, and with mcp, the folder of
-                     its seats' sockets and its programs' logs; required.
+  XDG_RUNTIME_DIR    The folder the Wayland and IPC sockets are created in, and with mcp, the
+                     folder of its seats' sockets and its programs' logs; required. With
+                     msg, where yuna-N is looked for.
   PATH               Where Xwayland is looked for: the first X11 program to connect to a
                      seat's display starts it. Without it, X11 programs get no display. With
                      mcp, where dbus-daemon is looked for too, unless YUNA_DBUS_DAEMON names
@@ -63,13 +77,19 @@ Environment:
                      accessibility bus, rather than the first on PATH.
   YUNA_LOG           What is logged: error, warn, info (the default), debug or trace.
   TMPDIR             With mcp: the folder of its agents' throwaway homes, /tmp if unset.
+  YUNA_SOCKET        With msg: the path of the IPC socket to ask, as --headless printed it.
+  WAYLAND_DISPLAY    With msg, without YUNA_SOCKET: wayland-N, whose yuna-N is asked.
 
 Exit status:
   0                  Success: the help or the version printed, or a stop asked for: SIGTERM
-                     or SIGINT, or, with mcp, its input closed.
+                     or SIGINT, or, with mcp, its input closed; with msg, Yuna answered,
+                     even to a reader that left early.
   1                  A failure: the desktop session, which does not exist yet; a start or a
                      loop that failed; an output that could not be written; with mcp, a
-                     client that broke the connection.
-  2                  A usage error: an argument, or an output's mode, Yuna does not take.
+                     client that broke the connection; with msg, a request Yuna refused or
+                     could not read.
+  2                  A usage error: an argument, or an output's mode, Yuna does not take;
+                     with msg, also no socket to ask, a connection that failed, or a reply
+                     it cannot read.
   101                Yuna's state panicked, a bug: it stopped at once, with mcp after ending
                      its programs.

@@ -23,11 +23,11 @@
 //!   [`Seat::signal_seat`]); it reads the init's [`Report`]s, and tells which part of the seat a
 //!   process is ([`Seat::member`]). The init runs each program under a guardian of its own
 //!   (`init.rs`, `guardian.rs`); the two speak a private protocol (`protocol.rs`).
-//! - **Reading a process** (`process.rs`, `tree.rs`): [`peer_pidfd`] and [`has_exited`], who is
-//!   at the other end of a Unix socket; [`pid_of_pidfd`], the pid a pidfd names;
-//!   [`lineage_under_yuna`], the processes above one; [`read_process`], [`living_under`] and
-//!   [`living_under_confirmed`], what `/proc` says of a process and of those under one, a
-//!   [`Process`] each.
+//! - **Reading a process** (`process.rs`, `tree.rs`): [`peer_pidfd`], [`has_exited`] and
+//!   [`peer_credentials`], who is at the other end of a Unix socket; [`pid_of_pidfd`], the pid a
+//!   pidfd names; [`lineage_under_yuna`], the processes above one; [`read_process`],
+//!   [`living_under`] and [`living_under_confirmed`], what `/proc` says of a process and of those
+//!   under one, a [`Process`] each.
 //! - **Ending a process** (`process.rs`): [`kill`], [`reap`] and [`kill_and_reap`], through its
 //!   pidfd, and how it ended, an [`End`].
 //! - **The environment** (`environment.rs`): [`SHARED_VARIABLES`] and [`SHARED_PREFIXES`], the
@@ -119,8 +119,8 @@
 //!   reading of the whole of it, a slowed program's steps apart.
 //! - [`fill_random`] waits only while the kernel's random pool is not yet initialised, early in the
 //!   machine's boot.
-//! - `SO_PEERPIDFD`'s value and `struct sigaction`'s layout are x86_64's and aarch64's: the crate
-//!   does not build for another architecture, and says so.
+//! - `SO_PEERPIDFD`'s and `SO_PEERCRED`'s values and `struct sigaction`'s layout are x86_64's and
+//!   aarch64's: the crate does not build for another architecture, and says so.
 //!
 //! # Its failure behaviour
 //!
@@ -173,8 +173,8 @@ pub use child::{OwnProcess, spawn_own_process};
 pub use environment::{SHARED_PREFIXES, SHARED_VARIABLES, is_kept};
 pub use init::run_yuna_init;
 pub use process::{
-    End, REAP_BOUND, find_program, has_exited, kill, kill_and_reap, lineage_under_yuna, peer_pidfd,
-    pid_of_pidfd, raise_open_files_limit, reap,
+    End, PeerCredentials, REAP_BOUND, find_program, has_exited, kill, kill_and_reap,
+    lineage_under_yuna, peer_credentials, peer_pidfd, pid_of_pidfd, raise_open_files_limit, reap,
 };
 pub use random::fill_random;
 pub use seat::{

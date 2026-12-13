@@ -1,6 +1,8 @@
-//! A tool's result, [`ToolResult`], and how each thing a tool tells is given as JSON: an output,
-//! a window and its surfaces' colours, a pointer, a capture, a workspace, a program and its log,
-//! an event, what the rest audit counted, a selection's data.
+//! A tool's result, [`ToolResult`], and how each thing a tool tells is given as JSON: a window's
+//! surfaces' colours, a pointer, a capture, a program and its log, an event, what the rest audit
+//! counted, a selection's data. A window, an output and a workspace are given in the IPC socket's
+//! shapes (`crate::ipc`), which MCP shares
+//! ([ADR-0180](../../../../../docs/adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md)).
 //!
 //! Its neighbours: the server's modules make the results (`../mod.rs` names them);
 //! `protocol.rs` shapes each for its revision.
@@ -9,15 +11,15 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use yuna_ipc::ProtocolError;
-use yuna_layout::WorkspaceInfo;
 use yuna_process::Containment;
-use yuna_types::{Rect, SeatId, WindowId};
+use yuna_types::{SeatId, WindowId};
 
 use super::arguments::Button;
 use crate::colour::SurfaceColourDescription;
 use crate::colour::description::Chromaticities;
-use crate::compositor::{OutputDescription, WindowDescription};
+use crate::compositor::WindowDescription;
 use crate::input::PointerDescription;
+use crate::ipc::rect_json;
 use crate::mcp::events::{Event, EventData, Reading};
 use crate::mcp::image::base64;
 use crate::mcp::programs::{End, LogRead, Program, ProgramWakes};
@@ -79,63 +81,18 @@ impl ToolResult {
     }
 }
 
-/// An output, as the tools give it: its VRR range in Hz and the name of the monitor whose HDR
-/// colours it announces, each null when it has none.
-pub fn output_json(output: &OutputDescription) -> Value {
-    let mode = &output.mode;
-    json!({
-        "id": output.id.0,
-        "seat": output.seat.0,
-        "name": output.name,
-        "width": mode.width(),
-        "height": mode.height(),
-        "refresh_mhz": mode.refresh_millihertz(),
-        "scale": mode.scale(),
-        "vrr": mode.vrr_min().map(|min| json!({
-            "min": min, "max": mode.rate(),
-        })),
-        "hdr": mode.hdr().map(|monitor| monitor.name),
-        "logical": {
-            "x": output.rect.x, "y": output.rect.y,
-            "width": output.rect.w, "height": output.rect.h,
-        },
-    })
-}
-
-/// A window, as the tools give it; with `colours`, those its surfaces declared, which `windows`
-/// gives only when asked, so that its reply does not grow for agents that do not ask.
+/// A window, as the tools give it, the IPC socket's shape (ADR-0180); with `colours`, those its
+/// surfaces declared, which `windows` gives only when asked, so that its reply does not grow for
+/// agents that do not ask.
 pub fn window_json(
     window: &WindowDescription,
     colours: Option<&[SurfaceColourDescription]>,
 ) -> Value {
-    let mut described = json!({
-        "id": window.id.0,
-        "seat": window.seat.0,
-        "shell": window.shell.name(),
-        "app_id": window.app_id,
-        "title": window.title,
-        "pid": window.pid,
-        "output": window.output.map(|output| output.0),
-        "workspace_id": window.workspace_id.map(|workspace| workspace.0),
-        "workspace": window.workspace,
-        "rect": window.rect.map(rect_json),
-        "place": window.place.map(rect_json),
-        "motion_ends_ns": window.motion_ends.map(|at| at.as_nanos() as u64),
-        "focused": window.focused,
-        "floating": window.floating,
-        "fullscreen": window.fullscreen,
-        "minimised": window.minimised,
-        "unresponsive": window.unresponsive,
-    });
+    let mut described = crate::ipc::window_json(window);
     if let Some(colours) = colours {
         described["colours"] = colours.iter().map(surface_colour_json).collect();
     }
     described
-}
-
-/// A rectangle in logical units.
-fn rect_json(rect: Rect) -> Value {
-    json!({ "x": rect.x, "y": rect.y, "width": rect.w, "height": rect.h })
 }
 
 /// A surface's declared colours, in the protocol's names, its luminances in cd/m² and its
@@ -232,16 +189,6 @@ pub fn capture_json(id: u64, frame: &CopiedCapture, png_bytes: usize) -> Value {
         "presented_ns": frame.presented_at.as_nanos() as u64,
         "boundary": frame.boundary,
         "png_bytes": png_bytes,
-    })
-}
-
-/// A workspace, as the tools give it.
-pub fn workspace_json(workspace: &WorkspaceInfo) -> Value {
-    json!({
-        "id": workspace.id.0,
-        "name": workspace.name.as_deref().map(crate::events::cut),
-        "shown": workspace.shown,
-        "windows": workspace.windows.iter().map(|window| window.0).collect::<Vec<u64>>(),
     })
 }
 

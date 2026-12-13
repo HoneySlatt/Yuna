@@ -548,6 +548,19 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md) item
   15).
 
+## The IPC socket
+
+- An idle connection keeps its place among the socket's 64 for as long as it stays open: a
+  program that leaks 64 connections locks every other one out, told `too_many_connections`, until
+  it closes them or ends. `yuna msg` has no time limit on a reply: a Yuna that stops answering
+  holds it until it is killed. Kept: the socket is the user's own, and no consumer leaks or
+  waits yet; taken up with Hollow's interface (Stage 2c), which keeps connections open.
+- The socket's mode, 0600, is set by its path after `bind` (`ipc/server.rs`, `bind`): a program
+  of the same user that swaps the file in the runtime folder, mode 0700, between the two calls
+  makes `chmod` change its file instead, and the socket keeps the mode the umask gave it. Kept:
+  another user cannot reach the folder, and each connection's user is checked all the same;
+  bound under a umask of its own when the socket moves to the keeper (M2.19).
+
 ## Accessibility
 
 - AccessKit's programs, egui's among them, are not read: `accesskit_unix` 0.24 turns on only when

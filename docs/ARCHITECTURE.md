@@ -262,17 +262,20 @@ wires the crate behind a switch.
 | [`xwayland/`](../crates/yuna/src/xwayland/mod.rs) | each seat's X display, its Xwayland and its X11 window manager |
 | [`dbus/`](../crates/yuna/src/dbus/mod.rs) | Yuna's own D-Bus client, for the accessibility buses |
 | [`mcp/`](../crates/yuna/src/mcp/mod.rs) | the MCP server |
-| [`main.rs`](../crates/yuna/src/main.rs), `fatal.rs` | the program alone: its command line, its signals, its fatal path; its logs start through the library's `start_logging`, which WLCS's module shares |
+| [`ipc/`](../crates/yuna/src/ipc/mod.rs) | the IPC socket: its JSON shapes, which MCP shares, the JSON lines' framing, which MCP shares too, and its server |
+| [`main.rs`](../crates/yuna/src/main.rs), `fatal.rs`, `msg.rs` | the program alone: its command line, its signals, its fatal path, and `yuna msg`, the IPC socket's client; its logs start through the library's `start_logging`, which WLCS's module shares |
 
 ### A round of the event loop
 
 `Compositor::dispatch` runs one round. `yuna --headless` repeats rounds through
-`Compositor::run_until`; in `yuna mcp`, `Server::dispatch` runs each round, then serves what came;
-tests call `dispatch` themselves, and `Compositor::advance` on the manual clock.
+`Compositor::run_until`, which serves the IPC socket between them
+([The IPC socket](#the-ipc-socket)); in `yuna mcp`, `Server::dispatch` runs each round, then
+serves what came; tests call `dispatch` themselves, and `Compositor::advance` on the manual clock.
 
 1. On the real clock, one calloop timer is armed at the clock's earliest deadline. The loop then
-   waits for a source: a client, a new connection, that timer, an X11 window manager's events, or
-   in `yuna mcp` the server's pipes and timers. Every source is inserted through the
+   waits for a source: a client, a new connection, that timer, an X11 window manager's events,
+   in `yuna --headless` the IPC socket's connections, or in `yuna mcp` the server's pipes and
+   timers. Every source is inserted through the
    [rest auditor](#the-rest-auditor), which counts what woke Yuna.
 2. The seats' sockets that paused on a failed `accept` listen again once their pause ends. The
    X11 window managers' events are handled, in a slice of the round (`MANAGER_SLICE`).
@@ -908,10 +911,11 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   processes left under no program, and the daemon have ended, `KILL_WAIT` after SIGKILL at most,
   with the processes it found, as Yuna sees them; the seat's home goes. A process belongs to a seat by its init alone: `YUNA_SEAT`
   is given to each program and never read back.
-- **Bounds.** A line over `MAX_LINE` ends the connection. While `MAX_QUEUED_OUTPUT` of replies
-  wait, no further request is read, and a waiting call's answer is held until the client reads.
-  `windows` gives pages of `MAX_WINDOWS_PER_PAGE` windows when asked, by window id. What an
-  agent may ask is bounded ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md),
+- **Bounds.** A line over `MAX_LINE` ends the connection, in the framing the IPC socket shares
+  (`ipc/lines.rs`). While `MAX_QUEUED_OUTPUT` of replies wait, no further request is read, and a
+  waiting call's answer is held until the client reads. `windows` gives pages of
+  `MAX_WINDOWS_PER_PAGE` windows when asked, by window id. What an agent may ask is bounded
+  ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md),
   [ADR-0183](adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
 - **Stopping.** When its input closes, or at SIGTERM or SIGINT, Yuna ends every process under it
   while it still serves their clients: each seat's programs through their init, SIGTERM then the
@@ -948,14 +952,57 @@ gives the call and its bounds; `bus.rs` the bus's start; `registry.rs` the regis
 - At rest, nothing runs: no timer and no call
   ([measured](measurements.md#m111-accessibility-at-rest-2026-11-18)).
 
+## The IPC socket
+
+`yuna --headless` serves programs on a socket of its seat, `yuna-N` beside its `wayland-N` in
+`XDG_RUNTIME_DIR` ([ADR-0184](adr/0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md));
+`yuna msg` is its client. [`ipc/mod.rs`](../crates/yuna/src/ipc/mod.rs) gives its parts.
+
+- **The wire** (`ipc/shapes.rs`,
+  [ADR-0180](adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md)).
+  JSON lines: a request is one object with a snake-case `kind`, its unknown fields refused; a
+  reply is `ok`, `refused` with the refusal's reason, its data and `Refusal`'s sentence, or
+  `error` for a request that cannot be read. One function maps each kind to a read or to a
+  `yuna_ipc::Command`; MCP gives windows, outputs and workspaces with the same functions. The
+  contract, `tests/contracts/socket.json`, is checked both ways, its revision with it
+  ([ADR-0181](adr/0181-the-ipcs-contract-in-0-x-examples-checked-both-ways-a-protocol-revision.md)).
+- **On the loop** (`ipc/server.rs`). The socket and each connection are sources, inserted
+  through the rest auditor as `ipc_socket`, that only note what came. After each round,
+  `Compositor::run_until` calls `Server::serve`, which accepts, reads, answers through the
+  `Compositor`'s interface, `command` and its reads, as MCP's server does, and writes. A request
+  is answered in the round that reads it, and a command's changes reach the clients at that
+  round's end. A connection's read source is in the loop while its requests are read, its write
+  source while a reply waits: at rest, nothing wakes.
+- **Who may connect.** The file is the user's alone, mode 0600; a peer of another user, by its
+  credentials (`SO_PEERCRED`, `yuna_process::peer_credentials`), is closed at once; its pid is
+  logged at debug, none for a program outside Yuna's PID namespace, which is served all the same.
+  Each connection is a caller of the socket's seat: on an agent's seat it reaches that seat alone.
+- **Bounds**, MCP's framing (`ipc/lines.rs`): a line is `MAX_LINE`, 1 MiB, at most, past which
+  it is told why and closed; a line the input ends inside is told `malformed` after the lines
+  before it, then closed; a connection holds one reply beyond what its socket takes, and no
+  request of it is read meanwhile; `MAX_CONNECTIONS`, 64, are served at once, one more told why
+  and closed; a page of `windows` lists `MAX_WINDOWS_PER_PAGE`, 1,024, at most.
+- **Its file** is made once the Wayland socket is bound: the Yuna that holds `wayland-N.lock`
+  removes a socket a killed Yuna left at `yuna-N`, and leaves any other file there, refusing to
+  start. It is removed when Yuna stops, and left by a panic, for the next Yuna.
+- **`yuna msg`** ([`msg.rs`](../crates/yuna/src/msg.rs)) finds the socket by `YUNA_SOCKET`,
+  else beside `WAYLAND_DISPLAY`'s `wayland-N`, and guesses none. It asks on one connection, pages
+  `windows` by each page's `next`, and when Yuna does not know a request, or its reply cannot be
+  read, asks `version` and says whose protocol is the older.
+- **Not yet**: the events, `subscribe`
+  ([ADR-0182](adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)); a
+  socket for `yuna mcp`'s seats, at M2.12.
+
 ## The program
 
 [`main.rs`](../crates/yuna/src/main.rs) reads the command line, whose contract is `yuna --help`
-(`tests/contracts/help.txt`), and runs one of two modes:
+(`tests/contracts/help.txt`), and runs one of two modes, or `yuna msg`, the
+[IPC socket](#the-ipc-socket)'s client:
 
-- `yuna --headless` starts the compositor on real time, with its outputs and a socket in
-  `XDG_RUNTIME_DIR`. It prints `WAYLAND_DISPLAY`, then `DISPLAY` and `XAUTHORITY` when Xwayland
-  is found, and runs until SIGTERM or SIGINT. With `--agent-seat`, an agent's seat takes the
+- `yuna --headless` starts the compositor on real time, with its outputs, a socket in
+  `XDG_RUNTIME_DIR` and its IPC socket beside it. It prints `WAYLAND_DISPLAY`, then `DISPLAY` and
+  `XAUTHORITY` when Xwayland is found, then `YUNA_SOCKET`, in one write, and runs until SIGTERM or
+  SIGINT. With `--agent-seat`, an agent's seat takes the
   outputs and the socket: what the owner's other projects drive
   ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)); with
   `--floating` too, that seat opens its xdg-shell windows floating, at their clients' sizes
@@ -966,7 +1013,7 @@ gives the call and its bounds; `bus.rs` the bus's start; `registry.rs` the regis
 Both turn XWayland on, and animations off unless asked. Both raise their limit of open files at
 start, and give the programs they start the limit they started with. A usage error prints why
 and the help, and exits with 2. The signal handlers write to a pipe the loop watches
-(`yuna_process::wake_on`), so that the loop returns and the socket is removed. In `yuna mcp`,
+(`yuna_process::wake_on`), so that the loop returns and the sockets are removed. In `yuna mcp`,
 SIGCHLD wakes the loop only when a child ends, never when one is stopped or continued.
 
 **The fatal path** ([`fatal.rs`](../crates/yuna/src/fatal.rs),
@@ -975,8 +1022,9 @@ first, keeps the standard library's message. On the state thread, it then remove
 displays' files in `/tmp`; `yuna mcp` ends every process under it and removes its seats' homes and
 its folder; and Yuna exits with status 101 through `_exit`, so that no destructor runs on a state
 left half changed. `yuna --headless` leaves its Wayland socket and its lock, which the next server
-takes as stale, and its Xauthority folder beside them ([debt](debt.md#the-headless-compositor)). A
-panic on another thread unwinds that thread alone. Nothing starts Yuna again yet.
+takes as stale, its IPC socket, which the next one removes, and its Xauthority folder beside them
+([debt](debt.md#the-headless-compositor)). A panic on another thread unwinds that thread alone.
+Nothing starts Yuna again yet.
 
 **The log** goes to standard error, at `YUNA_LOG`'s level; `main.rs` lists the `debug` lines
 tests and measures read.
@@ -1409,3 +1457,8 @@ test.
    change, and [`tests/headless/mcp.rs`](../crates/yuna/tests/headless/mcp.rs).
 6. For the rivals' bench: [`crates/yuna-bench/src/lib.rs`](../crates/yuna-bench/src/lib.rs), then
    [`scenarios.rs`](../crates/yuna-bench/src/scenarios.rs).
+7. For programs that drive Yuna: [`ipc/mod.rs`](../crates/yuna/src/ipc/mod.rs), then
+   [`shapes.rs`](../crates/yuna/src/ipc/shapes.rs) and
+   [`server.rs`](../crates/yuna/src/ipc/server.rs), the client
+   [`msg.rs`](../crates/yuna/src/msg.rs), and the stories of
+   [`tests/headless/socket.rs`](../crates/yuna/tests/headless/socket.rs).

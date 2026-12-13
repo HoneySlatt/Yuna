@@ -8,16 +8,18 @@
 //! name of every workspace a command names
 //! ([ADR-0183](../../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md));
 //! a refusal's text is the call's failure. `seat create`'s first output (`seats.rs`) is read and
-//! bounded here with the dispatch's own functions. Its neighbours: `mod.rs` holds the server;
-//! `tools/` the tools' schemas, arguments and results.
+//! bounded here with the dispatch's own functions. Their results are the IPC socket's shapes
+//! (`crate::ipc`). Its neighbours: `mod.rs` holds the server; `tools/` the tools' schemas,
+//! arguments and results.
 
 use serde_json::{Map, Value, json};
-use yuna_ipc::{Caller, Command, Done, OutputSettings};
+use yuna_ipc::{Caller, Command, Done};
 use yuna_types::{OutputId, SeatId, WindowId};
 
 use super::Server;
 use super::tools::{self, OutputsCall, ToolResult, WorkspacesCall};
 use crate::command::{agent_output_fits, new_output_mode};
+use crate::ipc::{self, output_settings};
 use crate::output::OutputMode;
 
 impl Server {
@@ -49,13 +51,14 @@ impl Server {
             .map_err(|refused| ToolResult::failed(refused.to_string()))
     }
 
-    /// The output `output` of `seat`, described; none for an unknown one or another seat's.
-    fn output_of(&self, seat: SeatId, output: OutputId) -> Option<Value> {
-        self.compositor
-            .output_descriptions()
+    /// What `outputs create` and `configure` answer: the output `output` of `seat`, described,
+    /// null for an unknown one or another seat's, as the IPC socket answers.
+    fn output_answer(&self, seat: SeatId, output: OutputId) -> Value {
+        let outputs = self.compositor.output_descriptions();
+        let found = outputs
             .iter()
-            .find(|description| description.id == output && description.seat == seat)
-            .map(tools::output_json)
+            .find(|description| description.id == output && description.seat == seat);
+        ipc::output_answer_json(found)
     }
 
     pub(super) fn outputs(&mut self, arguments: Map<String, Value>) -> ToolResult {
@@ -77,14 +80,10 @@ impl Server {
         // The dispatch refuses another seat's output, in MCP's words.
         match call {
             OutputsCall::List { .. } => {
-                let outputs: Vec<Value> = self
-                    .compositor
-                    .output_descriptions()
-                    .iter()
-                    .filter(|output| output.seat == seat)
-                    .map(tools::output_json)
-                    .collect();
-                ToolResult::done(json!({ "outputs": outputs }))
+                let outputs = self.compositor.output_descriptions();
+                ToolResult::done(ipc::outputs_json(
+                    outputs.iter().filter(|output| output.seat == seat),
+                ))
             }
             OutputsCall::Create {
                 width,
@@ -103,10 +102,10 @@ impl Server {
                     Ok(done) => {
                         // `AddOutput` answers with the output it added.
                         let added = match done {
-                            Done::OutputAdded(id) => self.output_of(seat, id),
-                            _ => None,
+                            Done::OutputAdded(id) => self.output_answer(seat, id),
+                            _ => ipc::output_answer_json(None),
                         };
-                        ToolResult::done(json!({ "output": added }))
+                        ToolResult::done(added)
                     }
                     Err(refused) => ToolResult::failed(refused.to_string()),
                 }
@@ -127,7 +126,7 @@ impl Server {
                     .compositor
                     .command(caller, Command::ConfigureOutput { output, settings })
                 {
-                    Ok(_) => ToolResult::done(json!({ "output": self.output_of(seat, output) })),
+                    Ok(_) => ToolResult::done(self.output_answer(seat, output)),
                     Err(refused) => ToolResult::failed(refused.to_string()),
                 }
             }
@@ -190,42 +189,6 @@ impl Server {
         if let Err(error) = changed {
             return ToolResult::failed(error.to_string());
         }
-        let outputs: Vec<Value> = self
-            .compositor
-            .output_descriptions()
-            .iter()
-            .filter(|output| output.seat == seat)
-            .map(|output| {
-                let workspaces: Vec<Value> = self
-                    .compositor
-                    .layout()
-                    .workspaces(output.id)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(tools::workspace_json)
-                    .collect();
-                json!({ "output": output.id.0, "workspaces": workspaces })
-            })
-            .collect();
-        ToolResult::done(json!({ "outputs": outputs }))
+        ToolResult::done(ipc::workspaces_json(&self.compositor.seat_workspaces(seat)))
     }
-}
-
-/// A command's output settings from a call's values.
-fn output_settings(
-    width: Option<u32>,
-    height: Option<u32>,
-    rate: Option<f64>,
-    scale: Option<f64>,
-    vrr_min: Option<f64>,
-    hdr: Option<bool>,
-) -> OutputSettings {
-    let mut settings = OutputSettings::default();
-    settings.width = width;
-    settings.height = height;
-    settings.rate = rate;
-    settings.scale = scale;
-    settings.vrr_min = vrr_min;
-    settings.hdr = hdr;
-    settings
 }

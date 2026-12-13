@@ -234,9 +234,12 @@ and ends the programs it started then.
 
 `yuna --headless` prints `WAYLAND_DISPLAY=<socket>`; a client started with that variable connects
 to it. It draws on llvmpipe; `--gpu` draws on the GPU's render node instead, and is never used by
-the tests. SIGTERM or Ctrl-C stops it and removes its socket. To run one of the tests'
+the tests. SIGTERM or Ctrl-C stops it and removes its sockets. To run one of the tests'
 applications in it by hand, without a screen of your own:
-`PATH=$YUNA_APPLICATIONS_PATH:$PATH WAYLAND_DISPLAY=<socket> vkcube --wsi wayland`.
+`PATH=$YUNA_APPLICATIONS_PATH:$PATH WAYLAND_DISPLAY=<socket> vkcube --wsi wayland`. Its last line,
+`YUNA_SOCKET=<path>`, names its IPC socket, which `yuna msg` asks:
+`YUNA_SOCKET=<path> yuna msg windows` lists its windows, and `yuna msg request '<JSON>'` sends any
+request of [`socket.json`](crates/yuna/tests/contracts/socket.json).
 
 The compositor's tests (`crates/yuna/tests/headless/`) run it in their own process, on the manual
 clock, with clients written with `wayland-client`; they need the shell's Mesa. The
@@ -639,9 +642,10 @@ prints; it is raised at each release.
 
 | Contract | Version | What holds it |
 |---|---|---|
-| The command line: `yuna --headless`, `yuna mcp`, their options, the `WAYLAND_DISPLAY=<socket>` line printed at start, the environment Yuna reads and its exit statuses, all as `yuna --help` gives them | Yuna's | [`crates/yuna/tests/contracts/help.txt`](crates/yuna/tests/contracts/help.txt) |
+| The command line: `yuna --headless`, `yuna mcp`, `yuna msg`, their options, the lines printed at start (`WAYLAND_DISPLAY=<socket>`, then `DISPLAY=` and `XAUTHORITY=`, then `YUNA_SOCKET=<path>`), the environment Yuna reads and its exit statuses, all as `yuna --help` gives them | Yuna's | [`crates/yuna/tests/contracts/help.txt`](crates/yuna/tests/contracts/help.txt) |
 | The environment Yuna gives its programs, as [`crates/yuna/src/mcp/programs/environment.rs`](crates/yuna/src/mcp/programs/environment.rs) lists it: `YUNA_SEAT`, their seat's throwaway home ([ADR-0105](docs/adr/0105-an-agents-programs-on-a-throwaway-home.md)), and the accessibility variables | Yuna's | the tests of `crates/yuna/tests/mcp.rs` that read a program's variables |
 | The MCP server: its revisions, its tools' names, arguments and results; `tools/list` holds the names, the arguments' schemas, and the results in each tool's description, so that a new field of a result is written there, and the contract file rewritten | the revisions `2026-07-28` and, opened by `initialize`, `2025-11-25` ([`mcp/protocol.rs`](crates/yuna/src/mcp/protocol.rs)); the tools, Yuna's | [`crates/yuna/tests/contracts/tools-list.json`](crates/yuna/tests/contracts/tools-list.json) |
+| The IPC socket, `yuna-N` beside `wayland-N`: its requests, by `kind`, and their fields; its replies, `ok`, `refused` with each refusal's `reason` and data, and `error` with its `reason` ([ADR-0180](docs/adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md), [ADR-0181](docs/adr/0181-the-ipcs-contract-in-0-x-examples-checked-both-ways-a-protocol-revision.md)) | its protocol revision, `version`'s `protocol`, [`yuna::ipc::PROTOCOL`](crates/yuna/src/ipc/shapes.rs): raised by one in the commit of any `changed-` or `removed-` fragment of the socket, never for an `added-` one | [`crates/yuna/tests/contracts/socket.json`](crates/yuna/tests/contracts/socket.json), written by hand: one example of each request, and a minimal one of each with optional fields; each read's and command's reply, each refusal and each error |
 | The Nix package's outputs: `packages.x86_64-linux.yuna`, also `default`, whose `bin/yuna` draws with its own Mesa and finds Xwayland and dbus-daemon ([ADR-0126](docs/adr/0126-yuna-and-the-owners-other-projects.md)), and `bin/yuna-init`, the init of the seats' programs, which `yuna` finds beside it ([ADR-0175](docs/adr/0175-yuna-process-and-its-second-executable-yuna-init.md)) | Yuna's | CI's `package` job, which builds it and runs it from an empty environment: `yuna --headless`, and `yuna mcp` starting one program |
 | `yuna-ipc`'s commands, refusals and events, the crate Hollow will use; its changes are announced once Hollow depends on it, what MCP tells of it already ([ADR-0146](docs/adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md), [ADR-0153](docs/adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)) | the crate's, the workspace's; its own semantic versions from then (Stage 2c) | its unit tests, the tests that drive every command through `Compositor::command`, and the events' oracle, `crates/yuna/tests/headless/event_stream.rs` |
 
@@ -661,6 +665,16 @@ instead; an addition, an `added-…` one. The logs' text and the library's API a
 server's `tools/list` as files in `crates/yuna/tests/contracts/`: a change to either fails it until
 the file is rewritten, `YUNA_WRITE_CONTRACTS=1 cargo test -p yuna --test contracts`, and the
 rewrite shows in the diff beside its fragment.
+
+The IPC socket's file, `socket.json`, is never rewritten by a test: its edit by hand is the
+contract's change. It is checked both ways. `contracts.rs` reads each request it holds with the
+current code, so that a request older clients send never stops being read by accident; requires
+its kinds to be those the code reads, `yuna::ipc::KINDS`, with a minimal example of each kind that
+has optional fields; checks each refusal and error against the code's, and its `protocol` against
+`yuna::ipc::PROTOCOL`. The socket's stories, `crates/yuna/tests/headless/socket.rs`, check each
+reply they read against its example's keys and JSON types
+(`crates/yuna/tests/common/socket_contract.rs`). A field or a kind added is an example added and
+an `added-` fragment; one renamed or removed raises the revision too.
 
 Stage 2a's parity net holds files the same way, though they are not contracts
 ([ADR-0139](docs/adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)).

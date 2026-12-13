@@ -13,9 +13,9 @@ use super::{
     MAX_LOG_READ, MAX_RECORDS_PER_REPLY, MAX_WAIT, MAX_WINDOWS_PER_PAGE, TEXT_TYPES,
 };
 use crate::command::{MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE, MAX_WORKSPACE_NAME};
+use crate::ipc::MAX_LINE;
 use crate::mcp::accessibility::MAX_NODES;
 use crate::mcp::events::Kind;
-use crate::mcp::stdio::MAX_LINE;
 use crate::rest::{Cause, Source};
 use crate::{CLIPBOARD_TIMEOUT, KEPT_COMMITS, KEPT_FRAMES, KEPT_INPUTS, MAX_LAYOUT_NAME};
 

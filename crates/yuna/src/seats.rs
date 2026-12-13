@@ -440,9 +440,10 @@ impl State {
         stream: UnixStream,
         sees_every_seat: bool,
     ) -> Result<ClientId, Error> {
-        let pid = rustix::net::sockopt::socket_peercred(&stream)
+        // None for a peer outside Yuna's PID namespace, which the kernel gives as pid 0.
+        let pid = yuna_process::peer_credentials(stream.as_fd())
             .ok()
-            .map(|credentials| credentials.pid.as_raw_nonzero().get());
+            .and_then(|credentials| credentials.pid);
         let process = if seat == OWNER_SEAT {
             ClientProcess::unread(pid)
         } else {

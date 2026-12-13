@@ -12,7 +12,7 @@ publish.workspace = true
 # GLES renderer on EGL (`renderer_gl`); no DRM, no input backend (ADR-0022).
 smithay = { workspace = true, features = ["wayland_frontend", "desktop", "renderer_gl"] }
 png.workspace = true
-# The epoll the rest auditor wraps and poll (`event`), the D-Bus socket and the peers' credentials
+# The epoll the rest auditor wraps and poll (`event`), the D-Bus socket and the IPC socket
 # (`net`), the processes Yuna starts, watches, reaps and ends (`process`), memfds and descriptors'
 # flags (`fs`), mappings (`mm`), pipes (`pipe`), and the clocks the tests read (`time`). The same
 # crate and version Smithay uses: declared, so that Yuna reaches it directly rather than through

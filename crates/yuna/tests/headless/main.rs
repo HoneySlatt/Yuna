@@ -46,6 +46,7 @@ mod seats;
 mod selection;
 mod selection_client;
 mod selection_mcp;
+mod socket;
 mod text_input;
 mod traces;
 mod virtual_input;

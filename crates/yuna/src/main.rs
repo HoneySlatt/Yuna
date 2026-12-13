@@ -1,8 +1,11 @@
 //! The `yuna` program: reads its command line, and runs the headless compositor until SIGTERM or
-//! SIGINT, or, as `yuna mcp`, an MCP server of its own until its client closes its input
-//! ([ADR-0120](../../../docs/adr/0120-the-mcp-server-a-private-yuna-on-stdio.md)). A panic of
-//! the thread that runs either stops it at once (`fatal.rs`). The desktop session does not exist
-//! yet (Stage 2); the work in progress is in `docs/PLAN.md`.
+//! SIGINT, its IPC socket beside its Wayland socket
+//! ([ADR-0184](../../../docs/adr/0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md)),
+//! or, as `yuna mcp`, an MCP server of its own until its client closes its input
+//! ([ADR-0120](../../../docs/adr/0120-the-mcp-server-a-private-yuna-on-stdio.md)); or, as `yuna
+//! msg`, asks a running Yuna through its IPC socket (`msg.rs`). A panic of the thread that runs
+//! either compositor stops it at once (`fatal.rs`). The desktop session does not exist yet (Stage
+//! 2); the work in progress is in `docs/PLAN.md`.
 //!
 //! Both modes raise their soft limit of open files to the hard one at start
 //! ([`yuna_process::raise_open_files_limit`]), since each client may make Yuna hold descriptors; the
@@ -37,6 +40,7 @@
 )]
 
 mod fatal;
+mod msg;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -46,6 +50,7 @@ use std::process::ExitCode;
 
 use rustix::process::Signal;
 use tracing::Level;
+use yuna::ipc;
 use yuna::mcp::{Server, Stop};
 use yuna::{ClockMode, Compositor, Config, Device, Error, OWNER_SEAT, OutputMode, XwaylandConfig};
 use yuna_motion::Settings;
@@ -56,7 +61,7 @@ use yuna_types::SeatId;
 // lists every variable a user sets that Yuna's own code reads, `TMPDIR` for `yuna mcp`'s agents'
 // throwaway homes among them (`mcp/programs/homes.rs`). It leaves out the switches that exist in debug builds alone, for the tests of failures:
 // `YUNA_PANIC_ON_TOOL`, `YUNA_PANIC_IN_ENCODERS`, `YUNA_SEATS_IN_TREE_MODE` (`mcp/`),
-// `YUNA_PANIC_ON_X11_CLOSE` and
+// `YUNA_IPC_PROTOCOL` (`ipc/server.rs`), `YUNA_PANIC_ON_X11_CLOSE` and
 // `YUNA_X11_OWED_BOUND` (`xwayland/manager/`); `YUNA_PARITY_CANARY`, read only in a build with the
 // parity script's `parity-canary` feature (`canary.rs`); and the
 // variables Yuna's package sets for itself (`flake.nix`): `YUNA_WRAPPED_VARIABLES` and
@@ -71,6 +76,7 @@ Usage: yuna --headless [--agent-seat [--floating]] [--gpu] [--animations | --red
                        [--output MODE]... [--rest-audit]
        yuna mcp [--gpu] [--animations | --reduced-motion] [--output MODE] [--manual-clock]
                 [--rest-audit]
+       yuna msg [--json] VERB [ARGUMENTS]
        yuna -h | --help
        yuna -V | --version
 
@@ -83,12 +89,24 @@ Commands:
                      windows, give input, and read the clock. Logs to standard error;
                      stops when its input closes, or on SIGTERM or SIGINT, and ends its
                      programs then.
+  msg                Ask a running Yuna through its IPC socket, and print its answer: text,
+                     a line for each output, workspace or window, or with --json the reply's
+                     JSON as it came. VERB is one of:
+                       version, outputs, workspaces, focused
+                       windows [--app-id ID] [--pid PID]
+                                    every window, page after page; with --json, one array
+                       request JSON one request, sent as written, its reply printed as it came
+                     The socket is YUNA_SOCKET, else yuna-N in XDG_RUNTIME_DIR beside
+                     WAYLAND_DISPLAY's wayland-N; without them, msg asks none. When Yuna
+                     does not know a request, msg says whose protocol is the older.
 
 Options:
       --headless     Run without a screen, on virtual outputs drawn offscreen. Prints
                      WAYLAND_DISPLAY=<socket> on standard output, then, when Xwayland is
-                     found, DISPLAY=:<number> and XAUTHORITY=<file> for X11 programs; logs
-                     to standard error, and stops on SIGTERM or SIGINT.
+                     found, DISPLAY=:<number> and XAUTHORITY=<file> for X11 programs, then
+                     YUNA_SOCKET=<path>, its IPC socket for yuna msg, yuna-N beside
+                     wayland-N, once it listens; logs to standard error, and stops on
+                     SIGTERM or SIGINT, its sockets removed.
       --agent-seat   With --headless: serve an agent's seat on the socket rather than the
                      owner's, as an agent's seat of mcp is: a us keyboard, a pointer, Yuna
                      as input method, and the virtual keyboard and pointer for its programs
@@ -120,8 +138,9 @@ Options:
   -V, --version      Print the version
 
 Environment:
-  XDG_RUNTIME_DIR    The folder the Wayland socket is created in, and with mcp, the folder of
-                     its seats' sockets and its programs' logs; required.
+  XDG_RUNTIME_DIR    The folder the Wayland and IPC sockets are created in, and with mcp, the
+                     folder of its seats' sockets and its programs' logs; required. With
+                     msg, where yuna-N is looked for.
   PATH               Where Xwayland is looked for: the first X11 program to connect to a
                      seat's display starts it. Without it, X11 programs get no display. With
                      mcp, where dbus-daemon is looked for too, unless YUNA_DBUS_DAEMON names
@@ -130,14 +149,20 @@ Environment:
                      accessibility bus, rather than the first on PATH.
   YUNA_LOG           What is logged: error, warn, info (the default), debug or trace.
   TMPDIR             With mcp: the folder of its agents' throwaway homes, /tmp if unset.
+  YUNA_SOCKET        With msg: the path of the IPC socket to ask, as --headless printed it.
+  WAYLAND_DISPLAY    With msg, without YUNA_SOCKET: wayland-N, whose yuna-N is asked.
 
 Exit status:
   0                  Success: the help or the version printed, or a stop asked for: SIGTERM
-                     or SIGINT, or, with mcp, its input closed.
+                     or SIGINT, or, with mcp, its input closed; with msg, Yuna answered,
+                     even to a reader that left early.
   1                  A failure: the desktop session, which does not exist yet; a start or a
                      loop that failed; an output that could not be written; with mcp, a
-                     client that broke the connection.
-  2                  A usage error: an argument, or an output's mode, Yuna does not take.
+                     client that broke the connection; with msg, a request Yuna refused or
+                     could not read.
+  2                  A usage error: an argument, or an output's mode, Yuna does not take;
+                     with msg, also no socket to ask, a connection that failed, or a reply
+                     it cannot read.
   101                Yuna's state panicked, a bug: it stopped at once, with mcp after ending
                      its programs.
 ";
@@ -152,6 +177,8 @@ enum Request {
     Headless(Headless),
     /// `yuna mcp`.
     Mcp(Headless),
+    /// `yuna msg`.
+    Msg(msg::Ask),
     /// Arguments Yuna does not take; the reason says why.
     Invalid(String),
 }
@@ -193,6 +220,10 @@ fn read_command_line(arguments: impl IntoIterator<Item = OsString>) -> (Request,
         [one] if one == "-h" || one == "--help" => alone(Request::Help),
         [one] if one == "-V" || one == "--version" => alone(Request::Version),
         [first, rest @ ..] if first == "mcp" => read_headless(rest, true),
+        [first, rest @ ..] if first == "msg" => alone(match msg::read_arguments(rest) {
+            Ok(ask) => Request::Msg(ask),
+            Err(reason) => Request::Invalid(reason),
+        }),
         _ => read_headless(&arguments, false),
     }
 }
@@ -333,6 +364,7 @@ fn main() -> ExitCode {
         }
         Request::Headless(headless) => run_headless(headless, &logging),
         Request::Mcp(headless) => run_mcp(headless, &logging),
+        Request::Msg(ask) => msg::run(&ask),
         Request::Invalid(reason) => usage_error(&reason),
     }
 }
@@ -364,6 +396,18 @@ fn run_headless(headless: Headless, logging: &Logging) -> ExitCode {
     if logging.rest_audit {
         compositor.log_rest_each_second();
     }
+    // Once the Wayland socket is bound: this Yuna holds its lock, and so may remove what a killed
+    // Yuna left at its yuna-N.
+    // Where the Wayland socket was bound: XDG_RUNTIME_DIR, which its binding checked.
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    let mut ipc_socket = match ipc::Server::listen(&compositor, seat, runtime_dir.as_ref(), &socket)
+    {
+        Ok(server) => server,
+        Err(error) => {
+            print_error(&format!("yuna: {error}\n"));
+            return ExitCode::FAILURE;
+        }
+    };
     {
         let mut lines = format!("WAYLAND_DISPLAY={}\n", socket.to_string_lossy()).into_bytes();
         if let Some(x11) = compositor.x11_display(seat) {
@@ -372,10 +416,13 @@ fn run_headless(headless: Headless, logging: &Logging) -> ExitCode {
             lines.extend_from_slice(x11.xauthority.as_os_str().as_bytes());
             lines.push(b'\n');
         }
+        lines.extend_from_slice(b"YUNA_SOCKET=");
+        lines.extend_from_slice(ipc_socket.path().as_os_str().as_bytes());
+        lines.push(b'\n');
         // A reader that left does not stop the compositor: its clients may know the socket.
         let _ = print(lines);
     }
-    match compositor.run_until(stop) {
+    match compositor.run_until(stop, |compositor| ipc_socket.serve(compositor)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(%error, "the compositor stopped");
@@ -977,6 +1024,27 @@ mod tests {
                 "{bad:?}: {request:?}"
             );
             assert_eq!(logging, Logging::default(), "{bad:?}");
+        }
+    }
+
+    /// `msg` takes its own arguments (`msg.rs`), never the compositor's, and its usage errors are
+    /// the program's.
+    #[test]
+    fn msg_reads_its_own_arguments() {
+        assert_eq!(
+            request(&["msg", "--json", "outputs"]),
+            Request::Msg(msg::Ask {
+                json: true,
+                verb: msg::Verb::Outputs,
+            })
+        );
+        for bad in [
+            &["msg"][..],
+            &["msg", "--headless"],
+            &["msg", "version", "--output", "1920x1080@60,1"],
+            &["--headless", "msg", "version"],
+        ] {
+            assert!(matches!(request(bad), Request::Invalid(_)), "{bad:?}");
         }
     }
 

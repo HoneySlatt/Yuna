@@ -46,7 +46,14 @@ pub fn diagnosis(yuna_log: &Path, program_log: &Path, what: &str) -> String {
 /// Stops Yuna with SIGTERM, as an agent does, and requires that it ends well, within 10 s.
 /// A failure carries the end of Yuna's `log`.
 pub fn stop_on_sigterm(child: &mut Child, log: &Path) -> Result<(), String> {
-    let _ = kill_process(Pid::from_child(child), Signal::TERM);
+    stop_on_sigterm_of(Pid::from_child(child), child, log)
+}
+
+/// Stops Yuna, process `yuna`, with SIGTERM, and requires that `child` ends well within 10 s:
+/// Yuna itself, or a program Yuna runs under that ends with it, with its status, as `unshare
+/// --fork` does, which passes Yuna no signal. A failure carries the end of Yuna's `log`.
+pub fn stop_on_sigterm_of(yuna: Pid, child: &mut Child, log: &Path) -> Result<(), String> {
+    let _ = kill_process(yuna, Signal::TERM);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match child.try_wait() {

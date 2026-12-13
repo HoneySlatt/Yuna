@@ -1,15 +1,18 @@
-//! MCP's stdio framing: one JSON-RPC message per line, read from the client and written back
-//! ([survey](../../../../docs/survey.md#agents-and-mcp)). Bounded both ways: a line over
-//! [`MAX_LINE`] ends the connection, and replies wait in a queue whose length the server reads to
-//! stop reading requests while the client does not read its replies.
+//! JSON lines, the framing MCP's stdio and the IPC socket share: one message per line, read from
+//! the client and written back ([survey](../../../../docs/survey.md#agents-and-mcp),
+//! [ADR-0184](../../../../docs/adr/0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md)).
+//! Bounded both ways: a line over [`MAX_LINE`] ends the connection, and replies wait in a queue
+//! whose length each server reads to stop reading requests while its client does not read its
+//! replies: MCP's past [`MAX_QUEUED_OUTPUT`](crate::mcp::MAX_QUEUED_OUTPUT), the socket's as soon
+//! as one reply waits.
 
 use std::io;
 use std::os::fd::AsFd;
 
 use serde_json::Value;
 
-/// The longest line accepted, newline excluded: 1 MiB. A request is a few hundred bytes; a line
-/// past this is a client gone wrong, and ends the connection.
+/// The longest line accepted, newline excluded: 1 MiB, for MCP and the IPC socket alike. A request
+/// is a few hundred bytes; a line past this is a client gone wrong, and ends the connection.
 pub const MAX_LINE: usize = 1 << 20;
 
 /// A line that passed [`MAX_LINE`] without its newline.

@@ -65,8 +65,12 @@ pub enum Source {
     Clients,
     /// A client connected through a seat's socket.
     SeatSocket,
-    /// A seat's socket listens again, after an `accept` that failed paused it.
+    /// A seat's socket, its Wayland socket or its IPC socket, listens again, after an `accept`
+    /// that failed paused it.
     SocketPause,
+    /// A seat's IPC socket: a program connected to it, sent a request, or can take more of its
+    /// reply (`ipc/server.rs`).
+    IpcSocket,
     /// The clock's timer, due for an output's refresh.
     ClockRefresh,
     /// The clock's timer, due for the boundary an output's held presentation feedback waits for.
@@ -149,13 +153,14 @@ pub enum Source {
 
 impl Source {
     /// How many there are.
-    pub const COUNT: usize = 39;
+    pub const COUNT: usize = 40;
 
     /// Every source, in the order results give them.
     pub const ALL: [Source; Source::COUNT] = [
         Source::Clients,
         Source::SeatSocket,
         Source::SocketPause,
+        Source::IpcSocket,
         Source::ClockRefresh,
         Source::ClockPresentation,
         Source::ClockHiddenFrames,
@@ -200,6 +205,7 @@ impl Source {
             Source::Clients => "clients",
             Source::SeatSocket => "seat_socket",
             Source::SocketPause => "socket_pause",
+            Source::IpcSocket => "ipc_socket",
             Source::ClockRefresh => "clock_refresh",
             Source::ClockPresentation => "clock_presentation",
             Source::ClockHiddenFrames => "clock_hidden_frames",
@@ -252,6 +258,7 @@ impl Source {
             Source::Clients
                 | Source::SeatSocket
                 | Source::SocketPause
+                | Source::IpcSocket
                 | Source::ClockRefresh
                 | Source::ClockPresentation
                 | Source::ClockX11Manager

@@ -1,0 +1,374 @@
+{
+  "protocol": 1,
+  "requests": [
+    { "kind": "version" },
+    { "kind": "outputs" },
+    { "kind": "workspaces" },
+    { "kind": "windows", "after": 12, "limit": 64, "app_id": "org.example.app", "pid": 4242 },
+    { "kind": "focused" },
+    { "kind": "focus_window", "window": 12 },
+    { "kind": "focus", "direction": "left" },
+    { "kind": "focus_output", "output": 1 },
+    { "kind": "focus_workspace", "name": "code" },
+    { "kind": "focus_workspace_relative", "direction": "down" },
+    { "kind": "move_focused", "direction": "right" },
+    { "kind": "add_workspace", "name": "code", "output": 1 },
+    { "kind": "remove_workspace", "name": "code" },
+    { "kind": "move_window_to_workspace", "window": 12, "workspace": "code" },
+    { "kind": "toggle_special", "name": "scratch" },
+    { "kind": "move_window_to_special", "window": 12, "special": "scratch" },
+    { "kind": "move_window_to_output", "window": 12, "output": 2 },
+    { "kind": "set_tiling", "tiling": "dwindle" },
+    { "kind": "set_full_width", "window": 12, "on": true },
+    { "kind": "set_fullscreen", "window": 12, "on": true },
+    { "kind": "set_floating", "window": 12, "on": true },
+    { "kind": "set_floating_size", "window": 12, "width": 640, "height": 480 },
+    { "kind": "close_window", "window": 12 },
+    { "kind": "minimise", "window": 12 },
+    {
+      "kind": "add_output",
+      "width": 1920,
+      "height": 1080,
+      "rate": 144.0,
+      "scale": 1.25,
+      "vrr_min": 48.0,
+      "hdr": true
+    },
+    { "kind": "remove_output", "output": 2 },
+    {
+      "kind": "configure_output",
+      "output": 2,
+      "width": 2560,
+      "height": 1440,
+      "rate": 120.0,
+      "scale": 1.5,
+      "vrr_min": 60.0,
+      "hdr": true
+    }
+  ],
+  "minimal_requests": [
+    { "kind": "windows" },
+    { "kind": "add_workspace", "name": "code" },
+    { "kind": "move_window_to_workspace", "workspace": "code" },
+    { "kind": "move_window_to_special", "special": "scratch" },
+    { "kind": "move_window_to_output", "output": 2 },
+    { "kind": "set_full_width", "on": true },
+    { "kind": "set_fullscreen", "on": true },
+    { "kind": "set_floating", "on": true },
+    { "kind": "set_floating_size", "width": 640, "height": 480 },
+    { "kind": "close_window" },
+    { "kind": "minimise" },
+    { "kind": "add_output" },
+    { "kind": "configure_output", "output": 2 }
+  ],
+  "replies": {
+    "version": { "ok": { "version": "0.1.0", "protocol": 1 } },
+    "outputs": {
+      "ok": {
+        "outputs": [
+          {
+            "id": 1,
+            "seat": 2,
+            "name": "HEADLESS-1",
+            "width": 3840,
+            "height": 2160,
+            "refresh_mhz": 240000,
+            "scale": 1.5,
+            "vrr": { "min": 48.0, "max": 240.0 },
+            "hdr": "PG32UCDM",
+            "logical": { "x": 0.0, "y": 0.0, "width": 2560.0, "height": 1440.0 }
+          }
+        ]
+      }
+    },
+    "workspaces": {
+      "ok": {
+        "outputs": [
+          {
+            "output": 1,
+            "workspaces": [{ "id": 3, "name": "code", "shown": true, "windows": [12] }]
+          }
+        ]
+      }
+    },
+    "windows": {
+      "ok": {
+        "windows": [
+          {
+            "id": 12,
+            "seat": 2,
+            "shell": "xdg",
+            "app_id": "org.example.app",
+            "title": "Example",
+            "pid": 4242,
+            "output": 1,
+            "workspace_id": 3,
+            "workspace": "code",
+            "rect": { "x": 352.0, "y": 200.0, "width": 320.0, "height": 240.0 },
+            "place": { "x": 352.0, "y": 200.0, "width": 320.0, "height": 240.0 },
+            "motion_ends_ns": 1500000000,
+            "focused": true,
+            "floating": true,
+            "fullscreen": false,
+            "minimised": false,
+            "unresponsive": false
+          }
+        ],
+        "next": 12
+      }
+    },
+    "focused": {
+      "ok": {
+        "window": {
+          "id": 12,
+          "seat": 2,
+          "shell": "xdg",
+          "app_id": "org.example.app",
+          "title": "Example",
+          "pid": 4242,
+          "output": 1,
+          "workspace_id": 3,
+          "workspace": "code",
+          "rect": { "x": 352.0, "y": 200.0, "width": 320.0, "height": 240.0 },
+          "place": { "x": 352.0, "y": 200.0, "width": 320.0, "height": 240.0 },
+          "motion_ends_ns": 1500000000,
+          "focused": true,
+          "floating": true,
+          "fullscreen": false,
+          "minimised": false,
+          "unresponsive": false
+        }
+      }
+    },
+    "command": { "ok": {} },
+    "add_output": {
+      "ok": {
+        "output": {
+          "id": 2,
+          "seat": 2,
+          "name": "HEADLESS-2",
+          "width": 1920,
+          "height": 1080,
+          "refresh_mhz": 144000,
+          "scale": 1.25,
+          "vrr": { "min": 48.0, "max": 144.0 },
+          "hdr": "PG32UCDM",
+          "logical": { "x": 2560.0, "y": 0.0, "width": 1536.0, "height": 864.0 }
+        }
+      }
+    },
+    "configure_output": {
+      "ok": {
+        "output": {
+          "id": 2,
+          "seat": 2,
+          "name": "HEADLESS-2",
+          "width": 2560,
+          "height": 1440,
+          "refresh_mhz": 120000,
+          "scale": 1.5,
+          "vrr": { "min": 60.0, "max": 120.0 },
+          "hdr": "PG32UCDM",
+          "logical": { "x": 2560.0, "y": 0.0, "width": 1706.6666666666667, "height": 960.0 }
+        }
+      }
+    }
+  },
+  "refusals": [
+    { "refused": { "reason": "unknown_seat", "seat": 3, "message": "no seat 3" } },
+    { "refused": { "reason": "unknown_output", "output": 2, "message": "no output 2" } },
+    { "refused": { "reason": "unknown_window", "window": 12, "message": "no window 12" } },
+    {
+      "refused": {
+        "reason": "unknown_workspace",
+        "workspace": "code",
+        "message": "no workspace named \"code\""
+      }
+    },
+    {
+      "refused": {
+        "reason": "window_not_on_seat",
+        "window": 12,
+        "seat": 2,
+        "message": "no window 12 on seat 2"
+      }
+    },
+    {
+      "refused": {
+        "reason": "output_not_on_seat",
+        "output": 2,
+        "seat": 2,
+        "message": "no output 2 on seat 2"
+      }
+    },
+    { "refused": { "reason": "no_focused_window", "message": "no window is focused" } },
+    { "refused": { "reason": "already_exists", "message": "this id is already used" } },
+    {
+      "refused": {
+        "reason": "invalid_value",
+        "message": "a value is not finite or out of range"
+      }
+    },
+    { "refused": { "reason": "not_empty", "message": "it still holds windows" } },
+    {
+      "refused": {
+        "reason": "output_of_another_seat",
+        "message": "the output belongs to another seat"
+      }
+    },
+    { "refused": { "reason": "seat_without_output", "message": "the seat has no output" } },
+    {
+      "refused": {
+        "reason": "workspace_without_output",
+        "message": "the window's workspace has no output"
+      }
+    },
+    { "refused": { "reason": "window_tiled", "message": "the window is tiled" } },
+    {
+      "refused": {
+        "reason": "pinned_not_fullscreen",
+        "message": "a pinned window cannot be fullscreen"
+      }
+    },
+    {
+      "refused": {
+        "reason": "screen_held",
+        "message": "another window's fullscreen holds the screen"
+      }
+    },
+    {
+      "refused": {
+        "reason": "pinned_outside_shown_workspace",
+        "message": "only a window of a shown workspace can be pinned"
+      }
+    },
+    {
+      "refused": {
+        "reason": "pinned_not_floating",
+        "message": "only a floating window can be pinned"
+      }
+    },
+    {
+      "refused": {
+        "reason": "window_minimised",
+        "message": "the window is minimised: focus it to bring it back first"
+      }
+    },
+    {
+      "refused": { "reason": "window_without_output", "message": "the window is on no output" }
+    },
+    { "refused": { "reason": "window_not_shown", "message": "the window is not shown" } },
+    {
+      "refused": {
+        "reason": "invalid_output_value",
+        "message": "a scale of 9 is outside 0.25–8"
+      }
+    },
+    {
+      "refused": {
+        "reason": "output_past_renderer_limit",
+        "width": 20000,
+        "height": 10,
+        "limit": 16384,
+        "message": "invalid output: an output of 20000 × 10 pixels is larger than the renderer's limit of 16384"
+      }
+    },
+    {
+      "refused": {
+        "reason": "output_side_past_bound",
+        "width": 8193,
+        "height": 1,
+        "most": 8192,
+        "message": "an output's side is 8192 pixels at most: 8193 × 1 was asked"
+      }
+    },
+    {
+      "refused": {
+        "reason": "output_pixels_past_bound",
+        "width": 3840,
+        "height": 2161,
+        "total": 132714240,
+        "most": 132710400,
+        "outputs": 16,
+        "message": "with an output of 3840 × 2161, Yuna's outputs would hold 132714240 pixels together, past the 132710400 of 16 outputs at 3840 × 2160: make it smaller, or remove an output first"
+      }
+    },
+    {
+      "refused": {
+        "reason": "too_many_outputs",
+        "most": 16,
+        "message": "Yuna has 16 outputs already, the most it keeps"
+      }
+    },
+    {
+      "refused": {
+        "reason": "last_output_of_seat",
+        "output": 2,
+        "message": "output 2 is its seat's last one, and a seat keeps one while it lives"
+      }
+    },
+    {
+      "refused": {
+        "reason": "output_refused_by_layout",
+        "layout": {
+          "reason": "invalid_value",
+          "message": "a value is not finite or out of range"
+        },
+        "message": "invalid output: the layout refuses it: a value is not finite or out of range"
+      }
+    },
+    {
+      "refused": {
+        "reason": "renderer_failed",
+        "message": "renderer: cannot allocate an output's buffer: no memory"
+      }
+    },
+    {
+      "refused": {
+        "reason": "workspace_name_past_bound",
+        "bytes": 257,
+        "most": 256,
+        "message": "a workspace's name is 256 bytes at most in UTF-8: this one takes 257"
+      }
+    },
+    {
+      "refused": {
+        "reason": "unknown_command",
+        "message": "Yuna does not know this command"
+      }
+    }
+  ],
+  "errors": [
+    {
+      "error": {
+        "reason": "malformed",
+        "message": "a request is one JSON object on one line, such as {\"kind\":\"version\"}"
+      }
+    },
+    {
+      "error": {
+        "reason": "unknown_field",
+        "message": "unknown field `x`, expected `window`"
+      }
+    },
+    { "error": { "reason": "missing_field", "message": "missing field `window`" } },
+    {
+      "error": {
+        "reason": "invalid_value",
+        "message": "invalid type: string \"3\", expected u64"
+      }
+    },
+    {
+      "error": {
+        "reason": "line_too_long",
+        "message": "a line is 1048576 bytes at most: the connection is closed"
+      }
+    },
+    {
+      "error": {
+        "reason": "too_many_connections",
+        "message": "Yuna serves 64 connections to this socket already: close one"
+      }
+    }
+  ]
+}
