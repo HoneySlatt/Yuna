@@ -11,9 +11,10 @@ limits are in its code's documentation, linked from here; why each decision was 
 **The parts, bottom up:**
 
 - **The pure models.** [`yuna-layout`](#the-layout-model) decides where every window goes.
-  [`yuna-motion`](#motion) turns the layout's jumps into what each frame draws. Neither knows
-  Wayland, Smithay, a renderer or a clock. Both name their ids and geometry from `yuna-types`, the
-  shared vocabulary that depends on nothing.
+  [`yuna-motion`](#motion) turns the layout's jumps into what each frame draws.
+  [`yuna-surfaces`](#the-queue-of-commits) holds the queue of commits and the surfaces' store,
+  built alone and wired at M2.16. None knows Wayland, Smithay, a renderer or a clock. They name
+  their ids and geometry from `yuna-types`, the shared vocabulary that depends on nothing.
 - **The headless compositor**, the `yuna` crate's library, on Smithay. In front: the Wayland
   protocols, and for each seat [XWayland](#xwayland) with Yuna's own X11 window manager. Behind:
   the layout and the motion. Underneath: virtual [outputs](#outputs), refreshed by one
@@ -89,6 +90,7 @@ One Cargo workspace; its crates live in `crates/`.
 | `yuna-ipc` | the commands a caller asks of the compositor, why one is refused ([ADR-0146](adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md)), and the events it tells ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)) | `yuna-types` |
 | `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
+| `yuna-surfaces` | the queue of commits and the surfaces' store, not yet wired ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) to [ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)) | `yuna-types`, rustc-hash |
 | `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-types`, and the crates below |
 | `yuna-wlcs` | [WLCS](#wlcs)'s integration module, a shared library WLCS loads, on the `yuna` library's interface | `yuna`, `yuna-types` |
 | `yuna-bench` | the rivals' bench, the parity script and WLCS's runner | nothing of Yuna's |
@@ -108,8 +110,8 @@ One Cargo workspace; its crates live in `crates/`.
 - At run time Yuna needs libxkbcommon, linked; libglvnd's EGL and Mesa, loaded; Xwayland, found
   on `PATH`; and `dbus-daemon` for the accessibility buses, named by `YUNA_DBUS_DAEMON`, else
   found on `PATH`. The development shell and Yuna's package give all four (`flake.nix`).
-- The rules: `yuna-types`, `yuna-ipc`, `yuna-layout` and `yuna-motion` hold no Wayland or
-  Smithay object;
+- The rules: `yuna-types`, `yuna-ipc`, `yuna-layout`, `yuna-motion` and `yuna-surfaces` hold no
+  Wayland or Smithay object;
   `yuna-types` depends on nothing; no crate re-exports another's types: each names the crate
   that defines them (ADR-0146); `yuna-bench` depends on nothing of `yuna`, so that it measures Yuna as it measures the
   others; `yuna` uses `yuna-bench` only in its tests and examples.
@@ -125,8 +127,7 @@ One Cargo workspace; its crates live in `crates/`.
   `std::thread`'s spawns outside `tasks::spawn`; the tests, the examples and `yuna-bench` allow
   them at their roots, and WLCS's module's one thread expects the lint. `yuna` is the
   transitional crate until M2.19: the check keeps its lists exact, and review keeps them
-  shrinking. The map also lists crates not made yet, each made with its milestone: `yuna-surfaces`,
-  the queue of commits and the surfaces' store, at M2.6
+  shrinking. The map also lists crates not made yet, each made with its milestone
   ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 
 ## The layout model
@@ -188,6 +189,31 @@ an arrangement.
 - **Its settings.** Both headless modes run with animations off, each change instant;
   `--animations` and `--reduced-motion` turn them on
   ([ADR-0109](adr/0109-animations-and-effects-what-moves-reduced-motion-and-games.md)).
+
+## The queue of commits
+
+`yuna-surfaces` decides what a client's commit becomes, what it waits for and when it applies
+([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) to
+[ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)). Its
+crate documentation, [`lib.rs`](../crates/yuna-surfaces/src/lib.rs), states its contract, its
+bounds and how it fails. It is built alone: Yuna still applies commits through Smithay, and M2.16
+wires the crate behind a switch.
+
+- **Its boundary.** It knows surfaces and clients by `yuna-types`' ids, and stores a record whose
+  type the core defines. It holds no Wayland or Smithay object, reads no clock and no descriptor:
+  the core gives the time and a token for each constraint, a fence or a barrier it waits on
+  itself.
+- **The flow, once wired.** The core tells it each input: a surface made, a commit, a
+  subsurface's parent or mode, a surface destroyed, a client gone, a token cleared, a transaction
+  opened, the time passed. Each input writes what it caused into one `Effects`, which the core
+  reuses: batches of applies, transactions done, tokens and records given back, objects made
+  inert. The core then tells each protocol module the surface applied through its number, and
+  the scene takes the batches between two latches.
+- **Its model.** Wayland 1.26's content-update graph, as written, with the rules of ADR-0167
+  where the text is silent; a transaction across windows is one more constraint; a surface holds
+  at most 32 waiting updates, merged past it.
+- **Its checks.** Scenarios name the column of three and the late fence; property tests compare it
+  with a plain model of the text, and check that every queue empties once every token is cleared.
 
 ## The headless compositor
 
@@ -881,6 +907,10 @@ and each test file's documentation says what the file covers.
   sequences of operations.
 - **Motion**: `crates/yuna-motion/tests/`, against numerical integration and known values,
   scenarios, and random sequences.
+- **The queue of commits**: `crates/yuna-surfaces/tests/`: `scenarios.rs`, one test per
+  behaviour, the column of three and the late fence among them; `properties.rs`, random
+  sequences compared with a plain model of the protocol's text, and checked for safety and for
+  liveness, every queue empty once every token is cleared.
 - **The headless compositor**: `crates/yuna/tests/headless/`, one test binary. The compositor
   runs in the test's own thread on the manual clock, beside test clients written with
   `wayland-client`: `client.rs` and `client/`, and the `*_client.rs` files for selections, input,

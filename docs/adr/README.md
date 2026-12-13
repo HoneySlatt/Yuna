@@ -186,4 +186,5 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0163](0163-constraints-tokens-the-core-gives-the-transactions-time-the-crates.md) | Constraints: tokens the core gives; the transactions' time, the crate's | Accepted |
 | [0164](0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md) | The bounds of the queue and the surfaces: a merge at 32, inert objects | Accepted; supersedes in part 0131; superseded in part by 0166 |
 | [0165](0165-transactions-across-windows-one-in-flight-200-ms-a-late-member-left-out.md) | Transactions across windows: one in flight, 200 ms, a late member left out | Accepted |
-| [0166](0166-yuna-surfaces-interface-effects-in-the-callers-buffer-three-classes-of-constraints.md) | `yuna-surfaces`' interface: effects in the caller's buffer, three classes of constraints | Accepted; supersedes in part 0164 |
+| [0166](0166-yuna-surfaces-interface-effects-in-the-callers-buffer-three-classes-of-constraints.md) | `yuna-surfaces`' interface: effects in the caller's buffer, three classes of constraints | Accepted; supersedes in part 0164; superseded in part by 0167 |
+| [0167](0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md) | The content-update graph where the text is silent: drops and merges | Accepted; supersedes in part 0166 |

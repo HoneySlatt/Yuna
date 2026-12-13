@@ -1,0 +1,18 @@
+[package]
+name = "yuna-surfaces"
+description = "Yuna's queue of commits and surfaces' store: wayland 1.26's content-update graph, its constraints, bounds and transactions, with no Wayland object"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+yuna-types = { path = "../yuna-types" }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

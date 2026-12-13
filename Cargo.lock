@@ -988,6 +988,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yuna-surfaces"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "rustc-hash",
+ "yuna-types",
+]
+
+[[package]]
 name = "yuna-types"
 version = "0.1.0"
 

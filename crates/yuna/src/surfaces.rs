@@ -10,8 +10,10 @@
 //! cached state applies. When the surface is destroyed, each module drops its record.
 //!
 //! The modules on it: colour management (`colour/`) and the X11 shell (`xwayland/shell.rs`).
-//! At M2.6 this type moves into the queue's crate, `yuna-surfaces`, where a commit's state waits
-//! for its blockers as numbered copies.
+//! This type stays here until M2.16 wires the queue's crate, `yuna-surfaces`, whose `Buffered`
+//! keeps a commit's state as numbered copies while it waits; the modules then take that type,
+//! whichever of Smithay's store and Yuna's the switch of M2.16 picks
+//! ([ADR-0162](../../../docs/adr/0162-yuna-surfaces-stores-the-cores-record-the-modules-keep-their-copies.md)).
 
 /// A surface's state of one module: pending while requests write it, current once Smithay
 /// applies the surface's state. Pending stays as it was after an apply, as the protocols ask of

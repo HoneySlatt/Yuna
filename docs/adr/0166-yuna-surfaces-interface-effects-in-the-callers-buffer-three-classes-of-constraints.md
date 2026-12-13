@@ -2,7 +2,9 @@
 
 - Status: Accepted; supersedes in part
   [0164](0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md) (the merge
-  at the bound)
+  at the bound); superseded in part by
+  [0167](0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md) (the merge at
+  the bound)
 - Date: 2026-12-12
 
 ## Context

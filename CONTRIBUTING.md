@@ -288,10 +288,10 @@ nix build --out-link /tmp/opium github:HoneySlatt/Opium/<revision>
 YUNA_OPIUM=/tmp/opium/bin/opium nix develop -c cargo test -p yuna --test opium -- --ignored
 ```
 
-The property tests, the layout model's (`crates/yuna-layout/tests/properties.rs`), the
-compositor's random requests (`crates/yuna/tests/headless/random_requests.rs`) and the events'
-oracle (`crates/yuna/tests/headless/event_stream.rs`), shrink a failure
-to the shortest sequence that still fails, and keep its seed in a `.proptest-regressions` file
+The property tests, the layout model's (`crates/yuna-layout/tests/properties.rs`), the queue of
+commits' (`crates/yuna-surfaces/tests/properties.rs`), the compositor's random requests
+(`crates/yuna/tests/headless/random_requests.rs`) and the events' oracle
+(`crates/yuna/tests/headless/event_stream.rs`), shrink a failure to the shortest sequence that still fails, and keep its seed in a `.proptest-regressions` file
 beside the test. Commit that file with the fix: the case then runs at every check. A seed
 replays its case only while the test's generator stays the same; when you change the random
 requests' generator, write each sequence found into `sequences_found_before` in that file, and

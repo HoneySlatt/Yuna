@@ -53,6 +53,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   marked fact compared with what was last told; at each round's end in `yuna mcp`, and at each
   `events` call
   ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)).
+- **Batch** (Stage 2a): the content updates one input to `yuna-surfaces` applies together, a
+  parent's before its children's: a candidate's graph, or a transaction's members; the scene takes
+  the batches between two latches
+  ([ADR-0166](adr/0166-yuna-surfaces-interface-effects-in-the-callers-buffer-three-classes-of-constraints.md)).
 - **Camera**: the position of a scrolling workspace's view on its strip, `view_x`; it moves on a
   spring while windows keep their places
   ([ADR-0111](adr/0111-the-layout-models-shape-plain-ids-a-branch-per-seat-asked-and-committed-sizes.md)).
@@ -74,10 +78,15 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   syncobj point, a FIFO barrier, a commit-timing target, a *transaction*; a token the core gives
   `yuna-surfaces`
   ([ADR-0163](adr/0163-constraints-tokens-the-core-gives-the-transactions-time-the-crates.md)).
-- **Content update** (Stage 2a): the state one `wl_surface.commit` makes, numbered in its surface's
+- **Content update** (Stage 2a): the state a `wl_surface.commit` makes, numbered in its surface's
   order; *sync* when the surface is effectively synchronised at the commit, *desync* otherwise;
-  wayland 1.26's term, the unit of Yuna's queue of commits
-  ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md)).
+  wayland 1.26's term, the unit of Yuna's queue of commits. Past the queue's bound, later commits
+  merge into the newest one waiting, which keeps its number: one update may then hold several
+  commits
+  ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md),
+  [ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)).
+  A *candidate* is a desync update with no sync update in front of it in its queue: the graph it
+  reaches applies once nothing in it is held.
 - **Core** and **stack** (bench): a compositor's core is its own process and its descendants, in
   the `core` control group of its sandbox; its stack is every process of the sandbox, its session
   bus included, the bench's clients left out.
@@ -192,6 +201,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).
 - **lavapipe**: Mesa's Vulkan driver that draws on the CPU; the applications' tests give it to
   every Vulkan client.
+- **Late member** (Stage 2a): a window that was not ready at a *transaction*'s deadline: it is
+  left out of later transactions at once, until it commits an update tagged with one
+  ([ADR-0165](adr/0165-transactions-across-windows-one-in-flight-200-ms-a-late-member-left-out.md)).
 - **Layer**: the part of a workspace a window is placed in: the strip of scrolling columns, the
   tiles of dwindle, the floating windows, or the pinned ones above them
   ([ADR-0111](adr/0111-the-layout-models-shape-plain-ids-a-branch-per-seat-asked-and-committed-sizes.md)).

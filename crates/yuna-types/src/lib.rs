@@ -47,6 +47,16 @@ pub struct OutputId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SeatId(pub u64);
 
+/// A surface: a client's `wl_surface`, named by the caller. Never reused within a Yuna, so that a
+/// stale id names nothing rather than another surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SurfaceId(pub u64);
+
+/// A client: one connection to Yuna's Wayland socket, named by the caller. Never reused within a
+/// Yuna, so that what is counted for a client that left never reaches another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ClientId(pub u64);
+
 /// A workspace's id, which the layout model gives every workspace it creates: named, unnamed or
 /// special. Ids start at 1 and are never reused for the life of a layout, across seats. A
 /// workspace keeps its id when it moves to another output and back, and when it loses its name.

@@ -4,6 +4,45 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.6 — The queue and the store, alone (2026-12-12)
+
+On the owner's second machine. Counts, not times: the machine's load moves neither.
+
+- **A frame's work on the model**, `yuna-surfaces`' `queue` example in release
+  (`crates/yuna-surfaces/examples/queue.rs`, its cases described there), in `nix develop .#parity`:
+  callgrind's instructions at 1,000 and 2,000 frames after 1,000 of warm-up, their difference over
+  1,000; DHAT's total allocations at 10,000 and 20,000 frames. The record stored is a buffer id
+  alone; the core's, at M2.16, will cost more to move. The commands, for each case `<case>`:
+
+```sh
+nix develop .#parity -c cargo build --release -p yuna-surfaces --example queue
+nix develop .#parity -c valgrind --tool=callgrind --callgrind-out-file=/dev/null \
+    target/release/examples/queue <case> 1000    # then 2000; "Collected" is the count
+nix develop .#parity -c valgrind --tool=dhat --dhat-out-file=/dev/null \
+    target/release/examples/queue <case> 10000   # then 20000; "Total" is the count
+```
+
+| Case | Instructions a frame | Allocated at 10,000 and 20,000 frames |
+|---|---|---|
+| `plain`: a commit that nothing holds | 1,580 | 5,703 bytes in 27 blocks, both |
+| `game`: a fenced commit, its fence cleared | 2,570 | 6,074 bytes in 30 blocks, both |
+| `video`: a fenced subsurface and its window | 4,891 | 6,939 bytes in 37 blocks, both |
+| `column`: a transaction over three windows | 10,694 | 7,176 bytes in 36 blocks, both |
+| `chain`: 65 surfaces, a sync chain 64 deep | 122,684, about 1,890 a surface | 117,047 bytes in 269 blocks, both |
+| `flood`: every commit merged at the bound | 1,714 | 17,683 bytes in 66 blocks, both |
+
+- No case allocates once warm: its totals are the same at 10,000 and 20,000 frames. The chain's
+  cost grows with its surfaces, not their square.
+- **The properties at length**: the three of `crates/yuna-surfaces/tests/properties.rs` pass at
+  400,000 cases each (`PROPTEST_CASES=400000`, release), 2026-12-13.
+- **Not measured**: any time. The worst cases at the bounds run on the state thread and may
+  take more than a frame: a client gone with 4,096 surfaces of 32 waiting updates each, a window
+  destroyed whose held update reaches 1,023 children's full queues. They are timed on the owner's
+  go, on a quiet machine, before M2.16 wires the crate. Nor the bytes a surface, and the core's
+  `Effects`, keep after a burst: both keep their largest capacity.
+- No check yet guards "no allocation a frame" for this crate: the parity script counts the
+  compositor's, which reaches the crate at M2.16.
+
 ## M2.5 — The boundary (2026-12-12)
 
 On the owner's second machine, loaded as for M2.4d.

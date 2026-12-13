@@ -184,9 +184,13 @@ read again.
   protocol modules follow
   ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md));
   wayland 1.26 applies only what the child committed
-  ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md)). Paid at
-  Stage 2a, M2.16 (the store, wired behind a switch), on Yuna's side of the switch, and gone with
-  Smithay at M2.19.
+  ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md)). And a
+  synchronised subsurface whose parent is destroyed stays synchronised without a parent, so its
+  commits never apply until it is attached again (`compositor/handlers.rs:549`), where Yuna's
+  queue makes it a root
+  ([ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)).
+  Paid at Stage 2a, M2.16 (the store, wired behind a switch), on Yuna's side of the switch, and
+  gone with Smithay at M2.19.
 - A seat's 256 clients, all frozen, can make Yuna hold each one's outgoing buffer and the
   descriptors its events carry: up to 1 MiB each, some 256 MiB a seat
   ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)). The owner
