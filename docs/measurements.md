@@ -4,6 +4,20 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.6b — Minimising and a floating agent's seat (2026-12-13)
+
+On the owner's second machine, loaded by other sessions (load average 20 to 43): nothing timed.
+
+- **What the milestone touches**: the layout's operations on a window, which now ask whether it is
+  minimised, a lookup of its record; and each arrangement, which tells a minimised window it is
+  hidden without counting it waiting. CI's parity job counts their instructions at the push
+  (ADR-0142), against its pinned baseline; no figure was taken by hand.
+- **Bounds**: a minimised window costs the layout a place in its workspace's list, walked only to
+  bring it back, to read its state (`Layout::window`) and by the invariants' check. The windows'
+  caps bound the list (`MAX_WINDOWS`).
+- **Not measured**: any time, and the parity's timed runs, which wait for the owner's go with
+  those of M2.4b to M2.6.
+
 ## M2.6 — The queue and the store, alone (2026-12-12)
 
 On the owner's second machine. Counts, not times: the machine's load moves neither.

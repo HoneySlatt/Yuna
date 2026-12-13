@@ -11,10 +11,12 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 
 - Stage 1 is done, 0.1 tagged `v0.1.0` on 2026-11-19 ([history](history.md)); Stage 2's opening
   design on 2026-11-19 (ADR-0133 to ADR-0141).
-- **Done**: M2.1 to M2.5 (2026-11-21 to 2026-12-12); M2.6 on 2026-12-13 (ADR-0161 to ADR-0167).
-  Waiting for the owner's go: the timed parity runs of M2.4b to M2.5, `events_look`'s release
+- **Done**: M2.1 to M2.5 (2026-11-21 to 2026-12-12); M2.6 on 2026-12-13 (ADR-0161 to ADR-0167);
+  M2.6b on 2026-12-13 (ADR-0168, ADR-0169).
+  Waiting for the owner's go: the timed parity runs of M2.4b to M2.6b, `events_look`'s release
   figures, and M2.6's worst cases at the bounds.
-- The owner inserted M2.6b and M2.6c on 2026-12-13, for SlimeEngine, uwui and Pluto. **Next: M2.6b**, then M2.6c, then M2.7.
+- M2.6b and M2.6c, inserted on 2026-12-13 for SlimeEngine, uwui and Pluto. **Next: M2.6c**,
+  then M2.7.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - The owner's desktop runs niri since 2026-11-16: Stage 2's goal is to replace it.
@@ -140,7 +142,7 @@ M2.18 may run any time after M2.4d. A milestone that turns out too large is spli
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6 done; M2.6b next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6b done; M2.6c next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas
