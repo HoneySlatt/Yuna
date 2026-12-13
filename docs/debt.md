@@ -877,7 +877,8 @@ Yuna's code were not traced.
   timestamps from libinput.
 - `_NET_WM_MOVERESIZE` is taken and does nothing: Yuna has no interactive move. A request to
   iconify or hide (`WM_CHANGE_STATE`, `_NET_WM_STATE_HIDDEN`) does nothing: Yuna minimises
-  nothing. Moves are paid at Stage 2c, with Super-drag; minimising, if the owner wants it.
+  nothing yet. Moves are paid at Stage 2c, with Super-drag; minimising at Stage 2a, M2.6b
+  ([ADR-0168](adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)).
 - A managed window typed a menu, a notification or a tooltip, not override-redirect, is managed
   as any window: tiled, unless it names a parent. Paid at Stage 2c, with the rules per
   application.

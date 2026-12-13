@@ -84,7 +84,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0061](0061-yunas-uses.md) | Yuna's uses: creation, capture, games, HDR per display, development | Accepted; superseded in part by 0109 and 0110; amends 0007, 0010 and 0058 |
 | [0062](0062-the-compositors-comfort-and-look.md) | The compositor's comfort and look | Accepted; superseded in part by 0109, 0110, 0121 and 0130; amends 0005 and 0010 |
 | [0063](0063-vulkan-alone-and-uwui-for-what-yuna-draws.md) | Vulkan alone, and uwui for what Yuna draws and for Hollow | Superseded by 0073; supersedes 0041; amends 0004, 0012 and 0057 |
-| [0064](0064-what-the-best-desktops-taught-yuna.md) | What the best desktops taught Yuna | Accepted; superseded in part by 0107, 0108, 0110 and 0129; amends 0019 and 0057; amended by 0065 |
+| [0064](0064-what-the-best-desktops-taught-yuna.md) | What the best desktops taught Yuna | Accepted; superseded in part by 0107, 0108, 0110, 0129 and 0168; amends 0019 and 0057; amended by 0065 |
 | [0065](0065-what-hollow-asks-of-yuna.md) | What Hollow asks of Yuna: a sharing event, a greeter mode, a locker's relief | Superseded by 0107; superseded in part by 0086; amends 0064 |
 | [0066](0066-yunas-own-x11-window-manager-on-x11rb.md) | Yuna's own X11 window manager, on x11rb | Accepted |
 | [0067](0067-one-xwayland-per-seat-on-demand-behind-a-cookie.md) | One XWayland per seat, on demand, behind a cookie | Accepted |
@@ -188,3 +188,6 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0165](0165-transactions-across-windows-one-in-flight-200-ms-a-late-member-left-out.md) | Transactions across windows: one in flight, 200 ms, a late member left out | Accepted |
 | [0166](0166-yuna-surfaces-interface-effects-in-the-callers-buffer-three-classes-of-constraints.md) | `yuna-surfaces`' interface: effects in the caller's buffer, three classes of constraints | Accepted; supersedes in part 0164; superseded in part by 0167 |
 | [0167](0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md) | The content-update graph where the text is silent: drops and merges | Accepted; supersedes in part 0166 |
+| [0168](0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md) | Yuna minimises: a window out of the layout, silent, back in its place | Accepted; supersedes in part 0064 |
+| [0169](0169-floating-an-agents-seat-whose-windows-float-at-their-own-size.md) | `--floating`: an agent's seat whose windows float at their own size | Accepted |
+| [0170](0170-a-command-interface-for-programs-an-ipc-socket-and-yuna-msg.md) | A command interface for programs: an IPC socket and `yuna msg` | Accepted |

@@ -9,20 +9,12 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 
 ## Current
 
-- Stage 1 is done, 0.1 tagged `v0.1.0` on 2026-11-19 ([history](history.md)). No 0.1.1: the
-  owner chose on 2026-11-19 to carry `yuna mcp`'s missed start budgets and motion's judgement into
-  M2.1.
-- Stage 2's opening design is done (2026-11-19): ADR-0133 to ADR-0141, 2a's milestones below,
-  the debt placed ([debt](debt.md)).
-- **Done on 2026-11-21/22**: M2.1 (ADR-0142, ADR-0143); M2.2 (ADR-0145 to ADR-0148); M2.3
-  (ADR-0149, ADR-0150); M2.4's design (ADR-0151 to ADR-0155); M2.4a; M2.4b, whose timed parity
-  run waits for the owner's go (ADR-0142).
-- **M2.4c** done on 2026-11-25 (ADR-0156, ADR-0157); its timed parity run and `events_look`'s
-  release figures wait for the owner's go.
-- **M2.4d** (ADR-0158) and **M2.5** (ADR-0159, ADR-0160) done on 2026-12-12, decided while the
-  owner was away, approved by the owner that day. Their timed runs wait for the owner's go.
-  **M2.6** done on 2026-12-12 (ADR-0161 to ADR-0167): `yuna-surfaces`, alone; its worst cases
-  at the bounds are timed on the owner's go. **Next: M2.7**.
+- Stage 1 is done, 0.1 tagged `v0.1.0` on 2026-11-19 ([history](history.md)); Stage 2's opening
+  design on 2026-11-19 (ADR-0133 to ADR-0141).
+- **Done**: M2.1 to M2.5 (2026-11-21 to 2026-12-12); M2.6 on 2026-12-13 (ADR-0161 to ADR-0167).
+  Waiting for the owner's go: the timed parity runs of M2.4b to M2.5, `events_look`'s release
+  figures, and M2.6's worst cases at the bounds.
+- The owner inserted M2.6b and M2.6c on 2026-12-13, for SlimeEngine, uwui and Pluto. **Next: M2.6b**, then M2.6c, then M2.7.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - The owner's desktop runs niri since 2026-11-16: Stage 2's goal is to replace it.
@@ -87,6 +79,12 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 - **M2.6 The queue and the store, alone.** A pure crate: blockers as descriptors, transactions
   with their timeout, the bounds of what ADR-0131 leaves unbounded; property tests. *Done when*
   the column of three and the late fence pass as scenarios on the model (ADR-0161 to ADR-0167).
+- **M2.6b Minimising and a floating agent's seat.** ADR-0168: minimised, a state of the layout
+  model, sent nothing, back in its place; X11 too. ADR-0169: `--floating`. *Done when* a window that minimises gets nothing for 10 s on an agent's seat, then
+  comes back in its place, and a window of 8,692 × 64 opens at its size with `--floating`.
+- **M2.6c The IPC.** ADR-0170: its design first, put to the owner; then the socket, `yuna msg`,
+  the window tree and events, the commands, outputs, a floating window's size, minimising. *Done
+  when* SlimeEngine's `resized` runs through `yuna msg`.
 - **M2.7 The scene, alone.**
   [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md) whole: batches,
   views, latches, the lock, cursors and drag icons, output transforms, the colour steps' shape.
@@ -142,7 +140,7 @@ M2.18 may run any time after M2.4d. A milestone that turns out too large is spli
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6 done; M2.7 next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6 done; M2.6b next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

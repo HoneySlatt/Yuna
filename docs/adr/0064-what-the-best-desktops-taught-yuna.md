@@ -8,7 +8,8 @@
   [0108](0108-the-lock-begun-by-yuna-a-dead-or-frozen-locker-relieved.md) (the dead-locker screen),
   [0110](0110-the-layouts-and-their-behaviours.md) (points 1 and 3, focus marked and several
   fullscreen windows), [0129](0129-configuration-in-kdl-its-includes-and-variants.md) (configuration
-  includes)
+  includes), [0168](0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)
+  (minimising)
 - Date: 2026-11-14
 
 ## Context

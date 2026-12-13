@@ -10,23 +10,34 @@ Weston, KWin or Mutter. Each moves to Yuna in its own sessions, by starting `yun
 --agent-seat` where it started sway: an agent's seat, its virtual keyboard and pointer, and
 `wlr-screencopy` ([ADR-0126](adr/0126-yuna-and-the-owners-other-projects.md)). Yuna's tests run
 uwui's and Pluto's drivers that way, at a pinned revision (`crates/yuna/tests/consumers.rs`).
-What sway's IPC (`swaymsg`) gives, the outputs and the window tree, has no equivalent before
-Hollow's interface (Stage 2). [`protocols.md`](protocols.md) says what each protocol below is in
-Yuna. Read in each repository on 2026-11-17.
+What sway's IPC (`swaymsg`) gives, the outputs and the window tree, comes with Yuna's IPC and
+`yuna msg` at M2.6c ([ADR-0170](adr/0170-a-command-interface-for-programs-an-ipc-socket-and-yuna-msg.md)).
+[`protocols.md`](protocols.md) says what each protocol below is in Yuna. Read in each repository
+on 2026-11-17; SlimeEngine's rows from 2026-12-13 as its session stated them, while it moved its
+windowed checks from Weston to Yuna. "Not decided" rows are placed with the owner one at a time.
 
 ## The projects that measure and test
 
 | Project | What it needs of a compositor | Yuna's answer |
 |---|---|---|
 | uwui | `measure.py` in a headless sway at 3840 × 2160, 240 Hz, scale 1.5, with Xwayland: a virtual pointer, copies with damage (`wlr-screencopy` v3) timed by the compositor, `xdg-output` | `measure.py --display` in `yuna --headless --agent-seat`, whose default output is that one; tested (ADR-0126) |
-| uwui | `swaymsg` for the output's rate and the window tree; `grim` for a `shot` step | No IPC before Stage 2; `grim` 1.5 speaks both capture protocols Yuna offers, not run in Yuna's tests |
+| uwui | `swaymsg` for the output's rate and the window tree; `grim` for a `shot` step | `yuna msg`, M2.6c (ADR-0170); `grim` 1.5 speaks both capture protocols Yuna offers, not run in Yuna's tests |
 | uwui | sway's headless output refreshes at 243 Hz, not 240; no headless compositor emulates VRR | Yuna's outputs keep their rate on its clock ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) and emulate VRR (M1.6) |
 | uwui | Hosted by Yuna for what Yuna draws, a failure of it never taking Yuna down | [ADR-0106](adr/0106-vulkan-alone-and-uwui-hosted-for-what-yuna-draws.md), Stage 2 |
 | Pluto | Its rivals' bench drives each subject in a headless sway through `pluto-input`: one virtual keyboard of its own keymap and one virtual pointer for a run | Offered on agents' seats; tested at a pinned revision (ADR-0126) |
-| Pluto | The bench waits on sway's window events and tree (`swaymsg`), and shoots with `grim` | No IPC before Stage 2; `grim` as uwui's |
+| Pluto | The bench waits on sway's window events and tree (`swaymsg`), and shoots with `grim` | `yuna msg`, M2.6c (ADR-0170); `grim` as uwui's |
 | Pluto | Its own measures run in a headless Weston and read no presentation time | Yuna's presentation times are honest ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) |
 | SlimeEngine | Its examples in headless Weston, sway, KWin and Mutter; wlroots' virtual keyboard and pointer for sway (libei for KWin and Mutter, XTest for X11), `wlrctl` for its input-to-present measure | Virtual input on agents' seats (ADR-0116); libei not offered; its examples already run in Yuna's weekly job through `yuna mcp` ([ADR-0122](adr/0122-real-applications-in-ci-and-rest-checked-on-the-program.md)) |
 | SlimeEngine | `ext-data-control-v1` | Offered to the owner's seat alone: a test of it runs `yuna --headless` without `--agent-seat` |
+| SlimeEngine | `ext-data-control-v1` on an agent's seat too, beside its virtual input, for its copy and paste test and M6d.8; without it arboard falls back on X11 | Not decided |
+| SlimeEngine | A window minimised by `set_minimized` gets nothing that wakes it, for 10 s (its `drive` test) | M2.6b ([ADR-0168](adr/0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md)) |
+| SlimeEngine | Windows that keep the size they ask, wider than the output (`oversize`), resized while they run (`resized`, `resized-while-submitting`) | `--floating` at M2.6b ([ADR-0169](adr/0169-floating-an-agents-seat-whose-windows-float-at-their-own-size.md)); the resize by `yuna msg` at M2.6c |
+| SlimeEngine | On an agent's seat without a display, limited to it: move a window to another output or workspace, hide and show it, resize a floating one, change an output's scale or rate, plug and unplug outputs, add a seat; the window tree and its events | `yuna msg`, M2.6c (ADR-0170); adding a seat at M2.12 |
+| SlimeEngine | An input method a test drives on an agent's seat: `input-method-v2` offered there, or a command for preedit and commit (M6d.8) | Not decided; agents have one through `yuna mcp` |
+| SlimeEngine | Virtual touch on agents' seats, later a stylus and gestures (uwui-desktop reads `wl_touch`) | Not decided |
+| SlimeEngine | Windows moved and resized by their client (`xdg_toplevel.move`, `.resize`), and maximised (M6d.7e); Yuna answers server-side decorations but draws no title bar: is that meant? | Moves at Stage 2c ([debt](debt.md)); maximising and decorations not decided |
+| SlimeEngine | Drag and drop between two clients with the virtual pointer, on an agent's seat | Not decided |
+| SlimeEngine | `layer-shell` and `session-lock` without a display, for Hollow and Amane, which `agent-headless` still runs in sway | Not decided |
 | SlimeEngine | `wp_fifo_v1` and `wp_commit_timing_v1`, so that FIFO works without frame callbacks; a hidden window not waiting a second for each frame | Stage 2, a hidden game paced at its configured rate ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) |
 | SlimeEngine | `xdg-foreign`; pointer constraints and relative pointer, checked by hand | Stage 2c ([ADR-0061](adr/0061-yunas-uses.md)) |
 | SlimeEngine | Survive a GPU reset, which ended niri and the session | Recovery without a restart, Stage 2b ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)) |
