@@ -385,18 +385,26 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   ([measurements](measurements.md)); Codex and OpenCode are untested, and which revision of MCP
   each client speaks, Claude Code's included, is not recorded. Paid at Stage 2a, M2.18b (replies
   bounded, other clients).
-- A `yuna mcp` killed by SIGKILL leaves its programs running, their Wayland connection closed:
-  nothing ends them. Its folder of sockets and logs, up to 160 MiB, stays in `XDG_RUNTIME_DIR`
-  until the next `yuna mcp` starts there and removes it, its lock free; its seats' homes, bounded
-  by the disk alone, stay in `TMPDIR` until a `yuna mcp` starts with the same `TMPDIR`. So does
-  one that aborts, overflows its stack or panics inside its panic hook: no hook runs then, or it
-  cannot finish. A panic of its state ends them
-  ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)). Stopping can take 4 s,
-  a second for the last replies and three for the programs, and an MCP client may kill Yuna
-  sooner. Paid at Stage 2a, M2.18a (the programs contained), by a namespace per seat (ADR-0174).
-- A test of `tests/mcp.rs` that fails drops its `yuna mcp` with SIGKILL, so its programs run
-  on: the tests that start a busy program end it before they assert. Paid at Stage 2a, M2.18a (the
-  programs contained).
+- A `yuna mcp` killed by SIGKILL leaves its folder of sockets and logs, up to 160 MiB, in
+  `XDG_RUNTIME_DIR` until the next `yuna mcp` starts there and removes it, its lock free; its
+  seats' homes, bounded by the disk alone, stay in `TMPDIR` until a `yuna mcp` starts with the
+  same `TMPDIR`. So does one that aborts, overflows its stack or panics inside its panic hook: no
+  hook runs then, or it cannot finish. Its programs end with it, by their seats' inits
+  ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)); a panic
+  of its state ends them and removes the folders
+  ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)). Paid at Stage 2a,
+  M2.18a (the programs contained), when the folders are swept.
+- Stopping waits for each seat in turn: its init's answer to the ending signal, up to 5 s, then
+  its end, up to 2 s in namespace mode and 6 s in tree mode, before the programs' 2 s of grace
+  and 1 s of SIGKILL; a seat's `close` answers within 3 s only while its init answers at once.
+  An MCP client may kill Yuna sooner (Claude Code does after 0.5 s), which ends the programs all
+  the same. A seat's init that does not answer within 5 s ends every program of its seat. Kept:
+  an init answers in milliseconds on a machine that is not starved; the waits are bounds.
+- In tree mode, where the kernel refuses a seat's namespaces (Ubuntu's AppArmor, Docker's
+  seccomp, Flatpak), a seat's init SIGKILLed, or ended by the OOM killer, at the same moment as
+  Yuna leaves its programs running, unless their guardians live to end them; the programs see the
+  machine's `/proc`, and a setuid program elevates. Kept: ADR-0174 states it; namespace mode
+  closes it, and each program's `containment` says which applies.
 - A folder with no lock file, a `yuna mcp`'s older than its lock, is never swept: nothing tells
   whether its Yuna lives. It is removed by hand. So is a folder whose making a crash interrupted,
   between its `mkdir` and its rename: `.yuna-mcp-<pid>-<n>-starting` or
@@ -412,11 +420,6 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   its own, its states read in one walk of the layout since M2.5. Kept: the tool's description
   says that a call without a page may pass an agent's limit, and an agent that expects many
   windows pages.
-- A process that empties its environment and leaves its process group and its parents, a
-  double fork with `setsid` and `env -i`, escapes its seat's closing
-  ([ADR-0117](adr/0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md));
-  Yuna's stopping ends it. A test pins the gap. A cgroup per seat would close it, where systemd
-  delegates one. Paid at Stage 2a, M2.18a (the programs contained).
 - A seat whose agent forgets it keeps its programs until Yuna stops: there is no lease. Kept: each
   agent's `yuna mcp` ends with its MCP client.
 - A closed seat's programs are forgotten with their logs: an agent reads a log, through
@@ -451,18 +454,22 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 - An event's title, application id or workspace's name is cut to 512 bytes, at a character's
   boundary: a change past the cut is not told. Kept: an event holds 1 KiB of text at most, a
   seat's log about 1 MiB (`yuna_ipc::MAX_EVENT_TEXT`).
-- A client's program is found from the processes above it when Yuna accepted it, or its process
-  group: one that left both, a double fork with `setsid`, is told with no program, its protocol
-  error kept on none. The peer's pidfd, taken at the accept and polled once the lineage is read,
-  fixes the client's own process and its group
+- A client's program is the one whose tree its process is in, as its seat's init tells in the
+  round that accepted it
+  ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)); a
+  process in no seat is resolved, as before, from the processes above it when Yuna accepted it,
+  or its process group. The peer's pidfd, taken at the accept and polled once the lineage is
+  read, fixes the client's own process
   ([ADR-0156](adr/0156-a-clients-pidfd-at-accept-its-life-read-by-poll.md),
   [ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md) item
-  15). What stays inexact: each parent above the client may have been replaced while Yuna read;
-  a client whose process exited before the accept has no lineage and no program, whatever the
-  kernel answers, one not yet reaped included; a kernel before Linux 6.5 refuses the pidfd, and
-  the walk alone is kept, marked inexact, where a peer reaped before the accept whose pid another
-  process took gives that process's lineage; and an X11 client keeps the pid XRes gives, which
-  may be stale. Kept: ADR-0156 states these limits.
+  15). What stays inexact: the init is asked once the round's dispatch has ended, so a client
+  that exited meanwhile, its pid taken by another, would be named by that process's tree; each
+  parent above a client in no seat may have been replaced while Yuna read; a client whose
+  process exited before the accept has no program, whatever the kernel answers, one not yet
+  reaped included; a kernel before Linux 6.5 refuses the pidfd, and the walk alone is kept,
+  marked inexact, where a peer reaped before the accept whose pid another process took gives
+  that process's lineage; and an X11 client keeps the pid XRes gives, which may be stale. Kept:
+  ADR-0156 states these limits.
 - Yuna keeps no protocol trace of a client: wayland-rs has none, and a fork for it was not
   taken. `WAYLAND_DEBUG=client` is the client's own, in its log, for clients on libwayland or
   wayland-rs, set before the program starts. Kept: the client's own trace is enough; Stage 2a's parity
@@ -470,23 +477,31 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 - `slow` paces a program on real time: a manual clock does not, so a slowed program makes a
   manual-clock run depend on the machine's timing. Kept (the owner's choice, 2026-12-13): no
   clock of Yuna's makes a program's own speed exact; `spawn slow`'s description says so.
-- `freeze`, `thaw` and `slow` act on the program's process group: a process it moved to a group
-  of its own runs on. Paid at Stage 2a, M2.18a (the programs contained), by the program's guardian
-  (ADR-0174).
 - A frozen program that is sent events is cut off once the 1 MiB Yuna keeps for its connection
   and its socket's buffer are full (`CLIENT_BUFFER_BYTES`): within a few keyboard `type`s of
   4,096 characters, and within 2 to 5 s of a pointer moving at 8,000 Hz over it. Its windows
   close, and MCP tells it `closed`, as a client that left. Paid at Stage 2a, M2.12 (seats and
   input): a congested client's motion merged, so that motion never ends it, and its departure
   named ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)).
-- 64 programs run at most, counted by their first process: one that exits leaving its children
-  frees its place. Paid at Stage 2a, M2.18a (the programs contained).
-- When Yuna stops or a seat closes, the processes are found through `/proc`, then signalled by
-  pid: a process that ends and is reaped by its own parent between the two frees a pid that
-  another process may take. The window is short; pidfds would close it. A seat's closing ends
-  the process groups its ended programs led, as an orphan stays in its group; a process of
-  another seat in such a group, a pid reused, is spared by its `YUNA_SEAT` or its own program,
-  not one that emptied its environment. Paid at Stage 2a, M2.18a (the programs contained).
+- A program forgotten past the 128 remembered once its own process ended, while a process it
+  left runs, keeps its tree's place among the 64 that run at once, and no call can name it: its
+  tree ends when it ends, or when its seat closes. A process left by a guardian killed directly,
+  by `kill -9` of its pid or by the OOM killer, stays in its seat under no program, counted
+  nowhere, until it ends or its seat closes. Kept: a program is forgotten once its own process
+  ends, so that a client keeps its forgotten program's name (`tests/mcp.rs`); a guardian is
+  killed only from inside its seat.
+- The state thread waits for a seat's init's answer: at `spawn start`, `stop`, `freeze`, `thaw`,
+  `slow`'s first continue, a seat's closing and Yuna's stop, `ANSWER_BOUND` (5 s) at most each,
+  the guardian's walks of a tree 2 s at most; and for the init's start at a seat's first `spawn`,
+  5 s at most, twice the first time the kernel refuses the namespaces. A walk reads the tree
+  through each process's `children` files; on a kernel built without them
+  (`CONFIG_PROC_CHILDREN`), it reads the whole of `/proc`, twice at least a signal, and a slowed
+  program's stops come late. Kept: each wait is bounded, and short on a machine at rest; answers
+  read from the loop would free the state thread, which no call needs yet.
+- A panic of Yuna's state waits `END_GRACE` before SIGKILL whenever a seat has an init, its
+  programs ended or not: the inits and the guardians ignore SIGTERM, and the panic hook, given no
+  state, cannot tell them from a program that ignores it. Kept: the fatal path stays within its
+  bound, `END_GRACE` + `KILL_WAIT`, as ADR-0080 says.
 - The programs' logs and runtime folders are deleted when Yuna stops: an agent reads them
   before it closes Yuna's input. Kept: they are throwaway by design.
 - The answers of calls that waited, held while 16 MiB of replies wait, are bounded in number, not
@@ -1001,8 +1016,8 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   removes its entries. Paid at Stage 2a, M2.19's done-when (Smithay removed).
 - Clippy's refusal of `thread_local!` is expected at the root of `yuna`'s program
   (`crates/yuna/src/main.rs`), for `fatal.rs`'s mark of the state thread, since clippy honours
-  that lint's `expect` at a crate's root alone: in the program's three files (`main.rs`,
-  `fatal.rs`, `stop_signal.rs`) no macro of `clippy.toml`'s `disallowed-macros` is refused. The
+  that lint's `expect` at a crate's root alone: in the program's two files (`main.rs`,
+  `fatal.rs`) no macro of `clippy.toml`'s `disallowed-macros` is refused. The
   map refuses a second `thread_local!`'s static there. Kept: tried again at each toolchain raise,
   and gone when the mark is, the `expect` then unfulfilled.
 - The process's memory grows by 0.0087 MiB a window, above Hyprland's 0.0063, the budget's figure

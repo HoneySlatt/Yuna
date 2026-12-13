@@ -43,7 +43,7 @@
 //! measurements; it opens no display, and needs no screen of its own:
 //!
 //! ```sh
-//! nix develop -c cargo build --release -p yuna --bin yuna --example instances
+//! nix develop -c cargo build --release -p yuna --bin yuna --example instances -p yuna-process --bin yuna-init
 //! nix develop -c target/release/examples/instances
 //! ```
 //!

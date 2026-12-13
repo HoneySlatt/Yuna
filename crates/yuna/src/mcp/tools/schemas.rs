@@ -52,7 +52,7 @@ pub fn definitions() -> Value {
                 and its own Wayland socket, which the programs it starts use; no input, focus \
                 or clipboard of one seat reaches another. Create one first: every other tool but clock takes its \
                 handle, rest when it is to name only that seat's. Closing it releases what it holds, disconnects its windows, ends its \
-                programs (SIGTERM and SIGCONT, then SIGKILL 2 s later) and removes its outputs; it answers \
+                programs and every process they started (SIGTERM and SIGCONT, then SIGKILL 2 s later) and removes its outputs; it answers \
                 once they are gone, in 3 s at most. A Yuna on a manual clock holds one seat.",
             "inputSchema": {
                 "type": "object",
@@ -155,19 +155,33 @@ pub fn definitions() -> Value {
                 programs share, removed when the seat closes, with XDG_CONFIG_HOME, \
                 XDG_DATA_HOME, XDG_CACHE_HOME and XDG_STATE_HOME inside it; a variable named in \
                 env wins, to give a program a test profile, or the user's own home on purpose. env \
-                {\"WAYLAND_DEBUG\": \"client\"} writes its Wayland trace to its log. list gives \
-                each program's state, its log's size, its run_percent (100 free, 0 frozen) and \
-                protocol_error: the last Wayland protocol error one of its connections was \
-                ended for (interface, object, code, message), null for none. stop sends its \
-                process group SIGTERM then SIGCONT, or SIGKILL with force. log gives text, the \
+                {\"WAYLAND_DEBUG\": \"client\"} writes its Wayland trace to its log. A \
+                program's tree is every process it started, those that left its process group \
+                or its session included: it ends with its seat, and with Yuna however Yuna ends. \
+                containment says how its seat holds it: namespace, in the seat's own user, PID \
+                and mount namespaces, which its seat's programs share, with a /proc of their own, \
+                so that a pid a program prints is its namespace's while pid here is the one Yuna \
+                and the agent's shell see, and a setuid program such as sudo does not elevate; \
+                tree, where the kernel refuses namespaces (Ubuntu's AppArmor, a container), the \
+                same tree on the machine's own pids, where a setuid program elevates and the \
+                seat's init, should it be killed at the same moment as Yuna, leaves its programs \
+                running. A seat's init that does not answer within 5 s ends every program of the \
+                seat. list gives each program's state, \
+                group_running, whether any process of its tree still runs, its log's size, its \
+                run_percent (100 free, 0 frozen) and protocol_error: the last Wayland protocol \
+                error one of its connections was ended for (interface, object, code, message), \
+                null for none. pid is null for a program that ended before Yuna read it, \
+                exit_code and signal both null when its end is unknown. stop sends its whole \
+                tree SIGTERM then SIGCONT, or SIGKILL with force. log gives text, the \
                 bytes from to to of its output as UTF-8, invalid bytes replaced: max_bytes of \
                 them, 64 KiB by default, 1 MiB at most, from the byte offset from since it \
                 started, or its newest without from; size is every byte it wrote, dropped \
                 those its log did not keep: a log keeps its first 256 KiB and its newest 1 MiB; \
-                ended is true once its output has closed. freeze stops its process group \
-                (SIGSTOP) until thaw continues it (SIGCONT); slow lets it run run_percent of \
-                each 100 ms and stops it the rest, on real time whatever the clock, until thaw, \
-                freeze, stop or the end of its group. A frozen program reads no event: once its \
+                ended is true once its output has closed. freeze stops its whole tree \
+                (SIGSTOP), answered once every process is stopped, until thaw continues it \
+                (SIGCONT); slow lets it run run_percent of each 100 ms and stops it the rest, on \
+                real time whatever the clock, until thaw, freeze, stop or the end of its tree. A \
+                frozen program reads no event: once its \
                 Wayland socket's buffer fills, Yuna closes its connection, and events tells \
                 client_left with reason closed. Logs go when the seat closes. \
                 With accessibility, it joins its seat's accessibility bus, which the first such \
@@ -278,7 +292,7 @@ pub fn definitions() -> Value {
                 left a ping unanswered, as windows' unresponsive tells); focus (window: the \
                 seat's focus \
                 moved, null for none); program_exited (program, exit_code or signal, the other \
-                null); client_left (pid, program, reason, error: a Wayland connection of the \
+                null, both null when its end is unknown); client_left (pid, program, reason, error: a Wayland connection of the \
                 seat ended; reason protocol_error, with error's interface, object, code and \
                 message, or closed, error null: it left, sent what is not Wayland, or could not \
                 take its events; pid as windows gives it; program null for a client of no \

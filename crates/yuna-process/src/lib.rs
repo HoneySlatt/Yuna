@@ -21,14 +21,17 @@
 //!   [`Seat::signal_seat`]); it reads the init's [`Report`]s, and tells which part of the seat a
 //!   process is ([`Seat::member`]). The init runs each program under a guardian of its own
 //!   (`init.rs`, `guardian.rs`); the two speak a private protocol (`protocol.rs`).
-//! - **Reading a process** (`process.rs`): [`peer_pidfd`] and [`has_exited`], who is at the other
-//!   end of a Unix socket; [`pid_of_pidfd`], the pid a pidfd names; [`read_stat`] and
-//!   [`lineage_under_yuna`], what `/proc` says of a process and of those above it.
+//! - **Reading a process** (`process.rs`, `tree.rs`): [`peer_pidfd`] and [`has_exited`], who is
+//!   at the other end of a Unix socket; [`pid_of_pidfd`], the pid a pidfd names;
+//!   [`lineage_under_yuna`], the processes above one; [`read_process`] and [`living_under`],
+//!   what `/proc` says of a process and of those under one, a [`Process`] each.
 //! - **Ending a process** (`process.rs`): [`kill`], [`reap`] and [`kill_and_reap`], through its
 //!   pidfd, and how it ended, an [`End`].
 //! - **The environment** (`environment.rs`): [`SHARED_VARIABLES`] and [`SHARED_PREFIXES`], the
 //!   variables of Yuna's that everything it starts keeps, and [`is_kept`].
 //! - **Random bytes** (`random.rs`): [`fill_random`].
+//! - **Signals** (`signals.rs`): [`wake_on`], a pipe a handler writes to when a signal comes,
+//!   which `yuna` watches for SIGTERM, SIGINT and SIGCHLD, and [`drain`].
 //!
 //! # A seat's two modes
 //!
@@ -76,6 +79,8 @@
 //! - A seat is signalled with an ending signal alone ([`SeatSignal`]): SIGTERM, followed by
 //!   SIGCONT so that a stopped process acts on it, or SIGKILL. A program is frozen alone.
 //! - [`fill_random`] fills its whole buffer, or returns an error.
+//! - [`Seat::send_program_signal`] never waits for an answer, and none comes: a slowed program's
+//!   stops and continues wake its caller once each, by its own timer.
 //!
 //! # The thread contract
 //!
@@ -93,12 +98,15 @@
 //!   the first time the kernel refuses the namespaces; [`Seat::spawn`] and the signals wait at
 //!   most [`ANSWER_BOUND`], 5 s, for their answer. The walks of one signal through a tree,
 //!   SIGTERM's and its SIGCONT's together, take at most 2 s of it. [`Seat::kill`] waits at most
-//!   [`ANSWER_BOUND`] in tree mode, or 2 s for Yuna's own walk when the init cannot be asked,
-//!   then a second to reap the init.
+//!   [`ANSWER_BOUND`] in tree mode, or 2 s for Yuna's own walk when the init cannot be asked;
+//!   in namespace mode a second for the namespace to empty; then a second to reap the init.
 //! - A request to the init is at most 128 KiB, a report at most 4 KiB, with at most two
 //!   descriptors; a seat runs at most 256 programs at once; it keeps at most
 //!   [`MAX_UNREAD_REPORTS`], 1,024, reports its caller has not read.
 //! - [`lineage_under_yuna`] reads at most 64 processes in `/proc`, [`Seat::member`] at most 256.
+//!   [`living_under`] and [`Seat::processes`] read `/proc` once, without waiting: the tree
+//!   alone, through each process's `children` files, or the whole of it on a kernel without
+//!   them.
 //! - [`fill_random`] waits only while the kernel's random pool is not yet initialised, early in the
 //!   machine's boot.
 //! - `SO_PEERPIDFD`'s value and `struct sigaction`'s layout are x86_64's and aarch64's: the crate
@@ -134,8 +142,8 @@
 //! - It sets no `no_new_privs`: the user namespace refuses what it would.
 //! - It holds globals of two kinds (`crates/map.toml`): state the operating system keeps for the
 //!   whole process, the limit of open files it started with and the kernel's refusal of the
-//!   namespaces; and the signal handlers' pipe and flags, which only `yuna-init`'s processes
-//!   set.
+//!   namespaces; and each signal's pipe and mark, which its handler reads and writes, in Yuna's
+//!   process and in `yuna-init`'s.
 //! - Its `unsafe` code is in `process.rs`, `child.rs`, `signals.rs`, `init.rs` and `guardian.rs`,
 //!   each block with why it is sound, listed with its count in `crates/map.toml`. In a child of
 //!   Yuna's, between its fork and its exec, it makes only system calls, and allocates nothing.
@@ -154,12 +162,14 @@ mod tree;
 pub use environment::{SHARED_PREFIXES, SHARED_VARIABLES, is_kept};
 pub use init::run_yuna_init;
 pub use process::{
-    End, ProcessStat, REAP_BOUND, find_program, give_descriptors, has_exited,
-    keep_descriptors_from_the_program, kill, kill_and_reap, lineage_under_yuna, peer_pidfd,
-    pid_of_pidfd, raise_open_files_limit, read_stat, reap,
+    End, REAP_BOUND, find_program, give_descriptors, has_exited, keep_descriptors_from_the_program,
+    kill, kill_and_reap, lineage_under_yuna, peer_pidfd, pid_of_pidfd, raise_open_files_limit,
+    reap,
 };
 pub use random::fill_random;
 pub use seat::{
     ANSWER_BOUND, Containment, INIT_EXECUTABLE, MAX_UNREAD_REPORTS, Member, ProgramStart, Report,
     START_BOUND, Seat, SeatSignal, Started, init_beside_current_exe,
 };
+pub use signals::{Interruption, drain, wake_on};
+pub use tree::{Process, living_under, read_process};

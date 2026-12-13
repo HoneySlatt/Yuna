@@ -25,12 +25,14 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::Signal;
 
 use crate::child::{Setup, spawn_part};
-use crate::process::{End, has_exited, kill, kill_and_reap, pid_of_pidfd, reap, stat_of};
+use crate::process::{
+    End, REAP_BOUND, has_exited, kill, kill_and_reap, pid_of_pidfd, reap, stat_of, wait_exited,
+};
 use crate::protocol::{
     self, HELLO, HELLO_PREFIX, Incoming, Message, REPORT_MAX, Received, SpawnRequest,
 };
 use crate::signals::PARENT_DEATH_SIGNAL;
-use crate::tree::{TREE_SIGNAL_BOUND, signal_tree};
+use crate::tree::{Process, TREE_SIGNAL_BOUND, living_under, signal_tree};
 
 /// The name of the init's executable, beside Yuna's own.
 pub const INIT_EXECUTABLE: &str = "yuna-init";
@@ -593,6 +595,47 @@ impl Seat {
         self.signalled(request, signal, &format!("program {program}"))
     }
 
+    /// Sends `signal` to every process of program `program`'s tree, as
+    /// [`Seat::signal_program`] does, but asks for no answer and returns once the request is
+    /// sent: what a slowed program's stops and continues use, so that each wakes its caller
+    /// once, by its own timer. Nothing tells whether it reached the tree: a program whose tree
+    /// has ended is passed over. A socket full, its init not reading for a moment, drops the
+    /// request with a [`WouldBlock`](io::ErrorKind::WouldBlock) error and leaves the seat
+    /// running: a slowed program's next step comes within a period, and ending every program of
+    /// the seat for one missed step would be far worse. Any other error says that the seat has
+    /// ended, or that its init could not take the request, which ends the seat.
+    pub fn send_program_signal(&mut self, program: u64, signal: Signal) -> io::Result<()> {
+        self.check_running()?;
+        let message = Message::SignalProgramUnanswered { program, signal };
+        match protocol::send(self.socket.as_fd(), &message, &[], false) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(error),
+            Err(error) => Err(self.end_with(error)),
+        }
+    }
+
+    /// Every process of the seat that lives now, its init and its programs' guardians apart, as
+    /// Yuna sees them: the processes of its programs' trees, and those under no program. Read
+    /// in `/proc` once, as [`living_under`](crate::living_under) reads it, without waiting: as
+    /// any reading of it, the answer may be stale by the time it is used, and a process forked
+    /// as it reads may be missed. Empty once the seat has ended.
+    pub fn processes(&self) -> Vec<Process> {
+        if self.ended || has_exited(self.first.as_fd()).unwrap_or(true) {
+            return Vec::new();
+        }
+        // The init's first process is Yuna's child, unreaped: its pid is its own, and so is its
+        // tree as `/proc` shows it.
+        let guardians: Vec<i32> = self
+            .programs
+            .iter()
+            .filter_map(|program| program.guardian_pid)
+            .collect();
+        living_under(self.first_pid, &[])
+            .into_iter()
+            .filter(|process| process.pid != self.init_pid() && !guardians.contains(&process.pid))
+            .collect()
+    }
+
     /// Sends an ending signal to every process of the seat, its init apart.
     /// [`SeatSignal::Terminate`]: in namespace mode the namespace's pid 1 sends SIGTERM, then
     /// SIGCONT, to every process of its namespace (`kill(-1)`); in tree mode the init sends them
@@ -634,9 +677,24 @@ impl Seat {
 
     /// The reports that came since the last call, without waiting: those kept while a request
     /// waited for its answer, then those waiting on the socket. When the init has ended, every
-    /// program it ran is reported ended. A malformed message ends the seat, and is the error.
+    /// program it ran is reported ended. A malformed message ends the seat, and is the error:
+    /// the reports read before it, and those of the programs it ended, are kept for the next
+    /// call.
     pub fn read_reports(&mut self) -> io::Result<Vec<Report>> {
         let mut reports: Vec<Report> = self.unread.drain(..).collect();
+        if let Err(error) = self.receive_reports(&mut reports) {
+            let ended: Vec<Report> = self.unread.drain(..).collect();
+            self.unread.extend(reports);
+            self.unread.extend(ended);
+            return Err(error);
+        }
+        reports.extend(self.unread.drain(..));
+        Ok(reports)
+    }
+
+    /// Reads into `reports` every report waiting on the socket, until none is left or the init
+    /// has ended; a malformed message ends the seat, and is the error.
+    fn receive_reports(&mut self, reports: &mut Vec<Report>) -> io::Result<()> {
         while !self.ended {
             match protocol::receive(self.socket.as_fd(), &mut self.buffer, REPORT_MAX) {
                 Ok(Incoming::Message(message, _)) => match self.take_report(&message) {
@@ -652,8 +710,7 @@ impl Seat {
                 Err(error) => return Err(self.end_with(error)),
             }
         }
-        reports.extend(self.unread.drain(..));
-        Ok(reports)
+        Ok(())
     }
 
     /// Reaps the seat's first process if it has exited, without waiting: how it ended, or none
@@ -669,7 +726,9 @@ impl Seat {
     /// request, waiting at most [`ANSWER_BOUND`]; an init that cannot be asked, one that failed
     /// or that has ended its socket, has its tree SIGKILLed by Yuna itself, through pidfds
     /// checked against the tree, within 2 s. Then the init gets SIGKILL through its pidfd, which
-    /// in namespace mode ends the whole namespace, and is reaped within a second. Every program
+    /// in namespace mode ends the whole namespace: it waits at most a second ([`REAP_BOUND`])
+    /// for the namespace's pid 1 to end, which comes once the kernel has ended every other
+    /// process of it. The seat's first process is then reaped within a second. Every program
     /// still counted is reported ended by the next [`Seat::read_reports`].
     pub fn kill(&mut self) {
         if self.killed {
@@ -687,6 +746,13 @@ impl Seat {
         }
         if let Some((pid_one, _, _)) = &self.pid_one {
             kill(pid_one);
+            if !wait_exited(pid_one.as_fd(), REAP_BOUND) {
+                tracing::warn!(
+                    bound_ms = REAP_BOUND.as_millis(),
+                    "a seat's namespace was not empty within its bound: processes of it may \
+                     outlive its end for a while"
+                );
+            }
         }
         kill_and_reap(&self.first);
         self.init_ended();

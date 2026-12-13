@@ -1,11 +1,11 @@
 //! What every program Yuna starts shares: the descriptors it does not inherit and those it is
 //! given, the limit of open files it is given back once Yuna raised its own, how its program is
-//! found, and how a process Yuna watches through a pidfd is ended and reaped. In `yuna`, MCP's
-//! programs (`mcp/programs/`), Xwayland (`xwayland/server.rs`) and the accessibility buses'
-//! dbus-daemon (`mcp/accessibility/bus.rs`) start through it. And what Yuna reads of a process in
-//! `/proc`: its parent, its group, and the processes above it up to Yuna, which a client's
-//! connection records (`yuna`'s `ClientProcess`, `compositor.rs`) and a seat's closing follows
-//! (`mcp/programs/mod.rs`).
+//! found, and how a process Yuna watches through a pidfd is ended and reaped. In `yuna`,
+//! Xwayland (`xwayland/server.rs`) and the accessibility buses' dbus-daemon
+//! (`mcp/accessibility/bus.rs`) start through it, and MCP's programs through their guardians
+//! (`guardian.rs`). And what Yuna reads of a process in `/proc`: its parent, its group, and the
+//! processes above it up to Yuna, which a client's connection records (`yuna`'s
+//! `ClientProcess`, `compositor.rs`).
 //!
 //! A pidfd names one process: a signal sent through it never reaches a process that took its
 //! pid. `yuna mcp`'s reaping of every child, on SIGCHLD, may reap a process before its own
@@ -215,9 +215,9 @@ pub fn has_exited(pidfd: BorrowedFd<'_>) -> io::Result<bool> {
     }
 }
 
-/// A process as `/proc/<pid>/stat` gives it.
+/// A process as `/proc/<pid>/stat` gives it, for its lineage: its parent and its group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProcessStat {
+pub(crate) struct ProcessStat {
     /// The pid of its parent.
     pub parent: i32,
     /// The id of its process group.
@@ -229,7 +229,7 @@ pub struct ProcessStat {
 
 /// A `/proc/<pid>/stat` line: `pid (name) state ppid pgrp …`, the name possibly holding spaces
 /// and parentheses, so read from its last `)`.
-pub fn read_stat(stat: &str) -> Option<ProcessStat> {
+pub(crate) fn read_stat(stat: &str) -> Option<ProcessStat> {
     let mut fields = fields_after_name(stat)?;
     let state = fields.next()?;
     let parent = fields.next()?.parse().ok()?;
@@ -383,6 +383,26 @@ pub fn kill_and_reap(pidfd: &OwnedFd) {
     }
 }
 
+/// Waits at most `bound` for the process of `pidfd` to exit, on its pidfd, which a process's exit
+/// makes readable, reaped or not: whether it had. A process of another's, which this one cannot
+/// reap, is waited for so.
+pub(crate) fn wait_exited(pidfd: BorrowedFd<'_>, bound: Duration) -> bool {
+    let deadline = Instant::now() + bound;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(timeout) = Timespec::try_from(left) else {
+            return false;
+        };
+        let mut exited = [PollFd::from_borrowed_fd(pidfd, PollFlags::IN)];
+        match rustix::event::poll(&mut exited, Some(&timeout)) {
+            Ok(ready) if ready > 0 => return true,
+            Ok(_) if left.is_zero() => return false,
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
 /// Reaps the process of `pidfd` once it ends, waiting on its pidfd, which a process's end makes
 /// readable, for at most `bound`: none if it still runs then.
 fn reap_within(pidfd: BorrowedFd<'_>, bound: Duration) -> Option<End> {
@@ -427,6 +447,48 @@ mod tests {
         // Reaped: the pid is no longer this process's child.
         assert_eq!(reap(pidfd.as_fd()), Some(End::Unknown));
         assert!(child.try_wait().is_err(), "reaped already");
+    }
+
+    #[test]
+    fn a_stat_line_is_read_past_a_name_with_spaces_and_parentheses() {
+        let stat = |parent, group, ended| {
+            Some(ProcessStat {
+                parent,
+                group,
+                ended,
+            })
+        };
+        assert_eq!(read_stat("42 (a b) c)) S 7 40 42 0"), stat(7, 40, false));
+        assert_eq!(read_stat("43 (z) Z 1 43"), stat(1, 43, true));
+        assert_eq!(read_stat("44 no parenthesis"), None);
+        assert_eq!(read_stat("45 (x) S 1"), None);
+    }
+
+    /// A process its parent is reaping shows `X` in `/proc` for a moment before it goes: it has
+    /// ended, as a zombie has.
+    #[test]
+    fn a_process_being_reaped_has_ended() {
+        let ended = read_stat("46 (sleep) X 7 46").expect("a stat line");
+        assert!(ended.ended);
+        let running = read_stat("47 (sleep) R 7 47").expect("a stat line");
+        assert!(!running.ended);
+    }
+
+    #[test]
+    fn a_process_that_runs_on_is_waited_for_up_to_the_bound_and_one_killed_seen_exited() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep starts");
+        let pid = rustix::process::Pid::from_child(&child);
+        let pidfd = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
+            .expect("its pidfd");
+        let began = Instant::now();
+        assert!(!wait_exited(pidfd.as_fd(), Duration::from_millis(50)));
+        assert!(began.elapsed() >= Duration::from_millis(50));
+        let _ = child.kill();
+        assert!(wait_exited(pidfd.as_fd(), Duration::from_secs(10)));
+        let _ = child.wait();
     }
 
     #[test]

@@ -82,7 +82,10 @@ jobs:
       - name: Let an unprivileged user make a network namespace
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Opium in Yuna
+        # `yuna-init`, the init of Yuna's seats, which `cargo test -p yuna` does not build, first.
         run: |
+          nix develop --no-update-lock-file --command \
+            cargo build --locked -p yuna-process --bin yuna-init
           nix develop --no-update-lock-file --command \
             env YUNA_OPIUM="$PWD/opium/bin/opium" \
             cargo test --locked -p yuna --test opium -- --ignored --nocapture

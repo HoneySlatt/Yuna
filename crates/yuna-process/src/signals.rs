@@ -1,19 +1,29 @@
-//! The signals of `yuna-init`'s processes. Each ignores every catchable signal it does not need,
-//! so that a program's `kill -1`, a terminal's or a process group's signal never ends it, and its
-//! programs get every one back at their default. It handles SIGCHLD, and, the tree-mode init and
-//! the guardians alone, its parent-death signal: each handler writes a byte to a pipe that the
-//! loop watches, so that the loop wakes without a race between a signal and its wait. A
-//! namespace's pid 1 handles SIGCHLD alone: the kernel gives a namespace's init no signal from
-//! inside it that it does not handle, so no program of the seat can end it.
+//! The signals Yuna's processes handle, `yuna`'s own and `yuna-init`'s, through one handler: it
+//! notes which signal came, then writes a byte to the pipe its caller watches ([`wake_on`]), so
+//! that a loop wakes without a race between a signal and its wait.
 //!
-//! The handlers are set with the C library's `sigaction`, which the standard library links, as
-//! `yuna`'s `stop_signal.rs` does; its structure is declared here as glibc and musl lay it out on
-//! x86-64 and AArch64, and another target refuses to build. Without `SA_RESTART`: a system call
-//! a handler interrupts fails with EINTR, so that a process blocked on a full socket notices its
-//! parent's death.
+//! - **Yuna** watches SIGTERM and SIGINT, which stop it, and SIGCHLD, which tells it a child
+//!   ended, each on a pipe of its own. A call the handler interrupts is restarted
+//!   ([`Interruption::Restarted`]), as `signal` does on Linux.
+//! - **Each process of `yuna-init`** ignores every catchable signal it does not need, so that a
+//!   program's `kill -1`, a terminal's or a process group's signal never ends it, and its programs
+//!   get every one back at their default ([`set_all_dispositions_but`]). It handles SIGCHLD, and,
+//!   the tree-mode init and the guardians alone, its parent-death signal. A call the handler
+//!   interrupts fails with EINTR ([`Interruption::Reported`]), so that a process blocked on a
+//!   full socket notices its parent's death. A namespace's pid 1 handles SIGCHLD alone: the
+//!   kernel gives a namespace's init no signal from inside it that it does not handle, so no
+//!   program of the seat can end it.
 //!
-//! Its globals, listed in `crates/map.toml`, are a process of the init's alone: Yuna's process
-//! never installs the handlers.
+//! SIGCHLD comes only when a child ends, never when one is stopped or continued (`SA_NOCLDSTOP`),
+//! so that a program frozen or slowed wakes nothing.
+//!
+//! The handlers are set with the C library's `sigaction`, which the standard library links:
+//! calloop's own signal source needs the `nix` crate, a dependency the owner has not accepted.
+//! Its structure is declared here as glibc and musl lay it out on x86-64 and AArch64, and another
+//! target refuses to build rather than pass a wrong layout.
+//!
+//! Its globals, listed in `crates/map.toml`, are the pipe and the mark of each signal, which the
+//! handler reads and writes: it runs where no state is passed.
 
 #![expect(
     unsafe_code,
@@ -29,25 +39,26 @@ use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::Signal;
 
-/// The write end of the pipe the handlers wake the loop through: set once, before the handlers
-/// are installed, and never closed while the process runs.
-static WAKE_PIPE: AtomicI32 = AtomicI32::new(-1);
+/// The highest signal number, the real-time ones included: Linux's `SIGRTMAX` on x86_64 and
+/// aarch64.
+const LAST_SIGNAL: c_int = 64;
 
-/// A child has ended since the loop last looked.
-static CHILD_ENDED: AtomicBool = AtomicBool::new(false);
+/// How many entries a table by signal number has: from 0, unused, to [`LAST_SIGNAL`].
+const SIGNAL_SLOTS: usize = LAST_SIGNAL as usize + 1;
 
-/// The parent-death signal came. Anyone of the user's may send that signal too: the tree-mode init
-/// trusts it, as it would SIGKILL from the same senders; a guardian checks its init's pidfd.
-static PARENT_SIGNALLED: AtomicBool = AtomicBool::new(false);
+/// The write end of the pipe each signal's handler writes to, by signal number, -1 for none:
+/// each set once, before its handler is installed, and never closed while the process runs.
+static WAKE_PIPES: [AtomicI32; SIGNAL_SLOTS] = [const { AtomicI32::new(-1) }; SIGNAL_SLOTS];
+
+/// Whether each signal came since its caller last looked, by signal number. The parent-death
+/// signal's anyone of the user's may send too: the tree-mode init trusts it, as it would SIGKILL
+/// from the same senders; a guardian checks its init's pidfd.
+static CAME: [AtomicBool; SIGNAL_SLOTS] = [const { AtomicBool::new(false) }; SIGNAL_SLOTS];
 
 /// The signal a process of the init gets when its parent ends, where it must end its tree before
 /// it goes: a guardian's, and the init's in tree mode. SIGKILL for the namespace mode's two
 /// processes, where the kernel ends the tree.
 pub(crate) const PARENT_DEATH_SIGNAL: Signal = Signal::USR1;
-
-/// The highest signal number, the real-time ones included: Linux's `SIGRTMAX` on x86_64 and
-/// aarch64.
-const LAST_SIGNAL: c_int = 64;
 
 #[cfg(not(all(
     target_os = "linux",
@@ -58,8 +69,10 @@ compile_error!(
      AArch64: check its layout on this target before adding it"
 );
 
-/// No SIGCHLD when a child stops or continues: only when it ends, so that freezing a program
-/// wakes its guardian for nothing.
+/// Restarts a system call the handler interrupted, as `signal` does on Linux.
+const SA_RESTART: c_int = 0x1000_0000;
+
+/// No SIGCHLD when a child stops or continues: only when it ends.
 const SA_NOCLDSTOP: c_int = 1;
 
 /// The default action, as the C library's `SIG_DFL`.
@@ -86,6 +99,64 @@ unsafe extern "C" {
     /// POSIX `sigaction`: `int sigaction(int, const struct sigaction *, struct sigaction *)`.
     /// Async-signal-safe: it may be called between a fork and an exec.
     fn sigaction(signum: c_int, action: *const SigAction, previous: *mut SigAction) -> c_int;
+}
+
+/// What a system call a handler of [`wake_on`] interrupts does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interruption {
+    /// It is restarted (`SA_RESTART`): Yuna's loop, which looks at its pipes when it wakes.
+    Restarted,
+    /// It fails with EINTR: a process of `yuna-init`, whose blocking send must notice its
+    /// parent's death.
+    Reported,
+}
+
+/// Installs the handler of each of `signals`: it notes the signal and writes a byte to a new
+/// pipe, whose read end is returned, readable once one of them came. SIGCHLD, when it is among
+/// them, comes only when a child ends. Once per signal for the process's life: a second call
+/// for a signal leaves the first pipe without its writes. A number past 64, Linux's
+/// `SIGRTMAX`, or SIGKILL or SIGSTOP, which no handler can catch, is refused.
+pub fn wake_on(signals: &[Signal], interruption: Interruption) -> io::Result<OwnedFd> {
+    let (read, write) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)?;
+    // Kept open for the life of the process: a handler may run at any time.
+    let write = write.into_raw_fd();
+    let mut flags = match interruption {
+        Interruption::Restarted => SA_RESTART,
+        Interruption::Reported => 0,
+    };
+    if signals.contains(&Signal::CHILD) {
+        flags |= SA_NOCLDSTOP;
+    }
+    let handler: extern "C" fn(c_int) = on_signal;
+    for &signal in signals {
+        let slot = slot_of(signal.as_raw()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("signal {signal:?} has no handler's slot"),
+            )
+        })?;
+        WAKE_PIPES[slot].store(write, Ordering::Relaxed);
+        set_action(signal.as_raw(), handler as usize, flags)?;
+    }
+    Ok(read)
+}
+
+/// Reads every byte waiting in a pipe [`wake_on`] made, which never blocks.
+pub fn drain(pipe: BorrowedFd<'_>) {
+    let mut bytes = [0; 64];
+    while let Ok(read) = rustix::io::read(pipe, &mut bytes) {
+        if read < bytes.len() {
+            return;
+        }
+    }
+}
+
+/// The slot of signal `number` in the tables: none for a number no handler can take.
+fn slot_of(number: c_int) -> Option<usize> {
+    let catchable = number != Signal::KILL.as_raw() && number != Signal::STOP.as_raw();
+    usize::try_from(number)
+        .ok()
+        .filter(|&slot| catchable && (1..SIGNAL_SLOTS).contains(&slot))
 }
 
 /// What a signal does.
@@ -123,56 +194,44 @@ pub(crate) fn set_all_dispositions_but(
     Ok(())
 }
 
-/// Installs the handler of SIGCHLD, and with `parent_death` that of [`PARENT_DEATH_SIGNAL`],
-/// and returns the read end of the pipe they write to, which becomes readable when either comes.
-/// Once per process, at its start.
+/// Installs, in a process of `yuna-init`, the handler of SIGCHLD, and with `parent_death` that of
+/// [`PARENT_DEATH_SIGNAL`], and returns the read end of the pipe they write to, which becomes
+/// readable when either comes. Once per process, at its start.
 pub(crate) fn install_wake_handlers(parent_death: bool) -> io::Result<OwnedFd> {
-    let (read, write) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)?;
-    // Kept open for the life of the process: a handler may run at any time.
-    WAKE_PIPE.store(write.into_raw_fd(), Ordering::Relaxed);
-    let handler: extern "C" fn(c_int) = on_signal;
-    set_action(Signal::CHILD.as_raw(), handler as usize, SA_NOCLDSTOP)?;
     if parent_death {
-        set_action(PARENT_DEATH_SIGNAL.as_raw(), handler as usize, 0)?;
+        wake_on(
+            &[Signal::CHILD, PARENT_DEATH_SIGNAL],
+            Interruption::Reported,
+        )
+    } else {
+        wake_on(&[Signal::CHILD], Interruption::Reported)
     }
-    Ok(read)
 }
 
-/// Whether a child has ended since the last call: the flag is cleared.
+/// Whether a child has ended since the last call: the mark is cleared.
 pub(crate) fn take_child_ended() -> bool {
-    CHILD_ENDED.swap(false, Ordering::Relaxed)
+    slot_of(Signal::CHILD.as_raw()).is_some_and(|slot| CAME[slot].swap(false, Ordering::Relaxed))
 }
 
 /// Whether the parent-death signal has come: from the kernel, or from anyone of the user's.
 pub(crate) fn parent_signalled() -> bool {
-    PARENT_SIGNALLED.load(Ordering::Relaxed)
+    slot_of(PARENT_DEATH_SIGNAL.as_raw()).is_some_and(|slot| CAME[slot].load(Ordering::Relaxed))
 }
 
-/// Reads every byte waiting in the wake pipe, which never blocks.
-pub(crate) fn drain_wake(pipe: BorrowedFd<'_>) {
-    let mut bytes = [0; 64];
-    while let Ok(read) = rustix::io::read(pipe, &mut bytes) {
-        if read < bytes.len() {
-            return;
-        }
-    }
-}
-
-/// Notes which signal came, then writes one byte to the wake pipe. Only async-signal-safe work:
-/// atomic stores and `write(2)`, which rustix makes as a raw system call, without `errno` or a
-/// lock.
+/// Notes which signal came, then writes one byte to its pipe. Only async-signal-safe work:
+/// atomic loads and stores, and `write(2)`, which rustix makes as a raw system call, without
+/// `errno` or a lock.
 extern "C" fn on_signal(signal: c_int) {
-    if signal == Signal::CHILD.as_raw() {
-        CHILD_ENDED.store(true, Ordering::Relaxed);
-    } else {
-        PARENT_SIGNALLED.store(true, Ordering::Relaxed);
-    }
-    let fd: RawFd = WAKE_PIPE.load(Ordering::Relaxed);
+    let Some(slot) = slot_of(signal) else {
+        return;
+    };
+    CAME[slot].store(true, Ordering::Relaxed);
+    let fd: RawFd = WAKE_PIPES[slot].load(Ordering::Relaxed);
     if fd < 0 {
         return;
     }
-    // SAFETY: `fd` is the pipe's write end, stored by `install_wake_handlers` before any handler
-    // was installed, and never closed while the process lives, so it stays open for this borrow.
+    // SAFETY: `fd` is a pipe's write end, stored by `wake_on` before this signal's handler was
+    // installed, and never closed while the process lives, so it stays open for this borrow.
     let pipe = unsafe { BorrowedFd::borrow_raw(fd) };
     // The pipe never blocks; a full pipe already holds a byte that wakes the loop.
     let _ = rustix::io::write(pipe, &[1]);
@@ -194,11 +253,27 @@ fn set_action(number: c_int, handler: usize, flags: c_int) -> io::Result<()> {
     // as this function's callers alone pass; its mask is empty, its flags the C library's own
     // values without `SA_SIGINFO`, so that the handler is called with one argument. The previous
     // action is not asked for: a null pointer, which POSIX allows. Before `on_signal` is
-    // installed, its pipe is stored. A number that is no signal, or one the C library keeps, is
-    // refused with EINVAL, nothing changed.
+    // installed for a signal, its pipe is stored. A number that is no signal, or one the C
+    // library keeps, is refused with EINVAL, nothing changed.
     let failed = unsafe { sigaction(number, &action, std::ptr::null_mut()) };
     if failed != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_catchable_signals_have_a_slot() {
+        assert_eq!(slot_of(Signal::TERM.as_raw()), Some(15));
+        assert_eq!(slot_of(LAST_SIGNAL), Some(64));
+        assert_eq!(slot_of(Signal::KILL.as_raw()), None);
+        assert_eq!(slot_of(Signal::STOP.as_raw()), None);
+        assert_eq!(slot_of(0), None);
+        assert_eq!(slot_of(LAST_SIGNAL + 1), None);
+        assert_eq!(slot_of(-1), None);
+    }
 }

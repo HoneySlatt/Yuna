@@ -746,7 +746,7 @@ of Yuna's devices, so that it is the same client in every run. No Xwayland start
 Wayland client.
 
 ```sh
-nix develop -c cargo build --release -p yuna --bin yuna --example instances
+nix develop -c cargo build --release -p yuna --bin yuna --example instances -p yuna-process --bin yuna-init
 nix develop -c env TMPDIR=<folder> target/release/examples/instances --phase start
 nix develop -c env TMPDIR=<folder> target/release/examples/instances --gpu --phase together
 nix develop -c env TMPDIR=<folder> target/release/examples/instances --phase together --output 3840x2160@240,1.5

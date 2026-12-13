@@ -927,6 +927,29 @@ fn a_hello_with_another_processs_pidfd_is_refused() {
     assert!(error.to_string().contains("not of the process"), "{error}");
 }
 
+/// A slowed program's steps, sent unanswered, to an init that does not read them for a moment:
+/// once its socket is full, a step is dropped and said so, and the seat runs on.
+#[test]
+fn an_unanswered_signal_to_an_init_whose_socket_is_full_is_dropped_and_the_seat_runs_on() {
+    let (script, _) = fake_init("deaf");
+    let mut seat = start_script(&script).expect("the fake init starts");
+    let mut dropped = None;
+    for _ in 0..1_000_000 {
+        if let Err(error) = seat.send_program_signal(1, Signal::STOP) {
+            dropped = Some(error);
+            break;
+        }
+    }
+    let dropped = dropped.expect("the socket fills");
+    assert_eq!(dropped.kind(), std::io::ErrorKind::WouldBlock, "{dropped}");
+    assert_eq!(seat.ended(), None, "one dropped step ended the seat");
+    let again = seat
+        .send_program_signal(1, Signal::CONT)
+        .expect_err("still full");
+    assert_eq!(again.kind(), std::io::ErrorKind::WouldBlock, "{again}");
+    assert_eq!(seat.ended(), None);
+}
+
 #[test]
 fn a_malformed_or_oversized_message_ends_the_seat_with_an_error_never_a_panic() {
     for kind in ["malformed", "oversized"] {
@@ -958,6 +981,25 @@ fn a_malformed_or_oversized_message_ends_the_seat_with_an_error_never_a_panic() 
             "{kind}: {again}"
         );
     }
+}
+
+/// A report read before a malformed message is never lost: the read that meets the malformed
+/// message fails and ends the seat, and the next one gives the report, then the ends of the
+/// programs the seat ran, none here.
+#[test]
+fn a_report_read_before_a_malformed_message_is_kept_for_the_next_read() {
+    let (script, _) = fake_init("report-then-malformed");
+    let mut seat = start_script(&script).expect("the fake init starts");
+    assert!(
+        wait_readable(seat.init_pidfd(), Instant::now() + BOUND),
+        "the fake init never exited"
+    );
+    let error = seat.read_reports().expect_err("a malformed message");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
+    let read = seat
+        .read_reports()
+        .expect("the seat has ended: nothing more to read");
+    assert_eq!(read, [Report::TreeEnded { program: 7 }]);
 }
 
 /// The test's "Yuna", run as a child for the tests that kill it or run it in a user namespace:
@@ -1281,6 +1323,8 @@ fn helper() {
         "fake-init oversized" => helper_fake_init(FakeInit::Oversized),
         "fake-init malformed-with-child" => helper_fake_init(FakeInit::MalformedWithChild),
         "fake-init foreign-pidfd" => helper_fake_init(FakeInit::ForeignPidfd),
+        "fake-init report-then-malformed" => helper_fake_init(FakeInit::ReportThenMalformed),
+        "fake-init deaf" => helper_fake_init(FakeInit::Deaf),
         other => panic!("no helper role {other}"),
     };
     println!("done");
@@ -1373,6 +1417,9 @@ fn helper_refused() -> Option<Seat> {
 /// The tag of the protocol's `Started`, alone: a message cut short.
 const STARTED_CUT_SHORT: u8 = 12;
 
+/// The protocol's `TreeEnded` of program 7: its tag, 16, then the program's id, little-endian.
+const TREE_ENDED_7: [u8; 9] = [16, 7, 0, 0, 0, 0, 0, 0, 0];
+
 /// What a fake init does wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FakeInit {
@@ -1384,6 +1431,11 @@ enum FakeInit {
     MalformedWithChild,
     /// Its hello carries the pidfd of a child of its, not its own.
     ForeignPidfd,
+    /// Unasked, it reports a program's tree ended, then sends a message of an unknown tag, and
+    /// exits.
+    ReportThenMalformed,
+    /// It reads no request, so that its socket fills: an init descheduled for a moment.
+    Deaf,
 }
 
 /// A fake init, its standard input its socket: a hello of this build, with a pidfd, and its
@@ -1397,7 +1449,7 @@ fn helper_fake_init(kind: FakeInit) -> Option<Seat> {
 
     let stdin = std::io::stdin();
     let socket = stdin.as_fd();
-    let hello = format!("yuna-init {}, protocol 1", env!("CARGO_PKG_VERSION"));
+    let hello = format!("yuna-init {}, protocol 2", env!("CARGO_PKG_VERSION"));
     let me = pidfd_open(rustix::process::getpid(), PidfdFlags::empty()).expect("its pidfd");
     let mut hello_pidfd = me;
     if matches!(kind, FakeInit::MalformedWithChild | FakeInit::ForeignPidfd) {
@@ -1426,6 +1478,16 @@ fn helper_fake_init(kind: FakeInit) -> Option<Seat> {
     .expect("its hello");
     // `Ready`, its tag 10, in tree mode, 1.
     rustix::io::write(socket, &[10, 1]).expect("its readiness");
+    if kind == FakeInit::ReportThenMalformed {
+        rustix::io::write(socket, &TREE_ENDED_7).expect("its report");
+        rustix::io::write(socket, &[99]).expect("its malformed message");
+        // Both wait on the socket once it has exited: the test reads them in one call.
+        std::process::exit(0);
+    }
+    if kind == FakeInit::Deaf {
+        // Ended by its seat's drop.
+        std::thread::sleep(Duration::from_secs(1000));
+    }
     assert!(wait_readable(socket, Instant::now() + BOUND), "a request");
     let mut request = vec![0; 256 * 1024];
     rustix::io::read(socket, &mut request).expect("the request");

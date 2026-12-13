@@ -26,8 +26,10 @@
 //!
 //! A panic of the server's thread is fatal: the program's panic hook ends the programs and
 //! removes their folder ([`Server::programs_folder`], [`end_after_panic`]), then stops Yuna. In a
-//! debug build, `PANIC_ON_TOOL` makes a tool's call panic, for the tests of that path, and
-//! `PANIC_IN_ENCODERS` the first captures' encoders, whose panic fails their capture alone.
+//! debug build, `PANIC_ON_TOOL` makes a tool's call panic, for the tests of that path,
+//! `PANIC_IN_ENCODERS` the first captures' encoders, whose panic fails their capture alone, and
+//! `SEATS_IN_TREE_MODE` starts every seat's init in tree mode, for the tests of a kernel that
+//! refuses the namespaces.
 //!
 //! This module holds [`Server`]: its state, its life in the loop, the client's lines read and
 //! its replies written, and each request routed to its tool. Each group of tools adds its own
@@ -76,7 +78,6 @@ use calloop::channel::{self, SyncSender};
 use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction, RegistrationToken};
 use rustix::fs::OFlags;
-use rustix::process::Pid;
 use serde_json::{Value, json};
 use yuna_types::SeatId;
 
@@ -91,7 +92,7 @@ use captures::CaptureWait;
 use clipboard::ClipboardRead;
 use events::EventLog;
 use image::Encoded;
-use programs::{End, Programs};
+use programs::Programs;
 use protocol::{Call, Message, Revision, RpcError, Session};
 use seats::SeatClosing;
 use spawn::SpawnWait;
@@ -106,6 +107,8 @@ pub use captures::{MAX_ENCODERS, RECENT_CAPTURES};
 pub use events::{MAX_EVENTS, MAX_EVENTS_PER_REPLY};
 pub use image::{MAX_IMAGE_BYTES, MAX_IMAGE_SIDE};
 pub use outputs::{MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE};
+#[cfg(debug_assertions)]
+pub use programs::SEATS_IN_TREE_MODE;
 pub use programs::{
     ACCESSIBILITY_VARIABLES, BUS_VARIABLE, END_GRACE, HOMES_LINK, KILL_WAIT, LOCK_FILE, LOG_HEAD,
     LOG_TAIL, MAX_KEPT, MAX_RUNNING, NO_ACCESSIBILITY_VARIABLES, PACE_PERIOD, SEAT_VARIABLE,
@@ -205,15 +208,9 @@ pub struct Server {
     rest_waits: Vec<RestWait>,
     /// The agents' seats' events.
     event_log: EventLog,
-    /// The programs reaped since the events were last recorded.
-    program_exits: Vec<(SeatId, u64, End)>,
     /// The keys of waiting calls and of closings, never reused.
     next_wait: u64,
     closings: Vec<SeatClosing>,
-    /// The highest id of the seats `seat create` made: ids are given in order from the owner's
-    /// and never reused, so that a seat up to it exists or existed, which a process's
-    /// `YUNA_SEAT` must name to say it is another seat's.
-    last_seat: SeatId,
     captures: Vec<CaptureWait>,
     clipboard_reads: Vec<ClipboardRead>,
     /// Where the encoders send the captures' images, by key: bounded by [`MAX_ENCODERS`], since
@@ -285,9 +282,11 @@ impl Server {
     /// A server for `compositor`, reading the client's requests from `input` and writing replies
     /// to `output`, which it makes non-blocking until it stops. With `children`, the read end of
     /// a pipe that SIGCHLD writes to, in a process that is its children's subreaper, each seat
-    /// gets a Wayland socket and `spawn` starts programs; their folder is made in
-    /// `XDG_RUNTIME_DIR`. Without, a seat's clients connect only through
-    /// [`Compositor::connect_client_to`], and `spawn` is refused.
+    /// gets a Wayland socket and `spawn` starts programs, under each seat's init; their folder is
+    /// made in `XDG_RUNTIME_DIR`. Without, a seat's clients connect only through
+    /// [`Compositor::connect_client_to`], and `spawn` is refused. The server is made, and run, on
+    /// the thread that lives as long as the process, Yuna's state thread: a seat's init dies
+    /// with the thread that started it.
     pub fn new(
         mut compositor: Compositor,
         input: OwnedFd,
@@ -396,10 +395,8 @@ impl Server {
             event_waits: Vec::new(),
             rest_waits: Vec::new(),
             event_log: EventLog::default(),
-            program_exits: Vec::new(),
             next_wait: 1,
             closings: Vec::new(),
-            last_seat: OWNER_SEAT,
             captures: Vec::new(),
             clipboard_reads: Vec::new(),
             encoder_results,
@@ -500,14 +497,18 @@ impl Server {
         if events.children_ended
             && let Some((programs, children)) = &mut self.programs
         {
-            programs::drain(children.as_fd());
+            yuna_process::drain(children.as_fd());
             let compositor = &mut self.compositor;
             let accessibility = &mut self.accessibility;
-            let ended = programs.reap(|pid, status| {
+            programs.reap(|pid, status| {
                 compositor.child_reaped(pid, status);
                 accessibility.child_reaped(pid, status);
             });
-            self.program_exits.extend(ended);
+        }
+        // Before any call is answered: a slowed program's step due is sent before a call ends
+        // its pace, and a tree that ended is known.
+        if let Some((programs, _)) = &mut self.programs {
+            programs.service(&self.compositor.loop_handle());
         }
         for key in events.closings_due {
             self.closing_stage_up(key);
@@ -605,16 +606,11 @@ impl Server {
             let _ = handle.disable(source);
         }
         // A closing still waiting is answered: Yuna's stopping ends what it waited for.
-        let living = self.living_under_yuna();
         for closing in std::mem::take(&mut self.closings) {
-            handle.remove(closing.timer);
-            let left: Vec<Pid> = closing
-                .signalled
-                .iter()
-                .copied()
-                .filter(|pid| living.contains(pid))
-                .collect();
-            self.answer_closing(closing, &left);
+            if let Some(timer) = closing.timer {
+                handle.remove(timer);
+            }
+            self.answer_closing(closing);
         }
         // Stopping, Yuna reads nothing more: what it holds is written with the rest, for a
         // second at most.

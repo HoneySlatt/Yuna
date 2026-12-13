@@ -113,7 +113,6 @@ tracing-subscriber = { owner = "yuna" }
 "crates/yuna/src/mcp/accessibility/bus.rs" = { count = 1 }
 "crates/yuna/src/render.rs" = { count = 3 }
 "crates/yuna/src/screencopy.rs" = { count = 1 }
-"crates/yuna/src/stop_signal.rs" = { count = 3 }
 "crates/yuna/src/xwayland/server.rs" = { count = 1 }
 "crates/yuna/tests/command_line.rs" = { count = 1 }
 "crates/yuna/tests/common/dies_with_test.rs" = { count = 1 }
@@ -136,10 +135,6 @@ tracing-subscriber = { owner = "yuna" }
 [globals."crates/yuna/src/fatal.rs"]
 STATE_THREAD = { kind = "fatal-or-signal", reason = "the panic hook runs on any thread, given no state, and asks whether it runs on the state thread; the one `thread_local!` (clippy.toml)" }
 
-[globals."crates/yuna/src/stop_signal.rs"]
-STOP_PIPE = { kind = "fatal-or-signal", reason = "the pipe SIGTERM's and SIGINT's handler writes to, so that the loop wakes and stops" }
-CHILDREN_PIPE = { kind = "fatal-or-signal", reason = "the pipe SIGCHLD's handler writes to, so that the loop reaps the programs that ended" }
-
 [globals."crates/yuna/src/mcp/programs/homes.rs"]
 MADE_DEVICE = { kind = "fatal-or-signal", reason = "the device of the homes' folder this process made, for the fatal path, which has no `Homes` and must remove that folder alone" }
 MADE_INODE = { kind = "fatal-or-signal", reason = "the inode of the homes' folder this process made, for the fatal path, which has no `Homes` and must remove that folder alone" }
@@ -154,9 +149,8 @@ NO_CLIENT_STATE = { kind = "library", until = "M2.19", reason = "Smithay's `clie
 STARTING_OPEN_FILES_LIMIT = { kind = "process", reason = "the limit of open files the process started with, before Yuna raised the whole process's: each program Yuna starts gets it back" }
 
 [globals."crates/yuna-process/src/signals.rs"]
-WAKE_PIPE = { kind = "fatal-or-signal", reason = "the pipe the signal handlers of yuna-init's processes write to, so that their loop wakes; never set in Yuna's process" }
-CHILD_ENDED = { kind = "fatal-or-signal", reason = "set by SIGCHLD's handler in a process of yuna-init, so that its loop reaps; never set in Yuna's process" }
-PARENT_SIGNALLED = { kind = "fatal-or-signal", reason = "set by the parent-death signal's handler in a process of yuna-init, so that it checks its parent and ends its tree; never set in Yuna's process" }
+WAKE_PIPES = { kind = "fatal-or-signal", reason = "the pipe each signal's handler writes to, so that a loop wakes: Yuna's on SIGTERM, SIGINT and SIGCHLD, a process of yuna-init's on SIGCHLD and its parent-death signal" }
+CAME = { kind = "fatal-or-signal", reason = "set by a signal's handler, so that a process of yuna-init's loop knows which came: SIGCHLD to reap, its parent-death signal to check its parent and end its tree" }
 
 [globals."crates/yuna-process/src/seat.rs"]
 NAMESPACES_REFUSED = { kind = "process", reason = "the kernel's refusal of a seat's namespaces, which holds for the whole process: its later seats start in tree mode at once, and it is logged once" }

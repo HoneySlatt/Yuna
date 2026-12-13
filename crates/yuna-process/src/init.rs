@@ -389,7 +389,7 @@ fn watch_pid_one(mut pid_one: Child, yuna: &Parent, wake: &OwnedFd) -> Result<En
                 "Yuna has ended: the seat's namespace ends with its pid 1",
             ));
         }
-        signals::drain_wake(wake.as_fd());
+        signals::drain(wake.as_fd());
         if let Ok(Some(status)) = pid_one.try_wait() {
             let status = status
                 .code()
@@ -505,7 +505,7 @@ impl Init {
             self.relay(program)?;
         }
         if ready.wake {
-            signals::drain_wake(self.wake.as_fd());
+            signals::drain(self.wake.as_fd());
             if signals::take_child_ended() {
                 self.reap()?;
             }
@@ -566,7 +566,10 @@ impl Init {
             Message::SignalProgram {
                 request, program, ..
             } => self.forward(program, &message, Some(request)),
-            Message::Acknowledged { program } => self.forward(program, &message, None),
+            // Nothing waits for an answer: a guardian that cannot take it, its tree ended, is
+            // passed over.
+            Message::SignalProgramUnanswered { program, .. }
+            | Message::Acknowledged { program } => self.forward(program, &message, None),
             Message::SignalSeat { request, signal } => {
                 let answer = match self.signal_seat(signal) {
                     Ok(missed) => Message::Signalled { request, missed },
@@ -679,7 +682,8 @@ impl Init {
                 },
                 &[],
             ),
-            // An acknowledgement for a guardian gone: nothing waits for it.
+            // An acknowledgement, or an unanswered signal, for a guardian gone or full: nothing
+            // waits for it.
             None => Ok(()),
         }
     }

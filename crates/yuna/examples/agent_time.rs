@@ -19,7 +19,7 @@
 //! measurements; it needs no screen of its own:
 //!
 //! ```sh
-//! nix develop -c cargo build --release -p yuna --bin yuna --example agent_time
+//! nix develop -c cargo build --release -p yuna --bin yuna --example agent_time -p yuna-process --bin yuna-init
 //! nix develop -c target/release/examples/agent_time
 //! ```
 //!

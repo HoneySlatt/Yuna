@@ -195,7 +195,7 @@ fn random_number() -> io::Result<u64> {
 /// Removes `folder`, the programs' folder, warning when a process under Yuna outlives it. A
 /// folder already gone, by a panic after Yuna's stopping removed it, is no failure.
 pub(super) fn remove_folder(folder: &Path) {
-    if any_alive() {
+    if any_alive(&[]) {
         tracing::warn!("programs outlive Yuna");
     }
     remove_quietly(folder);

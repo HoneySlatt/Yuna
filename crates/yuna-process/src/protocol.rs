@@ -14,8 +14,9 @@
 //! integers of fixed width, and byte strings as a `u32` length then the bytes.
 //!
 //! - From Yuna to the init, and from the init to a guardian: [`Message::Spawn`] (with the
-//!   program's standard output and error), [`Message::SignalProgram`], [`Message::SignalSeat`]
-//!   and [`Message::Acknowledged`].
+//!   program's standard output and error), [`Message::SignalProgram`],
+//!   [`Message::SignalProgramUnanswered`], [`Message::SignalSeat`] and
+//!   [`Message::Acknowledged`].
 //! - From the init to Yuna, and from a guardian to the init, which passes them on:
 //!   [`Message::Ready`] or [`Message::Refused`] at the start, [`Message::Started`] (with the
 //!   guardian's and the program's pidfds) or [`Message::Failed`] for a spawn,
@@ -54,7 +55,7 @@ use crate::seat::Containment;
 /// The init's hello: the first message it sends, which names its build. The protocol's number
 /// is raised with any change of the messages' layout, so that two builds of one version that
 /// differ there refuse each other too.
-pub(crate) const HELLO: &str = concat!("yuna-init ", env!("CARGO_PKG_VERSION"), ", protocol 1");
+pub(crate) const HELLO: &str = concat!("yuna-init ", env!("CARGO_PKG_VERSION"), ", protocol 2");
 
 /// What every hello starts with, of any build.
 pub(crate) const HELLO_PREFIX: &str = "yuna-init ";
@@ -100,6 +101,9 @@ pub(crate) enum Message {
         program: u64,
         signal: Signal,
     },
+    /// The same, with no answer: a slowed program's stops and continues, which must not wake
+    /// Yuna a second time each.
+    SignalProgramUnanswered { program: u64, signal: Signal },
     /// Signal every process of the seat, its init apart: SIGTERM (then SIGCONT) or SIGKILL; the
     /// init refuses any other.
     SignalSeat { request: u64, signal: Signal },
@@ -126,6 +130,7 @@ const SPAWN: u8 = 1;
 const SIGNAL_PROGRAM: u8 = 2;
 const SIGNAL_SEAT: u8 = 3;
 const ACKNOWLEDGED: u8 = 4;
+const SIGNAL_PROGRAM_UNANSWERED: u8 = 5;
 const READY: u8 = 10;
 const REFUSED: u8 = 11;
 const STARTED: u8 = 12;
@@ -153,6 +158,7 @@ impl Message {
             self,
             Message::Spawn(_)
                 | Message::SignalProgram { .. }
+                | Message::SignalProgramUnanswered { .. }
                 | Message::SignalSeat { .. }
                 | Message::Acknowledged { .. }
         )
@@ -222,6 +228,11 @@ pub(crate) fn encode(message: &Message) -> io::Result<Vec<u8>> {
         } => {
             out.u8(SIGNAL_PROGRAM);
             out.u64(*request);
+            out.u64(*program);
+            out.i32(signal.as_raw());
+        }
+        Message::SignalProgramUnanswered { program, signal } => {
+            out.u8(SIGNAL_PROGRAM_UNANSWERED);
             out.u64(*program);
             out.i32(signal.as_raw());
         }
@@ -331,6 +342,10 @@ pub(crate) fn decode(bytes: &[u8], descriptors: &[OwnedFd]) -> io::Result<Messag
         }
         SIGNAL_PROGRAM => Message::SignalProgram {
             request: input.u64()?,
+            program: input.u64()?,
+            signal: input.signal()?,
+        },
+        SIGNAL_PROGRAM_UNANSWERED => Message::SignalProgramUnanswered {
             program: input.u64()?,
             signal: input.signal()?,
         },
@@ -628,6 +643,10 @@ mod tests {
                 request: 3,
                 program: 2,
                 signal: Signal::STOP,
+            },
+            Message::SignalProgramUnanswered {
+                program: 2,
+                signal: Signal::CONT,
             },
             Message::SignalSeat {
                 request: 4,

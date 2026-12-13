@@ -101,6 +101,8 @@ pub enum Source {
     ProgramsThrottle,
     /// A slowed program's pace stopped or continued it.
     ProgramPace,
+    /// A seat's init, which runs its programs, reported a program's end or its tree's, or ended.
+    SeatInit,
     /// A seat's closing reached its next stage.
     SeatClosing,
     /// A waiting call's time is up: `windows`, `events` or `rest`.
@@ -147,7 +149,7 @@ pub enum Source {
 
 impl Source {
     /// How many there are.
-    pub const COUNT: usize = 38;
+    pub const COUNT: usize = 39;
 
     /// Every source, in the order results give them.
     pub const ALL: [Source; Source::COUNT] = [
@@ -169,6 +171,7 @@ impl Source {
         Source::ProgramOutput,
         Source::ProgramsThrottle,
         Source::ProgramPace,
+        Source::SeatInit,
         Source::SeatClosing,
         Source::WaitingCall,
         Source::CaptureTimeout,
@@ -212,6 +215,7 @@ impl Source {
             Source::ProgramOutput => "program_output",
             Source::ProgramsThrottle => "programs_throttle",
             Source::ProgramPace => "program_pace",
+            Source::SeatInit => "seat_init",
             Source::SeatClosing => "seat_closing",
             Source::WaitingCall => "waiting_call",
             Source::CaptureTimeout => "capture_timeout",
@@ -236,7 +240,7 @@ impl Source {
     }
 
     /// Whether it serves one seat, and is counted for that seat too: a seat's sockets, its
-    /// outputs' refreshes and presentations, its programs, its closing, its Xwayland, its
+    /// outputs' refreshes and presentations, its programs and their init, its closing, its Xwayland, its
     /// accessibility bus and calls, its clipboard's reads and writes, and the display's wakes in
     /// which one of its clients had something. The others are Yuna's own parts: the signals,
     /// the test seams' waker, MCP's input and output, its encoders, its waiting calls and its
@@ -253,6 +257,7 @@ impl Source {
                 | Source::ClockX11Manager
                 | Source::ProgramOutput
                 | Source::ProgramPace
+                | Source::SeatInit
                 | Source::SeatClosing
                 | Source::XwaylandTimeout
                 | Source::XwaylandPause

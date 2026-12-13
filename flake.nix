@@ -150,11 +150,13 @@
         rustc = toolchain;
       };
 
-      # Yuna's package (ADR-0058, ADR-0089): `yuna` alone, built with the pinned toolchain from the
-      # workspace's sources, and wrapped to draw with the package's own Mesa through libglvnd, as
-      # the shell does, and to find Xwayland: it runs the same on NixOS, on another distribution
-      # with Nix and in a CI on Ubuntu. Its outputs are a contract (CONTRIBUTING.md). The tests
-      # run in scripts/check.sh, not here: they need the shell's applications.
+      # Yuna's package (ADR-0058, ADR-0089): `yuna`, and `yuna-init` beside it, the init of its
+      # agents' seats (ADR-0175), which Yuna finds beside its own executable, the wrapped one,
+      # built with the pinned toolchain from the workspace's sources; `yuna` is wrapped to draw
+      # with the package's own Mesa through libglvnd, as the shell does, and to find Xwayland: it
+      # runs the same on NixOS, on another distribution with Nix and in a CI on Ubuntu. Its outputs
+      # are a contract (CONTRIBUTING.md). The tests run in scripts/check.sh, not here: they need
+      # the shell's applications.
       yuna = rustPlatform.buildRustPackage {
         pname = "yuna";
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
@@ -179,6 +181,10 @@
           "yuna"
           "--bin"
           "yuna"
+          "--package"
+          "yuna-process"
+          "--bin"
+          "yuna-init"
         ];
         doCheck = false;
         # The standard library's sources are named in the binary's panic messages: remapped,

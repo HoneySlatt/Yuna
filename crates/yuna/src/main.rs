@@ -8,6 +8,11 @@
 //! ([`yuna_process::raise_open_files_limit`]), since each client may make Yuna hold descriptors; the
 //! programs Yuna starts get back the limit it started with.
 //!
+//! SIGTERM and SIGINT stop either mode cleanly: their handler writes a byte to a pipe whose read
+//! end the event loop watches, so that the loop wakes and returns, and the Wayland socket and its
+//! lock file are removed. `yuna mcp` also watches SIGCHLD on a pipe of its own, so that the loop
+//! reaps the children that ended (`yuna_process::wake_on`).
+//!
 //! The log goes to standard error, at `YUNA_LOG`'s level. At `debug`, tests and measures read
 //! these lines, by their message and their fields:
 //!
@@ -32,7 +37,6 @@
 )]
 
 mod fatal;
-mod stop_signal;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -40,16 +44,19 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
+use rustix::process::Signal;
 use tracing::Level;
 use yuna::mcp::{Server, Stop};
 use yuna::{ClockMode, Compositor, Config, Device, Error, OWNER_SEAT, OutputMode, XwaylandConfig};
 use yuna_motion::Settings;
+use yuna_process::Interruption;
 use yuna_types::SeatId;
 
 // The command line's contract (ADR-0079), held in `tests/contracts/help.txt`. The environment
 // lists every variable a user sets that Yuna's own code reads, `TMPDIR` for `yuna mcp`'s agents'
 // throwaway homes among them (`mcp/programs/homes.rs`). It leaves out the switches that exist in debug builds alone, for the tests of failures:
-// `YUNA_PANIC_ON_TOOL`, `YUNA_PANIC_IN_ENCODERS` (`mcp/`), `YUNA_PANIC_ON_X11_CLOSE` and
+// `YUNA_PANIC_ON_TOOL`, `YUNA_PANIC_IN_ENCODERS`, `YUNA_SEATS_IN_TREE_MODE` (`mcp/`),
+// `YUNA_PANIC_ON_X11_CLOSE` and
 // `YUNA_X11_OWED_BOUND` (`xwayland/manager/`); `YUNA_PARITY_CANARY`, read only in a build with the
 // parity script's `parity-canary` feature (`canary.rs`); and the
 // variables Yuna's package sets for itself (`flake.nix`): `YUNA_WRAPPED_VARIABLES` and
@@ -343,7 +350,7 @@ fn run_headless(headless: Headless, logging: &Logging) -> ExitCode {
     raise_open_files_limit();
     // Before the compositor starts, so that a SIGTERM during its start-up is kept in the pipe and
     // stops it as soon as its loop runs, rather than killing it half started.
-    let stop = match stop_signal::install() {
+    let stop = match wake_on_stop_signals() {
         Ok(stop) => stop,
         Err(error) => {
             print_error(&format!("yuna: cannot handle SIGTERM: {error}\n"));
@@ -460,15 +467,17 @@ fn start(config: Config) -> Result<Compositor, ExitCode> {
 }
 
 /// `yuna mcp`: the MCP server on standard input and output, until its input closes or a signal
-/// stops it. Yuna becomes its children's subreaper, so that every process its programs start
-/// stays under it, to be reaped and ended, on purpose or after a panic of this thread, which
-/// runs the server.
+/// stops it. Its seats' programs run under their seats' inits, which this thread, the one that
+/// runs the server, starts, and which end with it however it ends. Yuna becomes its children's
+/// subreaper, so that what Xwayland and the buses' daemons start stays under it, to be reaped
+/// and ended, on purpose or after a panic of this thread.
 fn run_mcp(headless: Headless, logging: &Logging) -> ExitCode {
     let on_panic = fatal::install();
     yuna::start_logging(Level::INFO);
     raise_open_files_limit();
-    let signals = stop_signal::install().and_then(|stop| {
-        let children = stop_signal::install_children()?;
+    let signals = wake_on_stop_signals().and_then(|stop| {
+        // Only when a child ends, never when one is stopped or continued.
+        let children = yuna_process::wake_on(&[Signal::CHILD], Interruption::Restarted)?;
         rustix::process::set_child_subreaper(Some(rustix::process::getpid()))?;
         Ok((stop, children))
     });
@@ -541,6 +550,12 @@ fn run_mcp(headless: Headless, logging: &Logging) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Installs the handler of SIGTERM and SIGINT, and returns the read end of the pipe it writes to,
+/// which becomes readable when either comes.
+fn wake_on_stop_signals() -> io::Result<OwnedFd> {
+    yuna_process::wake_on(&[Signal::TERM, Signal::INT], Interruption::Restarted)
 }
 
 /// Raises the limit of open files before anything starts, so that one client cannot fill Yuna's

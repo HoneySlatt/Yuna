@@ -275,8 +275,27 @@ impl Accessibility {
     }
 
     /// The process of `seat`'s daemon, which belongs to the seat's processes.
+    #[cfg(test)]
     pub(super) fn daemon_pid(&self, seat: SeatId) -> Option<Pid> {
         self.buses.get(&seat).map(|bus| bus.pid)
+    }
+
+    /// The process of `seat`'s daemon, which its seat's closing ends: its pid, and a pidfd that
+    /// names it, a copy of the bus's own, which stays once the bus is forgotten. None without a
+    /// bus, or when the copy cannot be made, out of descriptors: the daemon then ends with Yuna.
+    pub(super) fn daemon(&self, seat: SeatId) -> Option<(Pid, OwnedFd)> {
+        let bus = self.buses.get(&seat)?;
+        match bus.pidfd.try_clone() {
+            Ok(pidfd) => Some((bus.pid, pidfd)),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    seat = seat.0,
+                    "a closing seat's accessibility daemon cannot be named: it ends with Yuna"
+                );
+                None
+            }
+        }
     }
 
     /// How many calls are in flight: they count among the waiting calls.

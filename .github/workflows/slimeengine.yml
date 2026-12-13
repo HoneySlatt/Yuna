@@ -95,7 +95,10 @@ jobs:
           cp slimeengine/target/release/examples/{window,interface,editor} slimeengine-examples/
           cp -r slimeengine/examples/assets slimeengine-examples/assets
       - name: SlimeEngine's examples in Yuna
+        # `yuna-init`, the init of Yuna's seats, which `cargo test -p yuna` does not build, first.
         run: |
+          nix develop --no-update-lock-file --command \
+            cargo build --locked -p yuna-process --bin yuna-init
           nix develop --no-update-lock-file --command \
             env YUNA_SLIMEENGINE_EXAMPLES="$PWD/slimeengine-examples" \
             cargo test --locked -p yuna --test applications -- --ignored --nocapture

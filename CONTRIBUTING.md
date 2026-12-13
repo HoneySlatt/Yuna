@@ -81,6 +81,7 @@ nix develop -c scripts/check.sh           # every check; what CI runs
 nix develop -c cargo run -- --help        # Yuna's options
 nix develop -c cargo run -- --headless --output 1920x1080@60,1   # Yuna without a screen
 nix develop -c cargo run -- mcp            # an MCP server on standard input and output
+nix develop -c cargo build -p yuna-process  # yuna-init, which `yuna mcp`'s programs need
 nix develop -c cargo test --workspace     # the tests alone
 nix develop -c cargo test --locked -p yuna --test headless <name>   # the stories whose name holds <name>
 nix develop -c scripts/check.sh only wlcs   # WLCS's tests expected to pass, the module built first
@@ -157,7 +158,7 @@ which must grow nothing. It reads the other programs' load beside each phase, as
 does. Its documentation gives its options, `--gpu` and `--phase` among them:
 
 ```sh
-nix develop -c cargo build --release -p yuna --bin yuna --example instances
+nix develop -c cargo build --release -p yuna --bin yuna --example instances -p yuna-process --bin yuna-init
 nix develop -c target/release/examples/instances --phase start
 ```
 
@@ -244,7 +245,13 @@ and check that it rests; they need the shell's applications, and take about 45 s
 X11 and Wine's notepad the longest, which each wait for Xwayland's end.
 Each `yuna` has one output, 1920 × 1080 at 60 Hz, or the mode `YUNA_APPLICATIONS_OUTPUT` names.
 `crates/yuna/tests/mcp.rs` runs `yuna mcp` with the programs it starts, Alacritty among them,
-in about 4 s; the MCP server's exchanges and the seats' input are tested in the compositor's
+in about 4 s. Its programs run under their seat's init, `yuna-init`, which Yuna finds beside its
+own executable: `cargo test --workspace` builds it, `cargo test -p yuna` does not, so a test of
+`yuna` alone that starts programs, `mcp`, `applications` or `opium`, needs `cargo build -p
+yuna-process` first. Each story asks for its seats' namespaces, and runs on in tree mode where the
+kernel refuses them, saying so; with `YUNA_REQUIRE_NAMESPACES=1`, as CI sets it, a story that
+would skip namespace mode fails instead. A debug build's `YUNA_SEATS_IN_TREE_MODE=1` asks for
+tree mode. The MCP server's exchanges and the seats' input are tested in the compositor's
 stories, `tests/headless/mcp.rs` and `seats.rs`: their `Mcp` speaks to the server in the test's
 own process, and `crate::client::Client` makes a Wayland window to click in. `nix develop` warns
 that the git tree is dirty whenever a file is changed: it is harmless.

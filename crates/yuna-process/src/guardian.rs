@@ -7,7 +7,8 @@
 //! Yuna: the program started, with a pidfd of itself and one of the program, from which Yuna
 //! reads their pids as it sees them; the program's own end; and its tree's end, when no process
 //! is left under it, on which it exits. It signals its tree on request, through pidfds checked
-//! against it (`tree.rs`).
+//! against it (`tree.rs`), and answers how many processes it missed, unless the request asks for
+//! no answer.
 //!
 //! It reaps nothing until Yuna has read the started program's pids, or [`ACKNOWLEDGEMENT_BOUND`]
 //! has passed: a pidfd names a process reaped already, but `/proc` no longer gives its pid.
@@ -159,7 +160,7 @@ fn wait_for_spawn(
         if !fds[2].revents().is_empty() || init.has_ended() {
             return Err(Ending::new(Exit::ParentGone, "the init has ended"));
         }
-        signals::drain_wake(wake.as_fd());
+        signals::drain(wake.as_fd());
     }
 }
 
@@ -265,7 +266,7 @@ impl Guardian {
             return Err(Ending::new(Exit::ParentGone, "the init has ended"));
         }
         if wake_ready {
-            signals::drain_wake(self.wake.as_fd());
+            signals::drain(self.wake.as_fd());
         }
         if socket_ready {
             self.serve_requests()?;
@@ -303,6 +304,11 @@ impl Guardian {
                         &[],
                         &self.init,
                     )?;
+                }
+                Ok(Incoming::Message(Message::SignalProgramUnanswered { program, signal }, _))
+                    if program == self.program =>
+                {
+                    signal_tree_then_continue(getpid().as_raw_nonzero().get(), signal);
                 }
                 Ok(Incoming::Message(message, _)) => {
                     return Err(Ending::new(

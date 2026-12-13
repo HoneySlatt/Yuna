@@ -1,12 +1,9 @@
-//! The tests of the programs' environment, logs, folders and processes.
+//! The tests of the programs' environment, logs and folders.
 
 use std::ffi::OsStr;
 
-use yuna_process::{ProcessStat, read_stat};
-
 use super::folder::{HOMES_FOLDER, PROGRAMS_FOLDER};
 use super::homes::{add_home_variables, needs_home};
-use super::processes::living_descendants;
 use super::*;
 
 /// Yuna's package sets its own libraries and Xwayland for Yuna alone, and names in
@@ -226,31 +223,6 @@ fn a_seats_daemon_gets_the_kept_variables_and_no_session_bus() {
     assert_eq!(environment[OsStr::new("YUNA_SEAT")], "3");
 }
 
-#[test]
-fn a_stat_line_is_read_past_a_name_with_spaces_and_parentheses() {
-    let stat = |parent, group, ended| {
-        Some(ProcessStat {
-            parent,
-            group,
-            ended,
-        })
-    };
-    assert_eq!(read_stat("42 (a b) c)) S 7 40 42 0"), stat(7, 40, false));
-    assert_eq!(read_stat("43 (z) Z 1 43"), stat(1, 43, true));
-    assert_eq!(read_stat("44 no parenthesis"), None);
-    assert_eq!(read_stat("45 (x) S 1"), None);
-}
-
-/// A process its parent is reaping shows `X` in `/proc` for a moment before it goes: it has
-/// ended, as a zombie has.
-#[test]
-fn a_process_being_reaped_has_ended() {
-    let ended = read_stat("46 (sleep) X 7 46").expect("a stat line");
-    assert!(ended.ended);
-    let running = read_stat("47 (sleep) R 7 47").expect("a stat line");
-    assert!(!running.ended);
-}
-
 /// A log in a file of its own, in the test's temporary folder.
 fn log_in(name: &str) -> (ProgramLog, PathBuf) {
     let path = std::env::temp_dir().join(format!("yuna-program-log-{name}-{}", std::process::id()));
@@ -435,10 +407,4 @@ fn a_program_gets_its_seats_home_and_keeps_the_systems_folders() {
         &all,
     );
     assert_eq!(environment[OsStr::new("HOME")], "/own/HOME");
-}
-
-#[test]
-fn this_process_is_not_its_own_descendant() {
-    let me = rustix::process::getpid();
-    assert!(!living_descendants(me).contains(&me));
 }

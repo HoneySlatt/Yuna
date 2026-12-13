@@ -9,30 +9,34 @@
 //! variables alone: its own folder, `seat-<id>.a11y`, is in the programs' folder (`folder.rs`).
 //! When a seat closes, its home goes with its programs' logs and runtime folders.
 //!
-//! Each program leads a process group of its own, which `stop` signals, and which `freeze`,
-//! `thaw` and `slow` stop and continue (`pace.rs`). A client's program is the one its process
-//! was, or was under, when it connected ([`Programs::program_of`]). Yuna is its programs'
-//! subreaper (the program sets it, `main.rs`): a process whose parent dies becomes Yuna's child,
-//! so that the whole tree stays Yuna's to reap and to end (`processes.rs`). When a seat closes,
-//! the processes that belong to it are ended ([`Programs::seat_processes`]).
+//! Each program runs under its seat's init, a guardian of its own above it, in the seat's
+//! namespace where the kernel allows it (`inits.rs`,
+//! [ADR-0174](../../../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)):
+//! its processes are exactly its guardian's tree, a double fork with `setsid` included, which
+//! `stop` signals and `freeze`, `thaw` and `slow` stop and continue (`pace.rs`). The init tells
+//! Yuna when a program ends, and when its whole tree has: a program counts among the
+//! [`MAX_RUNNING`] until then. A client's program is the one whose tree its process was in when
+//! it connected ([`Programs::program_of`]). The init dies with Yuna however Yuna ends, and its
+//! whole seat with it. When a seat closes, its init ends every process of the seat (`../seats.rs`).
 //!
 //! This module holds [`Programs`] and each [`Program`]. Their other parts are modules of their
 //! own, each read alone:
 //!
+//! - `inits.rs`: each seat's init, made at its first program, watched in the loop;
 //! - `pace.rs`: a program frozen, thawed or slowed, and its pace ended;
-//! - `environment.rs`: the variables a program and a seat's `dbus-daemon` get, and the seat a
-//!   process's environment names;
+//! - `environment.rs`: the variables a program and a seat's `dbus-daemon` get;
 //! - `homes.rs`: the seats' throwaway homes, and their folder in `TMPDIR`;
 //! - `log.rs`: a program's log, and the source that reads its output into it;
 //! - `folder.rs`: the programs' folder and the homes', their locks, and the sweep of the folders
 //!   gone Yunas left;
-//! - `processes.rs`: the processes under Yuna, found through `/proc`, signalled, reaped and
-//!   ended, by the fatal path too;
+//! - `processes.rs`: the processes under Yuna outside its seats, found through `/proc`,
+//!   signalled, reaped and ended, and every process under it on the fatal path;
 //! - `tests.rs`: their tests.
 
 mod environment;
 mod folder;
 mod homes;
+mod inits;
 mod log;
 mod pace;
 mod processes;
@@ -40,15 +44,14 @@ mod processes;
 mod tests;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -57,19 +60,20 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{Pid, Signal, WaitStatus};
 
 use yuna_ipc::ProtocolError;
-use yuna_process::keep_descriptors_from_the_program;
+use yuna_process::{Containment, Member, Process, ProgramStart, Report, SeatSignal, Started};
 use yuna_types::SeatId;
 
-use crate::compositor::ClientProcess;
+use crate::compositor::{ClientProcess, Identity};
 use crate::rest::{Source, Wake};
-use crate::state::{OWNER_SEAT, State};
+use crate::state::State;
 use crate::xwayland::X11Display;
-use environment::{add_accessibility_variables, program_environment, seat_in_environment};
+use environment::{add_accessibility_variables, program_environment};
 use folder::{PROGRAMS_FOLDER, remove_folder};
 use homes::{Homes, add_home_variables, needs_home};
+use inits::{SeatInit, Woken};
 use log::{ProgramLog, Throttled, watch_output};
-use pace::unpace;
-use processes::{processes_under, reap_children};
+use pace::{PaceSteps, unpace};
+use processes::reap_children;
 
 pub use environment::{
     ACCESSIBILITY_VARIABLES, BUS_VARIABLE, NO_ACCESSIBILITY_VARIABLES, SEAT_VARIABLE,
@@ -77,11 +81,14 @@ pub use environment::{
 };
 pub use folder::LOCK_FILE;
 pub use homes::HOMES_LINK;
+#[cfg(debug_assertions)]
+pub use inits::SEATS_IN_TREE_MODE;
 pub use log::{LOG_HEAD, LOG_TAIL, LogRead, THROTTLE};
 pub use pace::{PACE_PERIOD, Pace};
-pub use processes::{
-    END_GRACE, KILL_WAIT, any_alive, drain, end_after_panic, living, send_ending_signal, signal_all,
-};
+pub use processes::{END_GRACE, KILL_WAIT, any_alive, end_after_panic, signal_all};
+/// How a program ended: [`End::Unknown`] when its guardian, or its seat's init, was killed
+/// before it could say.
+pub use yuna_process::End;
 
 /// How many programs may run at once.
 pub const MAX_RUNNING: usize = 64;
@@ -97,21 +104,30 @@ pub struct Program {
     pub id: u64,
     /// The seat it was started on.
     pub seat: SeatId,
-    pub pid: Pid,
+    /// Its process's pid as Yuna and the agent's own shell see it, never its seat's namespace's;
+    /// none for a program that had ended, and been reaped, before Yuna read it.
+    pub pid: Option<Pid>,
     pub command: Vec<String>,
     /// Whether it was started with accessibility, on its seat's bus.
     pub accessible: bool,
-    /// How it ended; none while it runs.
+    /// How its seat's init contains it: in namespaces, or as a tree where the kernel refused
+    /// them.
+    pub containment: Containment,
+    /// How its own process ended; none while it runs.
     pub end: Option<End>,
     /// Its log file: its standard output and errors, in the order they came, its first
     /// [`LOG_HEAD`] bytes, then a ring of its newest [`LOG_TAIL`] once it wrote more.
     pub log: PathBuf,
     /// The last protocol error one of its Wayland clients was ended for.
     pub protocol_error: Option<ProtocolError>,
-    /// When it started, and when it was reaped: a client connected between was its, when its
-    /// process was the program's or under it ([`Programs::program_of`]).
+    /// When it started, and when its own process was reaped: a client connected between was
+    /// its, when its process was the program's or under it ([`Programs::program_of`]).
     started: Instant,
     reaped: Option<Instant>,
+    /// Its id in its seat's init, which a signal to its tree names.
+    in_init: u64,
+    /// Whether a process of its tree runs: its own, or one it left under its guardian.
+    tree_runs: bool,
     log_state: Rc<RefCell<ProgramLog>>,
     pace: Rc<Cell<Pace>>,
     /// The timer that stops and continues it while it is slowed.
@@ -147,10 +163,10 @@ impl Program {
         self.log_state.borrow().kept()
     }
 
-    /// Whether a process of its group still runs: the program, or one it started and did not
-    /// move to a group of its own.
-    pub fn group_runs(&self) -> bool {
-        rustix::process::test_kill_process_group(self.pid).is_ok()
+    /// Whether a process of its tree still runs, as its seat's init last told: the program, or
+    /// one it left under its guardian, whatever its group or session.
+    pub fn tree_runs(&self) -> bool {
+        self.tree_runs
     }
 
     /// Bytes of output its log dropped: past its first [`LOG_HEAD`] and before its newest
@@ -159,11 +175,11 @@ impl Program {
         self.log_state.borrow().dropped()
     }
 
-    /// How it is paced now: free once its whole group has ended, whatever it was asked.
+    /// How it is paced now: free once its whole tree has ended, whatever it was asked.
     pub fn pace(&self) -> Pace {
         match self.pace.get() {
             Pace::Free => Pace::Free,
-            paced if self.group_runs() => paced,
+            paced if self.tree_runs => paced,
             _ => Pace::Free,
         }
     }
@@ -172,15 +188,6 @@ impl Program {
     pub fn read_log(&self, from: Option<u64>, max_bytes: u64) -> Result<LogRead, String> {
         self.log_state.borrow().read(from, max_bytes)
     }
-}
-
-/// How a program ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum End {
-    /// It exited with this status.
-    Exited(i32),
-    /// A signal ended it.
-    Killed(i32),
 }
 
 /// What `spawn` asks to start.
@@ -196,8 +203,8 @@ pub struct Start {
     pub accessibility: Option<String>,
 }
 
-/// The programs of one `yuna mcp`, the folder of the seats' sockets, the programs' logs and
-/// their runtime folders, and the seats' homes.
+/// The programs of one `yuna mcp`, their seats' inits, the folder of the seats' sockets, the
+/// programs' logs and their runtime folders, and the seats' homes.
 #[derive(Debug)]
 pub struct Programs {
     folder: PathBuf,
@@ -209,6 +216,17 @@ pub struct Programs {
     /// The output sources that stopped reading once their program wrote more than its log
     /// keeps, until the next [`THROTTLE`] ends.
     throttled: Throttled,
+    /// Each agent seat's init, made at its first program, until the seat closes, Yuna stops, or
+    /// the init ends by itself.
+    inits: BTreeMap<SeatId, SeatInit>,
+    /// How a seat's init is asked to contain its programs.
+    wanted: Containment,
+    /// The seats whose init woke Yuna since the last look.
+    woken: Woken,
+    /// The slowed programs' stops and continues their timers made due, sent at the round's end.
+    pace_steps: PaceSteps,
+    /// The programs whose own process ended since the events were last recorded, with their seats.
+    exits: Vec<(SeatId, u64, End)>,
 }
 
 impl Programs {
@@ -228,6 +246,11 @@ impl Programs {
             list: Vec::new(),
             next_id: 1,
             throttled: Throttled::default(),
+            inits: BTreeMap::new(),
+            wanted: inits::wanted_containment(),
+            woken: Rc::default(),
+            pace_steps: Rc::default(),
+            exits: Vec::new(),
         })
     }
 
@@ -287,10 +310,13 @@ impl Programs {
     }
 
     /// Starts a program on `seat`, whose clients connect through `socket`, and its X11 clients
-    /// to `x11` when the seat has an X display, in its seat's home, its output read by a source
-    /// of `handle`'s loop into its log. Refused, with the reason, for an empty command, a
-    /// variable that cannot be one, more than [`MAX_RUNNING`] programs, all seats together, a
-    /// home that cannot be made, or a program that cannot start.
+    /// to `x11` when the seat has an X display, in its seat's home, under its seat's init, which
+    /// the seat's first program starts, its output read by a source of `handle`'s loop into its
+    /// log. Refused, with the reason, for an empty command, a variable that cannot be one,
+    /// [`MAX_RUNNING`] programs whose tree runs already, all seats together, a home that cannot
+    /// be made, an init that cannot start, `yuna-init` missing say, or a program that cannot
+    /// start. Waits for the init's answer, [`yuna_process::ANSWER_BOUND`] at most, and for the
+    /// init's start at a seat's first program.
     pub fn start(
         &mut self,
         handle: &LoopHandle<'static, State>,
@@ -320,7 +346,12 @@ impl Programs {
         {
             return Err(format!("{bad:?} cannot name a variable"));
         }
-        if self.list.iter().filter(|p| p.end.is_none()).count() >= MAX_RUNNING {
+        // What the inits told since they last woke Yuna: a tree that ended frees its place.
+        let seats: Vec<SeatId> = self.inits.keys().copied().collect();
+        for seat in seats {
+            self.read_init(handle, seat);
+        }
+        if self.trees_running() >= MAX_RUNNING {
             return Err(format!(
                 "{MAX_RUNNING} programs run already: stop one first"
             ));
@@ -343,50 +374,63 @@ impl Programs {
             add_home_variables(&mut environment, home, &start.env);
         }
         add_accessibility_variables(&mut environment, start.accessibility.as_deref(), &start.env);
-        let (pid, log_state) = match self.launch(handle, seat, environment, &start, &runtime, &log)
-        {
+        let launched = self.launch(handle, seat, environment, &start, &runtime, &log);
+        let (started, containment, log_state) = match launched {
             Ok(launched) => launched,
             Err(reason) => {
                 let _ = fs::remove_file(&log);
                 let _ = fs::remove_dir_all(&runtime);
+                // An init that the failure ended is forgotten: the next program starts another.
+                self.read_init(handle, seat);
                 return Err(reason);
             }
         };
-        tracing::info!(program = id, seat = seat.0, pid = pid.as_raw_nonzero().get(), command = ?start.command, "program started");
+        let pid = started.pid.and_then(Pid::from_raw);
+        tracing::info!(program = id, seat = seat.0, pid = ?pid, ?containment, command = ?start.command, "program started");
+        if let Some(init) = self.inits.get_mut(&seat) {
+            init.programs.insert(started.program, id);
+        }
         self.list.push(Program {
             id,
             seat,
             pid,
             command: start.command,
             accessible: start.accessibility.is_some(),
+            containment,
             end: None,
             log,
             protocol_error: None,
             started: Instant::now(),
             reaped: None,
+            in_init: started.program,
+            tree_runs: true,
             log_state,
             pace: Rc::new(Cell::new(Pace::Free)),
             pace_timer: None,
             pace_wakes: Rc::default(),
         });
         self.forget_oldest_ended(handle);
-        // Only programs that ended are forgotten: this one is still last.
+        // The reports kept while the init started it: its end, for a program that ended at
+        // once. After the forgetting, which takes only programs that ended: this one is still
+        // last.
+        self.read_init(handle, seat);
         self.list
             .last()
             .ok_or_else(|| "the program was forgotten".to_owned())
     }
 
-    /// Makes a program's runtime folder and log, starts it on `seat` with `environment`, and
-    /// reads its output into the log.
+    /// Makes a program's runtime folder and log, starts it on `seat` with `environment`, through
+    /// its seat's init, started first at the seat's first program, and reads its output into
+    /// the log. Returns what the init started, how it contains it, and its log.
     fn launch(
-        &self,
+        &mut self,
         handle: &LoopHandle<'static, State>,
         seat: SeatId,
         environment: BTreeMap<OsString, OsString>,
         start: &Start,
         runtime: &Path,
         log_path: &Path,
-    ) -> Result<(Pid, Rc<RefCell<ProgramLog>>), String> {
+    ) -> Result<(Started, Containment, Rc<RefCell<ProgramLog>>), String> {
         fs::DirBuilder::new()
             .mode(0o700)
             .create(runtime)
@@ -400,32 +444,23 @@ impl Programs {
             .map_err(|e| format!("its log cannot be created: {e}"))?;
         let (output_read, output_write) = pipe_with(PipeFlags::CLOEXEC)
             .map_err(|e| format!("its output's pipe cannot be created: {e}"))?;
-        let errors_write = output_write
-            .try_clone()
-            .map_err(|e| format!("its output's pipe cannot be shared: {e}"))?;
-        let program = &start.command[0];
-        let mut command = Command::new(program);
-        command
-            .args(&start.command[1..])
-            .env_clear()
-            .envs(environment)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(output_write))
-            .stderr(Stdio::from(errors_write))
-            .process_group(0);
-        if let Some(cwd) = &start.cwd {
-            command.current_dir(cwd);
-        }
-        keep_descriptors_from_the_program(&mut command);
-        let child = command
-            .spawn()
-            .map_err(|e| format!("{program:?} cannot start: {e}"))?;
-        // `Command` holds the write ends until it is dropped: the log sees the end of the output
-        // only once the program and its children close theirs.
-        drop(command);
-        let pid = Pid::from_child(&child);
-        // The child is reaped through SIGCHLD (`reap`), not through `Child::wait`.
-        drop(child);
+        let argv: Vec<OsString> = start.command.iter().map(OsString::from).collect();
+        let environment: Vec<(OsString, OsString)> = environment.into_iter().collect();
+        let init = self.init_of(handle, seat)?;
+        let containment = init.seat.containment();
+        let started = init
+            .seat
+            .spawn(&ProgramStart {
+                argv: &argv,
+                environment: &environment,
+                cwd: start.cwd.as_deref(),
+                stdout: output_write.as_fd(),
+                stderr: output_write.as_fd(),
+            })
+            .map_err(|error| error.to_string())?;
+        // The program's guardian holds its copies of the pipe's write end: Yuna's own goes, so
+        // that the log sees the end of the output once the program and its children close theirs.
+        drop(output_write);
         let log_state = Rc::new(RefCell::new(ProgramLog::new(log)));
         if let Err(error) = watch_output(
             handle,
@@ -434,16 +469,40 @@ impl Programs {
             log_state.clone(),
             self.throttled.clone(),
         ) {
-            tracing::warn!(%error, %program, "a program's output cannot be read");
+            tracing::warn!(%error, program = ?start.command[0], "a program's output cannot be read");
             log_state.borrow_mut().ended = true;
         }
-        Ok((pid, log_state))
+        Ok((started, containment, log_state))
     }
 
-    /// Sends program `id` of `seat` its process group SIGTERM, then SIGCONT, or SIGKILL when
-    /// `force`: the processes it started go too, even once it has ended itself, stopped ones
-    /// included. Its pace ends first. Refused for an unknown program, another seat's, and one
-    /// whose whole group has ended.
+    /// `seat`'s init, started at the seat's first program.
+    fn init_of(
+        &mut self,
+        handle: &LoopHandle<'static, State>,
+        seat: SeatId,
+    ) -> Result<&mut SeatInit, String> {
+        match self.inits.entry(seat) {
+            Entry::Occupied(init) => Ok(init.into_mut()),
+            Entry::Vacant(vacant) => {
+                let init = SeatInit::start(handle, seat, self.wanted, &self.woken)?;
+                Ok(vacant.insert(init))
+            }
+        }
+    }
+
+    /// How many programs' trees run, all seats together: those of programs whose own process
+    /// ended included, while a process they left runs under their guardian.
+    fn trees_running(&self) -> usize {
+        self.inits
+            .values()
+            .map(|init| init.seat.programs_alive())
+            .sum()
+    }
+
+    /// Sends program `id` of `seat` SIGTERM, then SIGCONT, or SIGKILL when `force`, every process
+    /// of its tree: those it started go too, even once it has ended itself, stopped ones, and
+    /// those that left its group and its session, included. Its pace ends first. Refused for an
+    /// unknown program, another seat's, and one whose whole tree has ended.
     pub fn stop(
         &mut self,
         handle: &LoopHandle<'static, State>,
@@ -454,11 +513,7 @@ impl Programs {
         let program = self.program_mut(seat, id)?;
         unpace(handle, program);
         let signal = if force { Signal::KILL } else { Signal::TERM };
-        signal_group(program, signal)?;
-        if signal == Signal::TERM {
-            let _ = signal_group(program, Signal::CONT);
-        }
-        Ok(())
+        self.signal_tree(handle, seat, id, signal)
     }
 
     /// Program `id` of `seat`; refused for an unknown program and for another seat's.
@@ -469,27 +524,74 @@ impl Programs {
             .ok_or_else(|| format!("no program {id} on seat {}", seat.0))
     }
 
-    /// The program of `seat` a client belongs to, `process` as it connected: the one that was
-    /// its process, or above it, when it connected, alive then, so that its pid was its own;
-    /// else the latest one started before that whose process group it was in, as a process of
-    /// a launcher that exited is. None for a client of no program's, one whose peer had exited
-    /// before the accept, which has no lineage and no group, or of a program forgotten. The
-    /// answer stays the same until a program is forgotten: the server resolves each client once,
-    /// in the round that accepted it (`Server::resolve_arrivals`).
+    /// Sends `signal` to every process of program `id`'s tree, through its seat's init, and
+    /// waits for the init's answer: after SIGTERM, SIGCONT too, as systemd does; for SIGSTOP,
+    /// until every process is stopped; for SIGKILL, until none is left; within 2 s, and
+    /// [`yuna_process::ANSWER_BOUND`] at most. Refused, with why, for an unknown program, another
+    /// seat's, one whose whole tree has ended, and a signal that missed some processes.
+    fn signal_tree(
+        &mut self,
+        handle: &LoopHandle<'static, State>,
+        seat: SeatId,
+        id: u64,
+        signal: Signal,
+    ) -> Result<(), String> {
+        let program = self
+            .program(seat, id)
+            .ok_or_else(|| format!("no program {id} on seat {}", seat.0))?;
+        let ended = || format!("program {id} has ended, and every process of its tree with it");
+        if !program.tree_runs {
+            return Err(ended());
+        }
+        let in_init = program.in_init;
+        let Some(init) = self
+            .inits
+            .get_mut(&seat)
+            .filter(|init| init.programs.get(&in_init) == Some(&id))
+        else {
+            return Err(ended());
+        };
+        let signalled = init.seat.signal_program(in_init, signal);
+        // The reports kept meanwhile, and the init's end when the call ended it.
+        self.read_init(handle, seat);
+        signalled.map_err(|error| format!("program {id} cannot be signalled: {error}"))
+    }
+
+    /// The program of `seat` a client belongs to, `process` as it connected: the one whose tree
+    /// its process was in, as the seat's init tells it in the round that accepted the client,
+    /// while its pid was still its own; none for a process of a seat under no program, or of
+    /// another seat. A process in no seat keeps the rule that came before the inits: the
+    /// program that was its process, or above it, when it connected, alive then, so that its pid
+    /// was its own; else the latest one started before that whose process group it was in. None
+    /// for a client whose peer had exited before the accept, which has no lineage and no group,
+    /// or of a program forgotten. The answer is read once: the server resolves each client in
+    /// the round that accepted it (`Server::resolve_arrivals`), and keeps it.
     pub fn program_of(&self, seat: SeatId, process: &ClientProcess) -> Option<u64> {
+        if let (Some(pid), Identity::Exact | Identity::Inexact) = (process.pid, process.identity) {
+            for (&owner, init) in &self.inits {
+                match init.seat.member(pid) {
+                    Some(Member::Program(in_init) | Member::Guardian(in_init)) => {
+                        let id = init.programs.get(&in_init).copied();
+                        return id.filter(|&id| owner == seat && self.program(seat, id).is_some());
+                    }
+                    Some(Member::Init | Member::NoProgram) => return None,
+                    None => {}
+                }
+            }
+        }
         let at = process.connected_at;
         let before = |program: &&Program| program.seat == seat && program.started <= at;
-        let pid = |program: &Program| program.pid.as_raw_nonzero().get();
+        let pid = |program: &Program| program.pid.map(|pid| pid.as_raw_nonzero().get());
         self.list
             .iter()
             .filter(before)
             .filter(|program| program.reaped.is_none_or(|reaped| reaped > at))
-            .find(|program| process.lineage.contains(&pid(program)))
+            .find(|program| pid(program).is_some_and(|pid| process.lineage.contains(&pid)))
             .or_else(|| {
                 self.list
                     .iter()
                     .filter(before)
-                    .rfind(|program| process.group == Some(pid(program)))
+                    .rfind(|program| pid(program).is_some() && process.group == pid(program))
             })
             .map(|program| program.id)
     }
@@ -502,38 +604,119 @@ impl Programs {
         }
     }
 
-    /// Reaps every child that ended, programs, orphans Yuna adopted and Xwaylands alike, and
-    /// records how each program ended; returns those programs, with their seats. Gives
-    /// `not_a_program` the pid and status of every other child, so that the compositor learns
-    /// how an Xwayland ended, which this reaping took before its own wait on it could. Run when
-    /// SIGCHLD has come.
-    pub fn reap(
-        &mut self,
-        mut not_a_program: impl FnMut(Pid, WaitStatus),
-    ) -> Vec<(SeatId, u64, End)> {
-        let mut ended = Vec::new();
+    /// Reaps every child that ended, the seats' inits, orphans Yuna adopted, the buses' daemons
+    /// and Xwaylands alike, without waiting. Gives `not_an_init` the pid and status of every
+    /// child but a seat's init, so that the compositor learns how an Xwayland ended, which this
+    /// reaping took before its own wait on it could. Run when SIGCHLD has come. A seat's init
+    /// that ended is logged; its programs are told ended once its own source is read
+    /// ([`Programs::service`]).
+    pub fn reap(&mut self, mut not_an_init: impl FnMut(Pid, WaitStatus)) {
         reap_children(|pid, status| {
-            let end = match (status.exit_status(), status.terminating_signal()) {
-                (Some(code), _) => End::Exited(code),
-                (None, Some(signal)) => End::Killed(signal),
-                // Stopped or continued: not an end.
-                (None, None) => return,
-            };
+            let raw = pid.as_raw_nonzero().get();
             match self
-                .list
-                .iter_mut()
-                .find(|p| p.pid == pid && p.end.is_none())
+                .inits
+                .iter()
+                .find(|(_, init)| init.seat.first_pid() == raw)
             {
-                Some(program) => {
-                    tracing::info!(program = program.id, ?end, "program ended");
-                    program.end = Some(end);
-                    program.reaped = Some(Instant::now());
-                    ended.push((program.seat, program.id, end));
+                Some((seat, _)) => {
+                    tracing::warn!(seat = seat.0, end = ?End::of(status), "a seat's init ended");
                 }
-                None => not_a_program(pid, status),
+                None => not_an_init(pid, status),
             }
         });
-        ended
+    }
+
+    /// What the round's end does for the programs: sends the stops and continues the slowed
+    /// programs' timers made due, then reads, without waiting, what the inits that woke Yuna
+    /// told: the programs and the trees that ended. An init that ended is forgotten, every
+    /// program it ran told ended; the seat's next program starts another.
+    pub fn service(&mut self, handle: &LoopHandle<'static, State>) {
+        self.send_pace_steps(handle);
+        let mut woken = std::mem::take(&mut *self.woken.borrow_mut());
+        woken.sort_by_key(|seat| seat.0);
+        woken.dedup();
+        for seat in woken {
+            self.read_init(handle, seat);
+        }
+    }
+
+    /// The programs whose own process ended since the last call, with their seats: what the
+    /// events tell.
+    pub fn take_exits(&mut self) -> Vec<(SeatId, u64, End)> {
+        std::mem::take(&mut self.exits)
+    }
+
+    /// Reads what `seat`'s init told, without waiting, into its programs. An init that has
+    /// ended, or that sent what it should not, which ends it, is forgotten, every program it ran
+    /// told ended, its end unknown where its guardian said nothing.
+    fn read_init(&mut self, handle: &LoopHandle<'static, State>, seat: SeatId) {
+        let Some(init) = self.inits.get_mut(&seat) else {
+            return;
+        };
+        let mut reports = init.seat.read_reports().unwrap_or_else(|error| {
+            tracing::warn!(seat = seat.0, %error, "a seat's init failed: it is ended");
+            Vec::new()
+        });
+        let ended = init.seat.ended();
+        if ended.is_some() {
+            // Its programs told ended: those its failure kept, and those it ended.
+            reports.extend(init.seat.read_reports().unwrap_or_default());
+        }
+        self.take_reports(handle, seat, reports);
+        if let Some(end) = ended {
+            tracing::warn!(
+                seat = seat.0,
+                ?end,
+                "a seat's init has ended: its programs are told ended, and its next program \
+                 starts another"
+            );
+            if let Some(init) = self.inits.remove(&seat) {
+                init.forget(handle);
+            }
+        }
+    }
+
+    /// Records what `seat`'s init reported of its programs: a program's own end, which the
+    /// events tell, and its tree's, which ends its pace.
+    fn take_reports(
+        &mut self,
+        handle: &LoopHandle<'static, State>,
+        seat: SeatId,
+        reports: Vec<Report>,
+    ) {
+        for report in reports {
+            match report {
+                Report::ProgramEnded { program, end } => {
+                    let id = self
+                        .inits
+                        .get(&seat)
+                        .and_then(|init| init.programs.get(&program).copied());
+                    let Some(entry) = id.and_then(|id| {
+                        self.list
+                            .iter_mut()
+                            .find(|entry| entry.id == id && entry.end.is_none())
+                    }) else {
+                        continue;
+                    };
+                    tracing::info!(program = entry.id, ?end, "program ended");
+                    entry.end = Some(end);
+                    entry.reaped = Some(Instant::now());
+                    self.exits.push((seat, entry.id, end));
+                }
+                Report::TreeEnded { program } => {
+                    let id = self
+                        .inits
+                        .get_mut(&seat)
+                        .and_then(|init| init.programs.remove(&program));
+                    if let Some(entry) =
+                        id.and_then(|id| self.list.iter_mut().find(|entry| entry.id == id))
+                    {
+                        entry.tree_runs = false;
+                        unpace(handle, entry);
+                    }
+                }
+            }
+        }
     }
 
     /// Whether an output source waits for the end of a [`THROTTLE`].
@@ -550,105 +733,73 @@ impl Programs {
         }
     }
 
-    /// The living processes under Yuna that belong to `seat`, whose Wayland clients have the
-    /// process ids `client_pids`; `last_seat` is the highest seat id given so far, every seat up
-    /// to it existing now or before, since ids are given in order and never reused.
-    ///
-    /// Lineage decides first: a process that is, or is under, one of the seat's programs still
-    /// running is the seat's, whatever its environment names; one that is, or is under, another
-    /// seat's running program is that seat's. A running program is not reaped yet: its pid is
-    /// its own, never reused. Otherwise a process belongs to the seat when it, or a process above
-    /// it under Yuna, is in the process group one of the seat's programs led, running or ended
-    /// (an orphan stays in it), is one of its clients, or has the seat's `YUNA_SEAT` in its
-    /// environment; and when nothing says it is another seat's: the `YUNA_SEAT` of another seat
-    /// that exists or existed, or the group of another seat's running program, so that a pid an
-    /// ended program freed and another seat's program took is never ended with this seat. A
-    /// process that leaves its group and its parents and empties its environment is not found.
-    pub fn seat_processes(&self, seat: SeatId, client_pids: &[i32], last_seat: SeatId) -> Vec<Pid> {
-        let groups: Vec<i32> = self
-            .list
-            .iter()
-            .filter(|program| program.seat == seat)
-            .map(|program| program.pid.as_raw_nonzero().get())
-            .collect();
-        let running: Vec<i32> = self
-            .list
-            .iter()
-            .filter(|program| program.seat == seat && program.end.is_none())
-            .map(|program| program.pid.as_raw_nonzero().get())
-            .collect();
-        // Another seat's running programs: a process that is one, or under one, or in one's
-        // group, is that seat's, whatever a reused pid says.
-        let others: Vec<i32> = self
-            .list
-            .iter()
-            .filter(|program| program.seat != seat && program.end.is_none())
-            .map(|program| program.pid.as_raw_nonzero().get())
-            .collect();
-        let processes = processes_under(rustix::process::getpid());
-        // Whether the process is the seat's by its lineage: none when no running program is it
-        // or above it.
-        let lineage = |pid: i32| -> Option<bool> {
-            let mut current = pid;
-            while let Some(process) = processes.get(&current) {
-                if running.contains(&current) {
-                    return Some(true);
-                }
-                if others.contains(&current) {
-                    return Some(false);
-                }
-                current = process.parent;
-            }
-            None
+    /// Every process of `seat`'s programs that lives now, as Yuna sees it, its init and its
+    /// guardians apart, read in `/proc` once: what its closing ends. None before its first
+    /// program.
+    pub fn seat_processes(&self, seat: SeatId) -> Vec<Process> {
+        self.inits
+            .get(&seat)
+            .map(|init| init.seat.processes())
+            .unwrap_or_default()
+    }
+
+    /// Sends every process of `seat`'s programs SIGTERM, then SIGCONT, through its init
+    /// ([`SeatSignal::Terminate`]): in namespace mode at once, in tree mode within 2 s. The
+    /// guardians ignore it, and tell their programs' ends.
+    pub fn terminate_seat(&mut self, handle: &LoopHandle<'static, State>, seat: SeatId) {
+        let Some(init) = self.inits.get_mut(&seat) else {
+            return;
         };
-        // A seat a process's environment names counts only if it exists or existed: a variable
-        // naming any other seat says nothing of the process.
-        let named_seat = |pid: i32| {
-            seat_in_environment(pid).filter(|named| (OWNER_SEAT.0..=last_seat.0).contains(&named.0))
+        if let Err(error) = init.seat.signal_seat(SeatSignal::Terminate) {
+            tracing::warn!(seat = seat.0, %error, "a seat's programs were not all terminated");
+        }
+        self.read_init(handle, seat);
+    }
+
+    /// Whether a process of a program's tree runs on `seat`, as its init last told.
+    pub fn seat_runs(&self, seat: SeatId) -> bool {
+        self.inits
+            .get(&seat)
+            .is_some_and(|init| init.seat.programs_alive() > 0)
+    }
+
+    /// Ends `seat`'s init, and with it every process of the seat, SIGKILL, within its bounds
+    /// (`Seat::kill`): in namespace mode, once the kernel has ended the whole namespace, a
+    /// second at most. Its programs are told ended.
+    pub fn end_seat(&mut self, handle: &LoopHandle<'static, State>, seat: SeatId) {
+        let Some(init) = self.inits.get_mut(&seat) else {
+            return;
         };
-        let mut memo: HashMap<i32, bool> = HashMap::new();
-        let mut member = |pid: i32| -> bool {
-            // From the process up to Yuna, the first one found decides for those below it.
-            let mut chain = Vec::new();
-            let mut current = pid;
-            let found = loop {
-                if let Some(&known) = memo.get(&current) {
-                    break known;
-                }
-                let Some(process) = processes.get(&current) else {
-                    break false;
-                };
-                chain.push(current);
-                let named = named_seat(current);
-                if named.is_some_and(|named| named != seat) || others.contains(&process.group) {
-                    break false;
-                }
-                let direct = groups.contains(&process.group)
-                    || client_pids.contains(&current)
-                    || named == Some(seat);
-                if direct {
-                    break true;
-                }
-                current = process.parent;
-            };
-            for pid in chain {
-                memo.insert(pid, found);
-            }
-            found
-        };
-        let mut found: Vec<Pid> = processes
-            .iter()
-            .filter(|(_, process)| !process.ended)
-            .map(|(&pid, _)| pid)
-            .filter(|&pid| lineage(pid).unwrap_or_else(|| member(pid)))
-            .filter_map(Pid::from_raw)
-            .collect();
-        found.sort_by_key(|pid| pid.as_raw_nonzero().get());
-        found
+        init.seat.kill();
+        let reports = init.seat.read_reports().unwrap_or_default();
+        self.take_reports(handle, seat, reports);
+        if let Some(init) = self.inits.remove(&seat) {
+            init.end(handle);
+        }
+    }
+
+    /// Whether a process of a program's tree runs on any seat, as the inits last told.
+    pub fn any_seat_runs(&self) -> bool {
+        self.trees_running() > 0
+    }
+
+    /// The seats that have an init: those that started a program, until they close.
+    pub fn seats_with_init(&self) -> Vec<SeatId> {
+        self.inits.keys().copied().collect()
+    }
+
+    /// The pid of each seat's init's first process, Yuna's child, unreaped while its seat has
+    /// an init: what Yuna's walks of the processes under it leave apart, with their trees.
+    pub fn init_roots(&self) -> Vec<i32> {
+        self.inits
+            .values()
+            .map(|init| init.seat.first_pid())
+            .collect()
     }
 
     /// Forgets the programs of `seat`, which closed, and deletes their logs and runtime
-    /// folders, and the seat's home. Their pace has ended already ([`Programs::unpace_seat`]).
+    /// folders, and the seat's home. Their pace has ended already ([`Programs::unpace_seat`]),
+    /// and their init too ([`Programs::end_seat`]).
     pub fn forget_seat(&mut self, seat: SeatId) {
         self.homes.remove_seat(seat);
         let folder = self.folder.clone();
@@ -670,8 +821,10 @@ impl Programs {
     }
 
     /// Forgets the oldest programs that ended while more than [`MAX_KEPT`] are remembered, and
-    /// deletes their logs and runtime folders. The group of one still paced, which no call can
-    /// name any more, is left to run as it likes.
+    /// deletes their logs and runtime folders. A program is forgotten once its own process has
+    /// ended, a tree it left included: that tree, which no call can name any more, keeps its
+    /// place among the [`MAX_RUNNING`] until it ends or its seat closes, and is left to run as
+    /// it likes, continued if it was paced.
     fn forget_oldest_ended(&mut self, handle: &LoopHandle<'static, State>) {
         while self.list.len() > MAX_KEPT {
             let Some(index) = self.list.iter().position(|p| p.end.is_some()) else {
@@ -680,26 +833,12 @@ impl Programs {
             let mut program = self.list.remove(index);
             if program.pace() != Pace::Free {
                 unpace(handle, &mut program);
-                let _ = signal_group(&program, Signal::CONT);
+                if let Some(init) = self.inits.get_mut(&program.seat) {
+                    let _ = init.seat.send_program_signal(program.in_init, Signal::CONT);
+                }
             }
             let _ = fs::remove_file(&program.log);
             let _ = fs::remove_dir_all(self.folder.join("runtime").join(program.id.to_string()));
         }
-    }
-}
-
-/// Sends `signal` to `program`'s process group; refused, with why, when its whole group has
-/// ended.
-fn signal_group(program: &Program, signal: Signal) -> Result<(), String> {
-    match rustix::process::kill_process_group(program.pid, signal) {
-        Ok(()) => Ok(()),
-        Err(rustix::io::Errno::SRCH) => Err(format!(
-            "program {} has ended, and every process of its group with it",
-            program.id
-        )),
-        Err(error) => Err(format!(
-            "program {} cannot be signalled: {error}",
-            program.id
-        )),
     }
 }

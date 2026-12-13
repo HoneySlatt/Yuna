@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use yuna_ipc::ProtocolError;
 use yuna_layout::WorkspaceInfo;
+use yuna_process::Containment;
 use yuna_types::{Rect, SeatId, WindowId};
 
 use super::arguments::Button;
@@ -242,11 +243,21 @@ pub fn workspace_json(workspace: &WorkspaceInfo) -> Value {
     })
 }
 
-/// How a program ended, as `exit_code` and `signal`, one of them null.
+/// How a program ended, as `exit_code` and `signal`, one of them null; both null when its end is
+/// unknown, its guardian or its seat's init killed before it could say.
 fn end_json(end: End) -> (Option<i32>, Option<i32>) {
     match end {
         End::Exited(code) => (Some(code), None),
         End::Killed(signal) => (None, Some(signal)),
+        End::Unknown => (None, None),
+    }
+}
+
+/// How a seat's programs are contained, as the tools name it.
+fn containment_name(containment: Containment) -> &'static str {
+    match containment {
+        Containment::Namespace => "namespace",
+        Containment::Tree => "tree",
     }
 }
 
@@ -255,17 +266,19 @@ pub fn program_json(program: &Program) -> Value {
     let state = match program.end {
         None => "running",
         Some(End::Exited(_)) => "exited",
-        Some(End::Killed(_)) => "killed",
+        // Its guardian, or its seat's init, was killed under it: by SIGKILL, its number unknown.
+        Some(End::Killed(_) | End::Unknown) => "killed",
     };
     let (exit_code, signal) = program.end.map_or((None, None), end_json);
     json!({
         "id": program.id,
         "seat": program.seat.0,
-        "pid": program.pid.as_raw_nonzero().get(),
+        "pid": program.pid.map(|pid| pid.as_raw_nonzero().get()),
         "command": program.command,
         "accessibility": program.accessible,
+        "containment": containment_name(program.containment),
         "state": state,
-        "group_running": program.group_runs(),
+        "group_running": program.tree_runs(),
         "exit_code": exit_code,
         "signal": signal,
         "run_percent": program.pace().run_percent(),

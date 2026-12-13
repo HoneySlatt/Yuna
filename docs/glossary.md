@@ -78,6 +78,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   syncobj point, a FIFO barrier, a commit-timing target, a *transaction*; a token the core gives
   `yuna-surfaces`
   ([ADR-0163](adr/0163-constraints-tokens-the-core-gives-the-transactions-time-the-crates.md)).
+- **Containment** (a seat's): how a *seat's init* holds the seat's programs, as `spawn` names it:
+  `namespace`, in new user, PID and mount namespaces of the seat's own; `tree`, the same tree of
+  *guardians* on the machine's own processes, where the kernel refuses namespaces
+  ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
 - **Content update** (Stage 2a): the state a `wl_surface.commit` makes, numbered in its surface's
   order; *sync* when the surface is effectively synchronised at the commit, *desync* otherwise;
   wayland 1.26's term, the unit of Yuna's queue of commits. Past the queue's bound, later commits
@@ -299,8 +303,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Pace** (bench): how a backend times the frames of a compositor whose client draws as fast as
   it can, as each recipe records it: wlroots' headless timer, a frame 4 ms after each commit, or
   the mode's rate. In `game` and `pacing`, costs a second rank only within one pace.
-- **Pace** (MCP): how much of the time a program's process group may run: free, frozen until
-  thawed, or slowed to a share of each 100 ms (`spawn freeze`, `thaw`, `slow`).
+- **Pace** (MCP): how much of the time a program's tree may run: free, frozen until thawed, or
+  slowed to a share of each 100 ms (`spawn freeze`, `thaw`, `slow`).
 - **Pairing**: matching an X11 window with the Wayland surface Xwayland draws it into, through
   the serial `xwayland-shell-v1` gives both, in either order.
 - **Peers** (bench): the rivals with Yuna's features, niri, Hyprland, Umbriel and KWin: Yuna's
@@ -326,7 +330,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
   item 26).
 - **Program** (MCP): a process an agent started through `spawn`, with its log; what it starts in
-  turn stays under Yuna, its **subreaper**, and ends with it.
+  turn, its **tree**, stays under its *guardian*, a **subreaper**, in its *seat's init*, and ends
+  with its seat and with Yuna.
 - **Protocol module**: Yuna's own handler of one protocol, owning its objects and its records of
   surfaces: today colour management and the X11 shell ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **Proxy window** (drags): the X11 manager's own InputOnly window over the whole root,

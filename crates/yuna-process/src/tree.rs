@@ -1,12 +1,16 @@
 //! A tree of processes as `/proc` shows it, and its signalling: what a guardian does to its
-//! program's tree, and a seat's init in tree mode to the whole seat.
+//! program's tree, and a seat's init in tree mode to the whole seat. Yuna reads its own tree
+//! through it too ([`living_under`]): the processes it ends when it stops, those of its seats
+//! apart, and every one of them on its fatal path.
 //!
 //! A process is named by its pid and its start time, in clock ticks since the machine booted:
 //! a pid another process takes later starts at another tick. A signal goes through a pidfd opened
 //! on the process the walk found, checked to be that very process by its start time, so that it
 //! never reaches a process that took a freed pid. The walk is made again until it finds no
 //! process left to signal, so that a process forked during it is caught: for SIGSTOP, until every
-//! process shows stopped; for SIGKILL, until none is left.
+//! process shows stopped; for SIGKILL, until none is left. A walk reads the tree alone, through
+//! each process's `children` files, so that it costs a few reads whatever else runs; on a
+//! kernel without them, the whole of `/proc`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -25,10 +29,13 @@ pub(crate) const TREE_SIGNAL_BOUND: Duration = Duration::from_secs(2);
 /// How long a walk that waits for its processes rests between two readings of `/proc`.
 const WALK_PAUSE: Duration = Duration::from_millis(1);
 
-/// A process as `/proc/<pid>/stat` gives it.
+/// A process as `/proc/<pid>/stat` gives it: its pid and its start name it, as no later
+/// process that takes its pid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Process {
+pub struct Process {
+    /// Its pid, in the PID namespace of the `/proc` read.
     pub pid: i32,
+    /// Its parent's pid.
     pub parent: i32,
     /// Its state's letter: `R`, `S`, `D`, `T` stopped, `t` stopped by a tracer, `Z` a zombie…
     pub state: u8,
@@ -38,13 +45,25 @@ pub(crate) struct Process {
 
 impl Process {
     /// Whether it is stopped, by a signal or by a tracer.
-    pub(crate) fn is_stopped(&self) -> bool {
+    pub fn is_stopped(&self) -> bool {
         matches!(self.state, b'T' | b't')
     }
 
     /// Whether its exit is done: a zombie, or a process being reaped.
-    fn has_ended(&self) -> bool {
+    pub fn has_ended(&self) -> bool {
         matches!(self.state, b'Z' | b'X')
+    }
+
+    /// Whether this very process still runs now: its pid shows a process of the same start, whose
+    /// exit is not done.
+    pub fn still_runs(&self) -> bool {
+        read_process(self.pid).is_some_and(|now| now.started == self.started && !now.has_ended())
+    }
+
+    /// Sends `signal` to this very process, through a pidfd checked to name it, never to another
+    /// that took its pid since it was read: whether it got it.
+    pub fn signal(&self, signal: Signal) -> bool {
+        matches!(send_checked(self, signal), Delivery::Delivered)
     }
 }
 
@@ -62,13 +81,71 @@ pub(crate) fn parse_process(pid: i32, stat: &str) -> Option<Process> {
 }
 
 /// Process `pid` as this process's `/proc` shows it now; none once it is gone.
-pub(crate) fn read_process(pid: i32) -> Option<Process> {
+pub fn read_process(pid: i32) -> Option<Process> {
     parse_process(pid, &fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
 /// Every process under `root`, `root` left out, those whose exit is done left out too, as
-/// `/proc` shows them now.
-pub(crate) fn living_under(root: i32) -> Vec<Process> {
+/// `/proc` shows them now; the processes of `apart` and every one under them left out too. A
+/// process forked as it reads may be missed, and the answer may be stale by the time it is used.
+///
+/// It reads the tree alone, each process's children as its tasks' `children` files give them,
+/// so that a walk costs a few reads whatever runs on the machine; where the kernel gives no such
+/// file (one built without `CONFIG_PROC_CHILDREN`), it reads the whole of `/proc`.
+pub fn living_under(root: i32, apart: &[i32]) -> Vec<Process> {
+    if fs::metadata("/proc/thread-self/children").is_ok() {
+        living_under_by_children(root, apart)
+    } else {
+        living_under_by_scan(root, apart)
+    }
+}
+
+/// [`living_under`], read through each process's tasks' `children` files. A child whose parent
+/// is no longer the one that listed it, reparented between two reads, is left for its new
+/// parent's turn.
+fn living_under_by_children(root: i32, apart: &[i32]) -> Vec<Process> {
+    let mut under = Vec::new();
+    let mut seen = HashSet::from([root]);
+    let mut to_visit = vec![root];
+    while let Some(parent) = to_visit.pop() {
+        for pid in children_of(parent) {
+            if apart.contains(&pid) || !seen.insert(pid) {
+                continue;
+            }
+            let Some(process) = read_process(pid).filter(|process| process.parent == parent) else {
+                continue;
+            };
+            to_visit.push(pid);
+            if !process.has_ended() {
+                under.push(process);
+            }
+        }
+    }
+    under
+}
+
+/// The pids of the children of process `pid`, as each of its tasks' `children` file lists them:
+/// none once it is gone.
+fn children_of(pid: i32) -> Vec<i32> {
+    let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Vec::new();
+    };
+    let mut children = Vec::new();
+    for task in tasks.flatten() {
+        let Ok(listed) = fs::read_to_string(task.path().join("children")) else {
+            continue;
+        };
+        children.extend(
+            listed
+                .split_whitespace()
+                .filter_map(|child| child.parse::<i32>().ok()),
+        );
+    }
+    children
+}
+
+/// [`living_under`], read from the whole of `/proc` at once.
+fn living_under_by_scan(root: i32, apart: &[i32]) -> Vec<Process> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -89,6 +166,9 @@ pub(crate) fn living_under(root: i32) -> Vec<Process> {
     let mut to_visit = vec![root];
     while let Some(parent) = to_visit.pop() {
         for &process in children.get(&parent).into_iter().flatten() {
+            if apart.contains(&process.pid) {
+                continue;
+            }
             to_visit.push(process.pid);
             if !process.has_ended() {
                 under.push(process);
@@ -141,7 +221,7 @@ pub(crate) fn signal_tree(root: i32, signal: Signal, deadline: Instant) -> u32 {
     let mut refused: HashSet<(i32, u64)> = HashSet::new();
     let mut quiet_walks = 0;
     loop {
-        let living = living_under(root);
+        let living = living_under(root, &[]);
         let mut new = 0;
         for process in &living {
             let key = (process.pid, process.started);
@@ -235,9 +315,70 @@ mod tests {
             .spawn()
             .expect("sleep starts");
         let pid = child.id().cast_signed();
-        let under = living_under(me);
+        let under = living_under(me, &[]);
+        let apart = living_under(me, &[pid]);
         let _ = child.kill();
         let _ = child.wait();
         assert!(under.iter().any(|process| process.pid == pid), "{under:?}");
+        assert!(!apart.iter().any(|process| process.pid == pid), "{apart:?}");
+    }
+
+    /// The two readings find the same tree: a shell's background sleeps and its own child, the
+    /// sleeps kept apart in the second reading.
+    #[test]
+    fn the_children_files_and_the_whole_of_proc_give_the_same_tree() {
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 & sleep 30 & echo ready; wait"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh starts");
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(shell.stdout.take().expect("its output")),
+            &mut line,
+        )
+        .expect("its readiness");
+        let me = std::process::id().cast_signed();
+        let pids = |found: Vec<Process>| {
+            let mut pids: Vec<i32> = found.iter().map(|process| process.pid).collect();
+            pids.sort_unstable();
+            pids
+        };
+        // Under the shell alone: the test's other threads start children of this process.
+        let shell_pid = shell.id().cast_signed();
+        let by_children = pids(living_under_by_children(shell_pid, &[]));
+        let by_scan = pids(living_under_by_scan(shell_pid, &[]));
+        let apart = pids(living_under_by_children(me, &[shell_pid]));
+        let _ = shell.kill();
+        let _ = shell.wait();
+        assert_eq!(by_scan.len(), 2, "the shell's sleeps: {by_scan:?}");
+        if fs::metadata("/proc/thread-self/children").is_ok() {
+            assert_eq!(by_children, by_scan);
+        }
+        assert!(
+            !apart.contains(&shell_pid) && !by_scan.iter().any(|pid| apart.contains(pid)),
+            "{apart:?}"
+        );
+    }
+
+    #[test]
+    fn this_process_is_not_its_own_descendant() {
+        let me = std::process::id().cast_signed();
+        assert!(
+            !living_under(me, &[])
+                .iter()
+                .any(|process| process.pid == me)
+        );
+    }
+
+    #[test]
+    fn a_process_still_runs_until_it_ends_and_its_start_names_it() {
+        let me = read_process(std::process::id().cast_signed()).expect("this process");
+        assert!(me.still_runs());
+        let other = Process {
+            started: me.started + 1,
+            ..me
+        };
+        assert!(!other.still_runs(), "another start is another process");
     }
 }

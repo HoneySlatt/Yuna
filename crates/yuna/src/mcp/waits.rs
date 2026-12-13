@@ -274,7 +274,8 @@ impl Server {
     /// built from what changed alone (`Compositor::take_events`), so that a round in which only
     /// buffers changed, a game drawing, builds nothing; with each client that left, the program
     /// it belonged to, as resolved when Yuna accepted it (`Server::resolve_arrivals`), which keeps
-    /// the protocol error it was ended for while it is remembered; and the programs reaped. Each
+    /// the protocol error it was ended for while it is remembered; and the programs that ended,
+    /// as their seats' inits told. Each
     /// agent seat has a log from the first call after it was made; a closed seat's went with it,
     /// and its events are not told.
     pub(super) fn record_events(&mut self) {
@@ -309,7 +310,11 @@ impl Server {
             let data = EventData::Compositor { event, program };
             self.event_log.record(seat, time_ns, kind, data);
         }
-        for (seat, program, end) in std::mem::take(&mut self.program_exits) {
+        let exits = match &mut self.programs {
+            Some((programs, _)) => programs.take_exits(),
+            None => Vec::new(),
+        };
+        for (seat, program, end) in exits {
             let exited = EventData::ProgramExited { program, end };
             self.event_log
                 .record(seat, time_ns, Kind::ProgramExited, exited);

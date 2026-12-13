@@ -1,5 +1,4 @@
-//! The environment a program gets, and a seat's `dbus-daemon`; and the seat a living process's
-//! environment names.
+//! The environment a program gets, and a seat's `dbus-daemon`.
 //!
 //! A program gets the few variables of Yuna's own that it needs to find itself, its libraries,
 //! its locale and its drivers ([`PROGRAM_VARIABLES`], and `yuna-process`'s shared ones), the
@@ -28,7 +27,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::path::Path;
 
 use yuna_types::SeatId;
@@ -177,17 +175,7 @@ fn kept_environment(
     environment
 }
 
-/// The variable that names a program's seat, which its processes inherit.
+/// The variable that names a program's seat, which its processes inherit: a contract of the
+/// programs' environment, which tells a program its seat. Yuna never reads it back: a process's
+/// seat is its seat's init's to tell (`inits.rs`).
 pub const SEAT_VARIABLE: &str = "YUNA_SEAT";
-
-/// The seat process `pid`'s environment names, as it was when the process started: its
-/// `YUNA_SEAT`.
-pub(super) fn seat_in_environment(pid: i32) -> Option<SeatId> {
-    let environment = fs::read(format!("/proc/{pid}/environ")).ok()?;
-    let prefix = format!("{SEAT_VARIABLE}=");
-    environment
-        .split(|&byte| byte == 0)
-        .find_map(|entry| entry.strip_prefix(prefix.as_bytes()))
-        .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
-        .map(SeatId)
-}

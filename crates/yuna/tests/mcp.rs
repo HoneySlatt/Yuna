@@ -20,7 +20,9 @@ mod folders;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
@@ -72,6 +74,20 @@ impl Yuna {
         yuna
     }
 
+    /// Starts `yuna mcp` as [`Yuna::start`] does, its seats' programs contained as `mode` asks,
+    /// in a folder named after `name` and `mode`.
+    fn start_contained(name: &str, mode: Mode) -> Yuna {
+        let folder = test_folder(&format!("{name}-{}", mode.name()));
+        let mut yuna = Yuna::launch_in(folder, None, &mode.variables(), &[]);
+        let created = yuna.call("seat", json!({"action": "create"}));
+        assert_eq!(
+            created["structuredContent"]["seat"],
+            json!(SEAT),
+            "{created}"
+        );
+        yuna
+    }
+
     /// Starts `yuna mcp` with no seat.
     fn start_without_seat(name: &str) -> Yuna {
         Yuna::start_with(name, None)
@@ -106,6 +122,24 @@ impl Yuna {
         variables: &[(&str, &str)],
         options: &[&str],
     ) -> Yuna {
+        Yuna::launch_binary(
+            std::path::Path::new(env!("CARGO_BIN_EXE_yuna")),
+            folder,
+            descriptors,
+            variables,
+            options,
+        )
+    }
+
+    /// Starts the `yuna` at `yuna` as [`Yuna::launch_in`] does: `yuna mcp`, in a process group of
+    /// its own, which a test may end as Codex ends an MCP server, by its group.
+    fn launch_binary(
+        yuna: &std::path::Path,
+        folder: PathBuf,
+        descriptors: Option<u32>,
+        variables: &[(&str, &str)],
+        options: &[&str],
+    ) -> Yuna {
         for inner in ["runtime", "tmp"] {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -113,16 +147,13 @@ impl Yuna {
                 .create(folder.join(inner))
                 .expect("a runtime folder and a temporary one");
         }
-        let yuna = env!("CARGO_BIN_EXE_yuna");
         let mut command = match descriptors {
             None => Command::new(yuna),
             Some(limit) => {
                 let mut shell = Command::new(in_path("sh"));
-                shell.args([
-                    "-c",
-                    "ulimit -n \"$1\" && shift && exec \"$0\" \"$@\"",
-                    yuna,
-                ]);
+                shell
+                    .args(["-c", "ulimit -n \"$1\" && shift && exec \"$0\" \"$@\""])
+                    .arg(yuna);
                 shell.arg(limit.to_string());
                 shell
             }
@@ -130,6 +161,7 @@ impl Yuna {
         let mut child = command
             .args(["mcp", "--output", "1920x1080@60,1"])
             .args(options)
+            .process_group(0)
             .env("XDG_RUNTIME_DIR", folder.join("runtime"))
             // The seats' homes go there (ADR-0105), removed with the test's folder.
             .env("TMPDIR", folder.join("tmp"))
@@ -293,12 +325,21 @@ fn parent_of(pid: i32) -> Option<i32> {
 /// never Yuna's own `DISPLAY` (ADR-0067), a runtime folder of its own, and no session bus
 /// (`disabled:`, so that none is launched through X11); its
 /// output goes to its log. A process its program
-/// leaves behind is adopted by Yuna, as subreaper; `stop` signals a program; and when the
-/// client closes Yuna's input, every process under Yuna is ended, one that ignores SIGTERM
-/// included, and the programs' folder removed.
+/// leaves behind is adopted by the program's guardian, a subreaper under Yuna
+/// ([ADR-0174](../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md));
+/// `stop` signals a program; and when the client closes Yuna's input, every process under Yuna
+/// is ended, one that ignores SIGTERM included, and the programs' folder removed. In both
+/// containments: the pid a program prints is its namespace's in namespace mode, read here as
+/// Yuna sees it.
 #[test]
 fn programs_get_a_clean_environment_and_their_whole_tree_ends_with_yuna() {
-    let mut yuna = Yuna::start("tree");
+    for &mode in Mode::ALL {
+        a_clean_environment_and_the_whole_tree_ending_with_yuna(mode);
+    }
+}
+
+fn a_clean_environment_and_the_whole_tree_ending_with_yuna(mode: Mode) {
+    let mut yuna = Yuna::start_contained("tree", mode);
     let started = yuna.call(
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": [
@@ -306,8 +347,14 @@ fn programs_get_a_clean_environment_and_their_whole_tree_ends_with_yuna() {
         ]}),
     );
     assert_eq!(started["isError"], json!(false), "{started}");
+    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+        return;
+    }
     let program = &started["structuredContent"]["program"];
     let shell = program["pid"].as_i64().expect("a pid") as i32;
+    let yuna_pid = yuna.child.id() as i32;
+    let root = seat_root(yuna_pid, shell);
+    let guardian = guardian_of(root, shell);
     let log = PathBuf::from(program["log"].as_str().expect("a log"));
     assert!(log.starts_with(yuna.runtime_dir()), "{}", log.display());
 
@@ -364,8 +411,9 @@ fn programs_get_a_clean_environment_and_their_whole_tree_ends_with_yuna() {
     let grandchild: i32 = variable("grandchild")
         .and_then(|pid| pid.parse().ok())
         .expect("the grandchild's pid");
+    let grandchild = as_yuna_sees(root, grandchild);
 
-    // The shell killed, its child is Yuna's.
+    // The shell killed, its child is its guardian's.
     kill_process(Pid::from_raw(shell).expect("a pid"), Signal::KILL).expect("SIGKILL is sent");
     let ended = wait_for("the shell's end", || {
         let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
@@ -373,8 +421,7 @@ fn programs_get_a_clean_environment_and_their_whole_tree_ends_with_yuna() {
         (program["state"] == json!("killed")).then_some(program)
     });
     assert_eq!(ended["signal"], json!(9));
-    let yuna_pid = yuna.child.id() as i32;
-    assert_eq!(parent_of(grandchild), Some(yuna_pid));
+    assert_eq!(parent_of(grandchild), Some(guardian));
 
     // A start that fails leaves the next one free to start.
     let missing = yuna.call(
@@ -677,13 +724,24 @@ fn printed(log: &std::path::Path, name: &str) -> i32 {
 
 /// Closing a seat ([ADR-0095](../../../docs/adr/0095-an-agents-seat-through-mcp-its-tools-input-keyboard-layouts-and-closing.md)) ends its
 /// processes and those alone, and answers once they are gone: its program, which ignores
-/// SIGTERM and gets SIGKILL 2 s later, and a daemon that left its parents and its group, found
-/// by `YUNA_SEAT`. Another seat's programs run on, one that joined the closed seat's process
-/// group included, and `spawn stop` refuses another seat's program. A daemon that also empties its environment
-/// escapes the closing, as the ADR says, but not Yuna's stopping. The seat's socket goes.
+/// SIGTERM and gets SIGKILL 2 s later, and a daemon that left its parents and its group, which
+/// its program's guardian adopted. A daemon that also empties its environment is ended too: it
+/// never left its seat's init
+/// ([ADR-0174](../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
+/// Another seat's programs run on, and `spawn stop` refuses another seat's program. A program
+/// of that seat that asks to join the closed seat's program's process group is refused, each
+/// program in its guardian's own session: it stays its own seat's, runs on when the other
+/// closes, and ends when its own does. The seat's socket goes. In both containments, the pids
+/// the programs print read as Yuna sees them.
 #[test]
 fn closing_a_seat_ends_its_processes_and_no_other_seats() {
-    let mut yuna = Yuna::start("close");
+    for &mode in Mode::ALL {
+        closing_a_seat_ends_its_processes_and_no_other_seats_in(mode);
+    }
+}
+
+fn closing_a_seat_ends_its_processes_and_no_other_seats_in(mode: Mode) {
+    let mut yuna = Yuna::start_contained("close", mode);
     let other = yuna.call("seat", json!({"action": "create"}));
     assert_eq!(other["structuredContent"]["seat"], json!(3), "{other}");
     let socket_2 = PathBuf::from(
@@ -699,7 +757,8 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats() {
             .is_socket()
     );
 
-    // A daemon of its own session, its parent gone: Yuna, subreaper, adopts it.
+    // A daemon of its own session, its parent gone: its program's guardian, subreaper, adopts
+    // it.
     let script = yuna.folder.join("daemons.sh");
     fs::write(
         &script,
@@ -715,17 +774,26 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats() {
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": ["sh", script]}),
     );
+    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+        return;
+    }
     let log = PathBuf::from(
         started["structuredContent"]["program"]["log"]
             .as_str()
             .unwrap_or_else(|| panic!("{started}")),
     );
-    let shell = printed(&log, "shell");
-    let daemon = printed(&log, "daemon");
-    let escaped = printed(&log, "escaped");
+    let program = started["structuredContent"]["program"]["pid"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("{started}")) as i32;
     let yuna_pid = yuna.child.id() as i32;
-    wait_for("the daemons' adoption", || {
-        (parent_of(daemon) == Some(yuna_pid) && parent_of(escaped) == Some(yuna_pid)).then_some(())
+    let root = seat_root(yuna_pid, program);
+    let guardian = guardian_of(root, program);
+    let shell = as_yuna_sees(root, printed(&log, "shell"));
+    assert_eq!(shell, program, "the shell is the program's own process");
+    let daemon = as_yuna_sees(root, printed(&log, "daemon"));
+    let escaped = as_yuna_sees(root, printed(&log, "escaped"));
+    wait_for("the daemons' adoption by the program's guardian", || {
+        (parent_of(daemon) == Some(guardian) && parent_of(escaped) == Some(guardian)).then_some(())
     });
     let neighbour = yuna.call(
         "spawn",
@@ -740,20 +808,43 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats() {
         json!({"action": "stop", "seat": SEAT, "program": neighbour_id}),
     );
     assert_eq!(not_ours["isError"], json!(true), "another seat's program");
-    // A process of seat 3 in the process group seat 2's program leads, as a pid reused by
-    // another seat would be: its `YUNA_SEAT` says it is seat 3's.
+    // A process of seat 3 asks to join the process group seat 2's program leads, by its pid as
+    // Yuna sees it: refused, as each program runs in its guardian's own session, and the group
+    // is not even in seat 3's PID namespace in namespace mode.
     let joiner = yuna.call(
         "spawn",
         json!({"action": "start", "seat": 3, "command": ["python3", "-c", format!(
-            "import os, time\nos.setpgid(0, {shell})\nprint('joined=%d' % os.getpid(), flush=True)\ntime.sleep(600)"
+            "import os, time\ntry:\n    os.setpgid(0, {shell})\n    print('joined=%d' % os.getpid(), flush=True)\nexcept OSError:\n    print('refused=%d' % os.getpid(), flush=True)\ntime.sleep(600)"
         )]}),
     );
+    let joiner_pid = joiner["structuredContent"]["program"]["pid"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("{joiner}")) as i32;
     let joiner_log = PathBuf::from(
         joiner["structuredContent"]["program"]["log"]
             .as_str()
             .unwrap_or_else(|| panic!("{joiner}")),
     );
-    let joiner = printed(&joiner_log, "joined");
+    let (answer, printed_pid) = wait_for("the joiner's answer", || {
+        fs::read_to_string(&joiner_log)
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                let (answer, pid) = line.split_once('=')?;
+                Some((answer.to_owned(), pid.parse::<i32>().ok()?))
+            })
+    });
+    assert_eq!(
+        answer, "refused",
+        "a process of seat 3 joined seat 2's group"
+    );
+    let joiner_root = seat_root(yuna_pid, joiner_pid);
+    assert_ne!(joiner_root, root, "seat 3's init is its own");
+    let joiner = as_yuna_sees(joiner_root, printed_pid);
+    assert_eq!(
+        joiner, joiner_pid,
+        "the joiner is its program's own process"
+    );
 
     let began = Instant::now();
     let closed = yuna.call("seat", json!({"action": "close", "seat": SEAT}));
@@ -770,26 +861,35 @@ fn closing_a_seat_ends_its_processes_and_no_other_seats() {
         ended.contains(&i64::from(shell)) && ended.contains(&i64::from(daemon)),
         "{result}"
     );
-    assert!(!ended.contains(&i64::from(escaped)) && !ended.contains(&i64::from(neighbour)));
+    assert!(ended.contains(&i64::from(escaped)) && !ended.contains(&i64::from(neighbour)));
     assert_eq!(result["left_running"], json!([]));
     // The shell ignores SIGTERM: SIGKILL 2 s later, and the answer soon after.
     assert!(
         took >= Duration::from_secs(2) && took < Duration::from_secs(4),
         "{took:?}"
     );
-    assert!(!alive(shell) && !alive(daemon));
-    assert!(alive(neighbour) && alive(escaped) && alive(joiner));
+    assert!(!alive(shell) && !alive(daemon) && !alive(escaped));
+    assert!(alive(neighbour) && alive(joiner));
+    assert!(!ended.contains(&i64::from(joiner)), "{result}");
     assert!(!socket_2.exists(), "its socket is removed");
     let gone = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
     assert_eq!(gone["isError"], json!(true));
     let seats = yuna.call("seat", json!({"action": "list"}));
     assert_eq!(seats["structuredContent"]["seats"][0]["seat"], json!(3));
 
+    // Seat 3 closed in turn ends the joiner with it.
+    let closed = yuna.call("seat", json!({"action": "close", "seat": 3}));
+    let ended = &closed["structuredContent"]["ended"];
+    assert!(
+        ended.as_array().is_some_and(|ended| {
+            ended.contains(&json!(joiner)) && ended.contains(&json!(neighbour))
+        }),
+        "{closed}"
+    );
+    assert!(!alive(joiner) && !alive(neighbour), "{closed}");
+
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
-    wait_for("every process's end", || {
-        (!alive(escaped) && !alive(neighbour) && !alive(joiner)).then_some(())
-    });
 }
 
 /// Whether a Wayland server answers on `stream`: a `wl_display.sync` written by hand, object 1,
@@ -854,14 +954,24 @@ fn holds_the_panic(log: &str) -> bool {
 /// A panic of Yuna's state thread stops it at once, with status 101
 /// ([ADR-0080](../../../docs/adr/0080-what-survives-a-failure-and-yunas-own-panics.md)): every
 /// process under it ends first, a program whose whole tree ignores SIGTERM included, an orphan
-/// Yuna adopted with it, SIGKILL coming `END_GRACE` after SIGTERM; its folder in
-/// `XDG_RUNTIME_DIR` goes; and its errors hold the panic's message. The panic is asked through
-/// `YUNA_PANIC_ON_TOOL`, which a debug build alone has.
+/// its program's guardian adopted with it, SIGKILL coming `END_GRACE` after SIGTERM; its folder
+/// in `XDG_RUNTIME_DIR` goes; and its errors hold the panic's message. The panic is asked through
+/// `YUNA_PANIC_ON_TOOL`, which a debug build alone has. In both containments, the pids the
+/// program prints read as Yuna sees them.
 #[cfg(debug_assertions)]
 #[test]
 fn a_panic_of_the_state_ends_every_program_and_removes_the_folder() {
+    for &mode in Mode::ALL {
+        a_panic_of_the_state_ends_every_program_and_removes_the_folder_in(mode);
+    }
+}
+
+#[cfg(debug_assertions)]
+fn a_panic_of_the_state_ends_every_program_and_removes_the_folder_in(mode: Mode) {
     use yuna::mcp::{END_GRACE, KILL_WAIT};
-    let mut yuna = Yuna::launch("panic", None, PANIC_ON_CLOCK);
+    let mut variables = PANIC_ON_CLOCK.to_vec();
+    variables.extend(mode.variables());
+    let mut yuna = Yuna::launch(&format!("panic-{}", mode.name()), None, &variables);
     let created = yuna.call("seat", json!({"action": "create"}));
     assert_eq!(
         created["structuredContent"]["seat"],
@@ -877,19 +987,28 @@ fn a_panic_of_the_state_ends_every_program_and_removes_the_folder() {
         ]}),
     );
     assert_eq!(started["isError"], json!(false), "{started}");
+    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+        return;
+    }
     let log = PathBuf::from(
         started["structuredContent"]["program"]["log"]
             .as_str()
             .expect("a log"),
     );
-    let tree = [
-        printed(&log, "shell"),
-        printed(&log, "child"),
-        printed(&log, "orphan"),
-    ];
+    let program = started["structuredContent"]["program"]["pid"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("{started}")) as i32;
     let yuna_pid = yuna.child.id() as i32;
-    wait_for("the orphan's adoption", || {
-        (parent_of(tree[2]) == Some(yuna_pid)).then_some(())
+    let root = seat_root(yuna_pid, program);
+    let guardian = guardian_of(root, program);
+    let tree = [
+        as_yuna_sees(root, printed(&log, "shell")),
+        as_yuna_sees(root, printed(&log, "child")),
+        as_yuna_sees(root, printed(&log, "orphan")),
+    ];
+    assert_eq!(tree[0], program, "the shell is the program's own process");
+    wait_for("the orphan's adoption by the program's guardian", || {
+        (parent_of(tree[2]) == Some(guardian)).then_some(())
     });
     let folder = yuna.runtime_dir().join(format!("yuna-mcp-{yuna_pid}"));
     assert!(folder.is_dir(), "{}", folder.display());
@@ -1573,8 +1692,8 @@ fn a_slowed_program_runs_half_the_time_and_its_stops_wake_nothing() {
             yuna.call("spawn", call)["isError"].clone()
         })
         .collect();
-    // The busy program ends before any assertion: a failed one drops `Yuna`, which kills it with
-    // SIGKILL, and a Yuna killed so leaves its programs running.
+    // The busy program ends before any assertion, so that a failed one leaves no load behind
+    // while `Yuna` drops; the seat's init, which dies with Yuna, would end it too.
     yuna.call(
         "spawn",
         json!({"action": "stop", "seat": SEAT, "program": id, "force": true}),
@@ -2861,22 +2980,34 @@ fn the_rest_audit_logs_each_second_that_woke_yuna_and_nothing_at_rest() {
 
 /// A seat's own program, still running, whose environment names a seat that does not exist, is
 /// still the seat's: Yuna started it on that seat and has not reaped it, so its pid is its own.
-/// Closing the seat ends it, and says so (Stage 1's audit, m1.13-audit-mcp-3).
+/// Closing the seat ends it, and says so (Stage 1's audit, m1.13-audit-mcp-3). In both
+/// containments: the pid the program prints, its namespace's in namespace mode, is the one
+/// `spawn` gave as Yuna sees it.
 #[test]
 fn closing_a_seat_ends_its_own_program_whatever_its_environment_names() {
-    let mut yuna = Yuna::start("close-named");
+    for &mode in Mode::ALL {
+        closing_a_seat_ends_its_own_program_whatever_its_environment_names_in(mode);
+    }
+}
+
+fn closing_a_seat_ends_its_own_program_whatever_its_environment_names_in(mode: Mode) {
+    let mut yuna = Yuna::start_contained("close-named", mode);
     let started = yuna.call(
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": [
             "sh", "-c", "echo shell=$$; export YUNA_SEAT=99; exec sleep 600"
         ]}),
     );
+    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+        return;
+    }
     let program = &started["structuredContent"]["program"];
     let pid = program["pid"]
         .as_i64()
         .unwrap_or_else(|| panic!("{started}")) as i32;
     let log = PathBuf::from(program["log"].as_str().expect("a log"));
-    assert_eq!(printed(&log, "shell"), pid);
+    let root = seat_root(yuna.child.id() as i32, pid);
+    assert_eq!(as_yuna_sees(root, printed(&log, "shell")), pid);
     wait_for("the exec of sleep, its environment naming seat 99", || {
         let environ = fs::read(format!("/proc/{pid}/environ")).ok()?;
         environ
@@ -2904,33 +3035,51 @@ fn closing_a_seat_ends_its_own_program_whatever_its_environment_names() {
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
 
-/// A process left in the group of a seat's program that ended, adopted by Yuna, whose
-/// environment names a seat that never existed, is still the seat's: only a seat that exists or
-/// existed says a process is another seat's, so closing the seat ends it.
+/// A process left in the group of a seat's program that ended, adopted by the program's
+/// guardian, whose environment names a seat that never existed, is still the seat's: its seat's
+/// init says so, whatever its environment names, so closing the seat ends it. In both
+/// containments: the pid the program prints reads as Yuna sees it.
 #[test]
 fn closing_a_seat_ends_an_orphan_whose_environment_names_a_seat_that_never_was() {
-    let mut yuna = Yuna::start("close-never");
+    for &mode in Mode::ALL {
+        closing_a_seat_ends_an_orphan_whose_environment_names_a_seat_that_never_was_in(mode);
+    }
+}
+
+fn closing_a_seat_ends_an_orphan_whose_environment_names_a_seat_that_never_was_in(mode: Mode) {
+    let mut yuna = Yuna::start_contained("close-never", mode);
     let started = yuna.call(
         "spawn",
         json!({"action": "start", "seat": SEAT, "command": [
             "sh", "-c", "(export YUNA_SEAT=99; exec sleep 600) & echo orphan=$!"
         ]}),
     );
+    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+        return;
+    }
     let log = PathBuf::from(
         started["structuredContent"]["program"]["log"]
             .as_str()
             .unwrap_or_else(|| panic!("{started}")),
     );
-    let orphan = printed(&log, "orphan");
+    let printed_orphan = printed(&log, "orphan");
     let yuna_pid = yuna.child.id() as i32;
+    // The shell has left at once, maybe before its pid could be read: the seat's init is
+    // Yuna's one, the seat its one program's.
+    let roots = seat_inits(yuna_pid);
+    assert_eq!(roots.len(), 1, "one seat's init: {roots:?}");
+    let root = roots[0];
+    let orphan = as_yuna_sees(root, printed_orphan);
     wait_for(
-        "the orphan's adoption, its environment naming seat 99",
+        "the orphan's adoption by the program's guardian, its environment naming seat 99",
         || {
             let environ = fs::read(format!("/proc/{orphan}/environ")).ok()?;
             let named = environ
                 .split(|&byte| byte == 0)
                 .any(|entry| entry == b"YUNA_SEAT=99");
-            (named && parent_of(orphan) == Some(yuna_pid)).then_some(())
+            // The program's guardian: the one guardian of the seat, whose tree still runs.
+            let guardians = guardians_under(root);
+            (named && guardians.len() == 1 && parent_of(orphan) == Some(guardians[0])).then_some(())
         },
     );
     let closed = yuna.call("seat", json!({"action": "close", "seat": SEAT}));
@@ -2961,12 +3110,19 @@ fn names_seat(pid: i32, seat: u64) -> bool {
 }
 
 /// A seat's own program, still running, and a child of it, whose environments name another seat
-/// that exists, are still the seat's: lineage through the seat's running program decides first,
-/// whatever the environment says, so that a program of seat 2 that sets `YUNA_SEAT=3` while seat
-/// 3 exists cannot outlive seat 2's closing. Seat 3's own program runs on.
+/// that exists, are still the seat's: the seat's init decides, whatever the environment says,
+/// so that a program of seat 2 that sets `YUNA_SEAT=3` while seat 3 exists cannot outlive seat
+/// 2's closing. Seat 3's own program runs on. In both containments: the pid the program prints
+/// reads as Yuna sees it.
 #[test]
 fn closing_a_seat_ends_its_program_and_its_child_whose_environments_name_another_seat() {
-    let mut yuna = Yuna::start("close-other");
+    for &mode in Mode::ALL {
+        closing_a_seat_ends_its_program_and_its_child_naming_another_seat_in(mode);
+    }
+}
+
+fn closing_a_seat_ends_its_program_and_its_child_naming_another_seat_in(mode: Mode) {
+    let mut yuna = Yuna::start_contained("close-other", mode);
     let other = yuna.call("seat", json!({"action": "create"}));
     assert_eq!(other["structuredContent"]["seat"], json!(3), "{other}");
     let neighbour = yuna.start_program(3, &["sleep", "600"], &BTreeMap::new(), false);
@@ -2982,9 +3138,13 @@ fn closing_a_seat_ends_its_program_and_its_child_whose_environments_name_another
         &BTreeMap::new(),
         false,
     );
+    if !contained_as(&program, mode, &yuna.log()) {
+        return;
+    }
     let pid = program["pid"].as_i64().expect("a pid") as i32;
     let log = PathBuf::from(program["log"].as_str().expect("a log"));
-    let child = printed(&log, "child");
+    let root = seat_root(yuna.child.id() as i32, pid);
+    let child = as_yuna_sees(root, printed(&log, "child"));
     wait_for(
         "the program's and its child's exec of sleep, their environments naming seat 3",
         || (names_seat(pid, 3) && names_seat(child, 3)).then_some(()),
@@ -3012,6 +3172,582 @@ fn closing_a_seat_ends_its_program_and_its_child_whose_environments_name_another
     );
     assert!(alive(neighbour), "seat 3's program ended with seat {SEAT}");
     let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// The variable that turns every skip of namespace mode into a failure, as in `yuna-process`'s
+/// tests: CI sets it, after lifting Ubuntu's refusal of the namespaces.
+const REQUIRE_NAMESPACES: &str = "YUNA_REQUIRE_NAMESPACES";
+
+/// How long a test waits, at most, for the processes of a Yuna that was killed to end: generous,
+/// for a machine under load. None is a timed measurement.
+const GONE_BOUND: Duration = Duration::from_secs(20);
+
+/// How a test asks Yuna to contain its seats' programs
+/// ([ADR-0174](../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// In namespaces, as Yuna asks by default.
+    Namespace,
+    /// As a tree, as a kernel that refuses the namespaces leaves it: a debug build's switch.
+    #[cfg(debug_assertions)]
+    Tree,
+}
+
+impl Mode {
+    /// Every mode a test of this build can ask for.
+    const ALL: &[Mode] = &[
+        Mode::Namespace,
+        #[cfg(debug_assertions)]
+        Mode::Tree,
+    ];
+
+    /// Its name, as `spawn` gives a program's `containment`.
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Namespace => "namespace",
+            #[cfg(debug_assertions)]
+            Mode::Tree => "tree",
+        }
+    }
+
+    /// The variables that ask Yuna for it.
+    fn variables(self) -> Vec<(&'static str, &'static str)> {
+        match self {
+            Mode::Namespace => Vec::new(),
+            #[cfg(debug_assertions)]
+            Mode::Tree => vec![(yuna::mcp::SEATS_IN_TREE_MODE, "1")],
+        }
+    }
+}
+
+/// Whether `program`, as `spawn` gives it, runs contained as `mode` asked. A kernel that refuses
+/// the namespaces gives tree mode where namespace mode was asked: the test skips it then, with
+/// why, and fails instead where [`REQUIRE_NAMESPACES`] is `1`.
+fn contained_as(program: &Value, mode: Mode, log: &str) -> bool {
+    let containment = &program["containment"];
+    if containment == &json!(mode.name()) {
+        return true;
+    }
+    assert_eq!(mode, Mode::Namespace, "{program}");
+    assert!(
+        std::env::var_os(REQUIRE_NAMESPACES).is_none_or(|value| value != "1"),
+        "{REQUIRE_NAMESPACES}=1, but the seat runs in {containment}\n{log}"
+    );
+    eprintln!("namespace mode skipped: the seat runs in {containment}");
+    false
+}
+
+/// The program process `pid` runs, as its first argument names it, its folder left out: what a
+/// process run by its full path is known by. A kernel may give it as its name only the first 15
+/// bytes of that path.
+fn runs(pid: i32) -> String {
+    let command = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let first = command.split(|&byte| byte == 0).next().unwrap_or_default();
+    let first = String::from_utf8_lossy(first);
+    first.rsplit('/').next().unwrap_or_default().to_owned()
+}
+
+/// Each process `/proc` shows now: its parent, its session, its state and its name.
+fn every_process() -> Vec<(i32, i32, i32, char, String)> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid: i32 = entry.file_name().to_str()?.parse().ok()?;
+            let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+            let name = stat[stat.find('(')? + 1..stat.rfind(')')?].to_owned();
+            let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+            let state = fields.first()?.chars().next()?;
+            let parent = fields.get(1)?.parse().ok()?;
+            let session = fields.get(3)?.parse().ok()?;
+            Some((pid, parent, session, state, name))
+        })
+        .collect()
+}
+
+/// The living processes under `roots`, `roots` included, by pid with their names: those whose
+/// exit is done left out.
+fn trees_of(roots: &[i32]) -> Vec<(i32, String)> {
+    let processes = every_process();
+    let mut found = Vec::new();
+    let mut to_visit: Vec<i32> = roots.to_vec();
+    while let Some(pid) = to_visit.pop() {
+        if let Some((_, _, _, state, name)) = processes.iter().find(|process| process.0 == pid)
+            && !matches!(state, 'Z' | 'X')
+        {
+            found.push((pid, name.clone()));
+        }
+        to_visit.extend(
+            processes
+                .iter()
+                .filter(|process| process.1 == pid)
+                .map(|process| process.0),
+        );
+    }
+    found
+}
+
+/// The name process `pid` gives itself, its `comm`: `yuna-init` for a seat's init and its
+/// guardians, which name themselves so.
+fn name_of(pid: i32) -> Option<String> {
+    let name = fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(name.trim_end().to_owned())
+}
+
+/// The pid process `pid` has in its own PID namespace: the last of its `NSpid:` line, the pid a
+/// program prints of itself. Yuna's own where the process is in Yuna's namespace.
+fn own_pid(pid: i32) -> Option<i32> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("NSpid:"))?;
+    line.split_whitespace().last()?.parse().ok()
+}
+
+/// The first process of each seat's init of Yuna `yuna`: Yuna's children named `yuna-init`.
+fn seat_inits(yuna: i32) -> Vec<i32> {
+    every_process()
+        .into_iter()
+        .filter(|(_, parent, _, _, name)| *parent == yuna && name == "yuna-init")
+        .map(|(pid, ..)| pid)
+        .collect()
+}
+
+/// The first process of the seat's init that process `pid`, as Yuna sees it, is under: the
+/// process above it that is Yuna's child, a `yuna-init`.
+fn seat_root(yuna: i32, pid: i32) -> i32 {
+    let mut current = pid;
+    for _ in 0..64 {
+        let parent = parent_of(current).unwrap_or_else(|| panic!("process {current} has ended"));
+        if parent == yuna {
+            assert_eq!(
+                name_of(current).as_deref(),
+                Some("yuna-init"),
+                "process {pid} is under Yuna's child {current}, not a seat's init"
+            );
+            return current;
+        }
+        current = parent;
+    }
+    panic!("process {pid} is not under Yuna {yuna}");
+}
+
+/// The guardians of the seat whose init's first process is `root`: the `yuna-init` children of
+/// the seat's init, the namespace's pid 1 in namespace mode, `root` itself in tree mode.
+fn guardians_under(root: i32) -> Vec<i32> {
+    let processes = every_process();
+    let inits_children = |parent: i32| {
+        processes
+            .iter()
+            .filter(move |process| process.1 == parent && process.4 == "yuna-init")
+            .map(|process| process.0)
+    };
+    let init = inits_children(root)
+        .find(|&child| own_pid(child) == Some(1))
+        .unwrap_or(root);
+    inits_children(init).collect()
+}
+
+/// The guardian of the program whose own process, as Yuna sees it, is `program`, in the seat
+/// whose init's first process is `root`: its parent, one of the seat's guardians.
+fn guardian_of(root: i32, program: i32) -> i32 {
+    let guardian = parent_of(program).unwrap_or_else(|| panic!("program {program} has ended"));
+    let guardians = guardians_under(root);
+    assert!(
+        guardians.contains(&guardian),
+        "program {program}'s parent {guardian} is not among its seat's guardians {guardians:?}"
+    );
+    guardian
+}
+
+/// The pid, as Yuna sees it, of the process of the seat whose init's first process is `root`
+/// that prints `printed` as its own pid: the same in tree mode, its namespace's in namespace
+/// mode. Waits for it, at most [`PATIENCE`].
+fn as_yuna_sees(root: i32, printed: i32) -> i32 {
+    wait_for(
+        &format!("the process that prints itself as {printed}"),
+        || {
+            trees_of(&[root])
+                .into_iter()
+                .map(|(pid, _)| pid)
+                .find(|&pid| pid != root && own_pid(pid) == Some(printed))
+        },
+    )
+}
+
+/// A pidfd of process `pid`, which names it and no later process; none once it is gone.
+fn pidfd_of(pid: i32) -> Option<OwnedFd> {
+    rustix::process::pidfd_open(Pid::from_raw(pid)?, rustix::process::PidfdFlags::empty()).ok()
+}
+
+/// Whether the process of `pidfd` has exited, read without waiting.
+fn has_exited(pidfd: &OwnedFd) -> bool {
+    let mut fds = [rustix::event::PollFd::new(
+        pidfd,
+        rustix::event::PollFlags::IN,
+    )];
+    let now = rustix::event::Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    rustix::event::poll(&mut fds, Some(&now)).is_ok_and(|ready| ready > 0)
+}
+
+/// Processes SIGKILLed through their pidfds when dropped: those a failed test must not leave.
+struct KillOnDrop(Vec<(i32, OwnedFd)>);
+
+impl KillOnDrop {
+    /// The pids of those that still run once `bound` has passed, or none sooner.
+    fn still_running_after(&self, bound: Duration) -> Vec<i32> {
+        let until = Instant::now() + bound;
+        loop {
+            let running: Vec<i32> = self
+                .0
+                .iter()
+                .filter(|(_, pidfd)| !has_exited(pidfd))
+                .map(|(pid, _)| *pid)
+                .collect();
+            if running.is_empty() || Instant::now() >= until {
+                return running;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for (_, pidfd) in &self.0 {
+            let _ = rustix::process::pidfd_send_signal(pidfd.as_fd(), Signal::KILL);
+        }
+    }
+}
+
+/// How a test ends its Yuna.
+#[derive(Debug, Clone, Copy)]
+enum Killing {
+    /// SIGKILL to Yuna alone, as Claude Code ends an MCP server it waited 500 ms for.
+    Process,
+    /// SIGTERM to its process group, then SIGKILL 2 s later, as Codex ends an MCP server.
+    Group,
+}
+
+/// A `yuna mcp` that contains its seats as `mode` says runs a program whose tree ignores
+/// SIGTERM, with a child, and a double fork with `setsid` and `env -i` that leaves a sleeper
+/// behind; then it is killed as `killing` says. Every process under it, the seat's init and
+/// guardians included, taken by pidfd before, is gone within [`GONE_BOUND`]: the init dies with
+/// Yuna, and its tree with it. No X11 program runs: no Xwayland is among them.
+fn a_killed_yuna_leaves_nothing_of_its_seats(mode: Mode, killing: Killing) {
+    let mut yuna = Yuna::launch(
+        &format!("killed-{}-{killing:?}", mode.name()),
+        None,
+        &mode.variables(),
+    );
+    let created = yuna.call("seat", json!({"action": "create"}));
+    assert_eq!(
+        created["structuredContent"]["seat"],
+        json!(SEAT),
+        "{created}"
+    );
+    let (sh, setsid, sleep) = (in_path("sh"), in_path("setsid"), in_path("sleep"));
+    let script = format!(
+        "trap '' TERM; {sleep} 600 & (env -i {setsid} {sh} -c 'exec {sleep} 600' &); \
+         exec {sleep} 600",
+        sh = sh.display(),
+        setsid = setsid.display(),
+        sleep = sleep.display(),
+    );
+    let started = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", script]}),
+    );
+    assert_eq!(
+        started["isError"],
+        json!(false),
+        "{started}\n{}",
+        yuna.log()
+    );
+    if !contained_as(&started["structuredContent"]["program"], mode, &yuna.log()) {
+        return;
+    }
+    let yuna_pid = yuna.child.id() as i32;
+    let members = wait_for("the escaped sleeper, under Yuna", || {
+        let mut members = trees_of(&[yuna_pid]);
+        members.retain(|&(pid, _)| pid != yuna_pid);
+        let sleepers = members.iter().filter(|&&(pid, _)| runs(pid) == "sleep");
+        (sleepers.count() == 3).then_some(members)
+    });
+    // Taken while Yuna lives, so that each names its process and no later one.
+    let seat = KillOnDrop(
+        members
+            .iter()
+            .filter_map(|&(pid, _)| pidfd_of(pid).map(|pidfd| (pid, pidfd)))
+            .collect(),
+    );
+    let group = Pid::from_raw(yuna_pid).expect("its pid");
+    match killing {
+        Killing::Process => kill_process(group, Signal::KILL).expect("SIGKILL is sent"),
+        Killing::Group => {
+            rustix::process::kill_process_group(group, Signal::TERM).expect("SIGTERM is sent");
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = rustix::process::kill_process_group(group, Signal::KILL);
+        }
+    }
+    let left = seat.still_running_after(GONE_BOUND);
+    let left: Vec<&(i32, String)> = members
+        .iter()
+        .filter(|(pid, _)| left.contains(pid))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "{mode:?}, {killing:?}: still running after {GONE_BOUND:?}: {left:?}\n{}",
+        yuna.log()
+    );
+}
+
+#[test]
+fn a_yuna_killed_by_sigkill_leaves_nothing_of_its_seats() {
+    for &mode in Mode::ALL {
+        a_killed_yuna_leaves_nothing_of_its_seats(mode, Killing::Process);
+    }
+}
+
+#[test]
+fn a_yuna_whose_group_is_killed_as_codex_does_leaves_nothing_of_its_seats() {
+    for &mode in Mode::ALL {
+        a_killed_yuna_leaves_nothing_of_its_seats(mode, Killing::Group);
+    }
+}
+
+/// A program that exits leaving a child keeps its place among the 64 that run at once until the
+/// child ends: its tree, not its first process, is counted. Stopped, its tree ends, and its
+/// place is free again.
+#[test]
+fn a_program_that_exits_leaving_a_child_keeps_its_place_among_the_64() {
+    let mut yuna = Yuna::start("places");
+    let wrapper = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", "sleep 600 & exit 0"]}),
+    );
+    let wrapper = program_id(&wrapper);
+    let left = wait_for("the wrapper's end", || {
+        let left = program(&mut yuna, 0);
+        (left["state"] == json!("exited")).then_some(left)
+    });
+    assert_eq!(left["group_running"], json!(true), "{left}");
+    for _ in 1..yuna::mcp::MAX_RUNNING {
+        let started = yuna.call(
+            "spawn",
+            json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
+        );
+        assert_eq!(started["isError"], json!(false), "{started}");
+    }
+    let refused = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
+    );
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    assert!(
+        refused.to_string().contains("programs run already"),
+        "refused for the 64 programs: {refused}"
+    );
+    let stopped = yuna.call(
+        "spawn",
+        json!({"action": "stop", "seat": SEAT, "program": wrapper}),
+    );
+    assert_eq!(stopped["isError"], json!(false), "{stopped}");
+    wait_for("the wrapper's tree's end", || {
+        (program(&mut yuna, 0)["group_running"] == json!(false)).then_some(())
+    });
+    let started = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
+    );
+    assert_eq!(started["isError"], json!(false), "{started}");
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// Freezing a program stops its whole tree, a child that left its process group and its session
+/// included, and thawing continues it.
+#[test]
+fn freezing_a_program_stops_a_child_that_left_its_process_group() {
+    let mut yuna = Yuna::start("freeze-tree");
+    let script = format!(
+        "{} {} 600 & exec sleep 600",
+        in_path("setsid").display(),
+        in_path("sleep").display()
+    );
+    let started = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", script]}),
+    );
+    let id = program_id(&started);
+    let pid = started["structuredContent"]["program"]["pid"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("{started}")) as i32;
+    let session = |pid: i32| {
+        every_process()
+            .into_iter()
+            .find(|process| process.0 == pid)
+            .map(|process| process.2)
+    };
+    let child = wait_for("the child in a session of its own", || {
+        trees_of(&[pid])
+            .into_iter()
+            .map(|(child, _)| child)
+            .find(|&child| child != pid && runs(child) == "sleep" && session(child) != session(pid))
+    });
+    let frozen = yuna.call(
+        "spawn",
+        json!({"action": "freeze", "seat": SEAT, "program": id}),
+    );
+    assert_eq!(frozen["isError"], json!(false), "{frozen}");
+    // Answered once every process of the tree is stopped.
+    let states = (state_of(pid), state_of(child));
+    let thawed = yuna.call(
+        "spawn",
+        json!({"action": "thaw", "seat": SEAT, "program": id}),
+    );
+    assert_eq!(thawed["isError"], json!(false), "{thawed}");
+    wait_for("the child's continue", || {
+        (state_of(child) != Some('T')).then_some(())
+    });
+    let stopped = yuna.call(
+        "spawn",
+        json!({"action": "stop", "seat": SEAT, "program": id, "force": true}),
+    );
+    assert_eq!(stopped["isError"], json!(false), "{stopped}");
+    assert_eq!(states, (Some('T'), Some('T')), "the program and its child");
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// A client is named by the program whose tree its process is in, as the seat's init tells: one
+/// a program started, and one a program's double fork with `setsid` left behind, which neither
+/// its parents nor its group tie to the program any more.
+#[test]
+fn a_client_is_named_by_the_program_whose_tree_it_is_in_a_setsid_double_fork_too() {
+    let mut yuna = Yuna::start("client-tree");
+    let script = yuna.folder.join("animated.py");
+    fs::write(&script, ANIMATED).expect("the client's script");
+    let child = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": [
+            "sh", "-c", "python3 -I \"$0\" 120 & wait", script
+        ]}),
+    );
+    let child = json!(program_id(&child));
+    let escaped = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": [
+            "sh", "-c", "(setsid python3 -I \"$0\" 120 &); exit 0", script
+        ]}),
+    );
+    let escaped = json!(program_id(&escaped));
+    wait_for("both clients' windows", || {
+        let found = yuna.call(
+            "windows",
+            json!({"seat": SEAT, "app_id": "yuna.test.animated"}),
+        );
+        let windows = found["structuredContent"]["windows"].as_array()?.len();
+        (windows == 2).then_some(())
+    });
+    let window = rest(&mut yuna, json!({"seat": SEAT, "wait_ms": 1000}));
+    for id in [&child, &escaped] {
+        assert!(
+            entry(&window["clients"], "program", id).is_some(),
+            "no client named by program {id}: {window}\n{}",
+            yuna.log()
+        );
+    }
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// A seat's init killed under Yuna ends the seat's programs: they are told ended, `killed` with
+/// their end unknown, their trees ended, and the seat's next program starts another init.
+#[test]
+fn a_seat_whose_init_was_killed_tells_its_programs_ended_and_starts_another() {
+    let mut yuna = Yuna::start("init-killed");
+    let started = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
+    );
+    assert_eq!(started["isError"], json!(false), "{started}");
+    let inits = seat_inits(yuna.child.id() as i32);
+    assert_eq!(inits.len(), 1, "one seat's init: {inits:?}");
+    let first = KillOnDrop(
+        trees_of(&inits)
+            .iter()
+            .filter_map(|&(pid, _)| pidfd_of(pid).map(|pidfd| (pid, pidfd)))
+            .collect(),
+    );
+    kill_process(Pid::from_raw(inits[0]).expect("a pid"), Signal::KILL).expect("SIGKILL");
+    let ended = wait_for("the program told ended", || {
+        let ended = program(&mut yuna, 0);
+        (ended["group_running"] == json!(false)).then_some(ended)
+    });
+    assert_eq!(ended["state"], json!("killed"), "{ended}");
+    let left = first.still_running_after(GONE_BOUND);
+    assert!(left.is_empty(), "the seat outlived its init: {left:?}");
+    let again = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
+    );
+    assert_eq!(again["isError"], json!(false), "{again}\n{}", yuna.log());
+    assert_eq!(
+        program(&mut yuna, 1)["state"],
+        json!("running"),
+        "{}",
+        yuna.log()
+    );
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// A `yuna` whose `yuna-init` is not beside it, a binary copied alone, starts no program: `spawn
+/// start` fails with the path it looked at and how to build it, and Yuna runs on.
+#[test]
+fn a_missing_yuna_init_fails_a_start_with_its_path_and_yuna_runs_on() {
+    let alone = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("yuna-without-init-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&alone);
+    fs::create_dir_all(&alone).expect("its folder");
+    let binary = alone.join("yuna");
+    // A link of the same file: `/proc/self/exe` names the path it was run by.
+    fs::hard_link(env!("CARGO_BIN_EXE_yuna"), &binary)
+        .or_else(|_| fs::copy(env!("CARGO_BIN_EXE_yuna"), &binary).map(|_| ()))
+        .expect("yuna alone");
+    let mut yuna = Yuna::launch_binary(&binary, test_folder("no-init"), None, &[], &[]);
+    let created = yuna.call("seat", json!({"action": "create"}));
+    assert_eq!(
+        created["structuredContent"]["seat"],
+        json!(SEAT),
+        "{created}"
+    );
+    let refused = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["sleep", "600"]}),
+    );
+    let text = refused["content"][0]["text"].as_str().unwrap_or_default();
+    let missing = alone.join("yuna-init");
+    let listed = yuna.call("seat", json!({"action": "list"}));
+    let status = yuna.close_and_wait();
+    let _ = fs::remove_dir_all(&alone);
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    assert!(
+        text.contains(&*missing.to_string_lossy()) && text.contains("cargo build -p yuna-process"),
+        "{text}"
+    );
+    assert_eq!(
+        listed["structuredContent"]["seats"][0]["seat"],
+        json!(SEAT),
+        "{listed}"
+    );
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
 

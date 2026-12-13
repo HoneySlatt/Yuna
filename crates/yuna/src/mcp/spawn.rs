@@ -337,35 +337,53 @@ impl Server {
     }
 
     /// Ends every process under Yuna: SIGTERM and SIGCONT, then SIGKILL to those left after
-    /// [`END_GRACE`], each wait cut short once none is left. No program is paced any more, so
-    /// that none is stopped again before it acts on SIGTERM. Meanwhile the compositor still
-    /// serves its clients, so that a program answering SIGTERM with a last roundtrip gets its
-    /// answer.
+    /// [`END_GRACE`], each wait cut short once none is left. Each seat's programs get them through
+    /// their init, SIGKILL by the init's end, which in namespace mode ends the whole namespace;
+    /// Xwayland, the buses' daemons and what they started, outside the seats, get them through
+    /// pidfds checked against `/proc`. No program is paced any more, so that none is stopped again
+    /// before it acts on SIGTERM. Meanwhile the compositor still serves its clients, so that a
+    /// program answering SIGTERM with a last roundtrip gets its answer.
     pub(super) fn end_programs(&mut self, programs: &mut Programs, children: &OwnedFd) {
-        programs.unpace_all(&self.compositor.loop_handle());
-        for (signal, wait) in [(Signal::TERM, END_GRACE), (Signal::KILL, KILL_WAIT)] {
-            if programs::signal_all(signal) == 0 {
-                return;
+        let handle = self.compositor.loop_handle();
+        programs.unpace_all(&handle);
+        for seat in programs.seats_with_init() {
+            programs.terminate_seat(&handle, seat);
+        }
+        'stages: for (signal, wait) in [(Signal::TERM, END_GRACE), (Signal::KILL, KILL_WAIT)] {
+            if signal == Signal::KILL {
+                for seat in programs.seats_with_init() {
+                    programs.end_seat(&handle, seat);
+                }
+            }
+            let outside = programs::signal_all(signal, &programs.init_roots());
+            if outside == 0 && !programs.any_seat_runs() {
+                break;
             }
             let until = Instant::now() + wait;
             loop {
                 // A process may fork between the walk and its own SIGKILL: each look kills again.
                 if signal == Signal::KILL {
-                    programs::signal_all(Signal::KILL);
+                    programs::signal_all(Signal::KILL, &[]);
                 }
                 let compositor = &mut self.compositor;
                 programs.reap(|pid, status| compositor.child_reaped(pid, status));
-                if !programs::any_alive() {
-                    return;
+                programs.service(&handle);
+                if !programs.any_seat_runs() && !programs::any_alive(&programs.init_roots()) {
+                    break 'stages;
                 }
                 let left = until.saturating_duration_since(Instant::now());
                 if left.is_zero() || self.compositor.dispatch(Some(left)).is_err() {
                     break;
                 }
                 if std::mem::take(&mut *self.events.borrow_mut()).children_ended {
-                    programs::drain(children.as_fd());
+                    yuna_process::drain(children.as_fd());
                 }
             }
+        }
+        // Every seat that had a program ends, its init with it: those whose programs all ended
+        // at SIGTERM keep nothing but their init and guardians by then.
+        for seat in programs.seats_with_init() {
+            programs.end_seat(&handle, seat);
         }
     }
 }

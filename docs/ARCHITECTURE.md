@@ -91,7 +91,7 @@ One Cargo workspace; its crates live in `crates/`.
 | `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
 | `yuna-surfaces` | the queue of commits and the surfaces' store, not yet wired ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) to [ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)) | `yuna-types`, rustc-hash |
-| `yuna-process` | what every program Yuna starts shares, what Yuna reads of a process in `/proc`, its limit of open files, the bounded reap of a process it killed, the variables everything Yuna starts keeps, and random bytes ([ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)); level 2 of the map, with `unsafe` code | rustix, tracing |
+| `yuna-process` | what every program Yuna starts shares, a seat's programs under their init, `yuna-init`, its second executable ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)), what Yuna reads of a process in `/proc`, its limit of open files, the bounded reap of a process it killed, the signal handlers' pipes, the variables everything Yuna starts keeps, and random bytes ([ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)); level 2 of the map, with `unsafe` code | rustix, tracing |
 | `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-types`, and the crates below |
 | `yuna-wlcs` | [WLCS](#wlcs)'s integration module, a shared library WLCS loads, on the `yuna` library's interface | `yuna`, `yuna-types` |
 | `yuna-bench` | the rivals' bench, the parity script and WLCS's runner | nothing of Yuna's |
@@ -262,7 +262,7 @@ wires the crate behind a switch.
 | [`xwayland/`](../crates/yuna/src/xwayland/mod.rs) | each seat's X display, its Xwayland and its X11 window manager |
 | [`dbus/`](../crates/yuna/src/dbus/mod.rs) | Yuna's own D-Bus client, for the accessibility buses |
 | [`mcp/`](../crates/yuna/src/mcp/mod.rs) | the MCP server |
-| [`main.rs`](../crates/yuna/src/main.rs), `fatal.rs`, `stop_signal.rs` | the program alone: its command line, its signals, its fatal path; its logs start through the library's `start_logging`, which WLCS's module shares |
+| [`main.rs`](../crates/yuna/src/main.rs), `fatal.rs` | the program alone: its command line, its signals, its fatal path; its logs start through the library's `start_logging`, which WLCS's module shares |
 
 ### A round of the event loop
 
@@ -560,7 +560,8 @@ bus.
   that had exited has no lineage. The pidfd is closed at once
   ([ADR-0156](adr/0156-a-clients-pidfd-at-accept-its-life-read-by-poll.md)). The compositor tells
   each client it accepted (`Compositor::take_client_arrivals`), and MCP resolves its program
-  from that record, once, and keeps it by the client's number.
+  once, in the round that accepted it, and keeps it by the client's number: the program whose
+  tree the process is in, as its seat's init tells; for a process in no seat, from that record.
 - **Input** reaches an agent's seat through the compositor's calls, which MCP makes
   ([`input.rs`](../crates/yuna/src/input.rs)), and through its clients' virtual keyboards and
   pointers ([`virtual_input.rs`](../crates/yuna/src/virtual_input.rs)). A pointer finds what is
@@ -822,13 +823,30 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   and its frame's boundary.
 - **Programs** ([`mcp/programs/`](../crates/yuna/src/mcp/programs/mod.rs)). Each program `spawn`
   starts gets an environment of its own (`environment.rs`), its seat's *throwaway home*
-  (`homes.rs`, [ADR-0105](adr/0105-an-agents-programs-on-a-throwaway-home.md)), a log of its
-  output (`log.rs`), and a process group of its own, which `stop`, `freeze`, `thaw` and `slow`
-  signal (`pace.rs`). Yuna is its programs' subreaper, so that their whole tree stays Yuna's to
-  reap and to end (`processes.rs`). Their folder, `yuna-mcp-<pid>` in `XDG_RUNTIME_DIR`, holds the
-  seats' sockets, the logs and the programs' runtime folders; the homes' folder is in `TMPDIR`.
-  Each is locked while Yuna lives (`folder.rs`). `MAX_RUNNING` programs run at once, and
-  `MAX_KEPT` are remembered.
+  (`homes.rs`, [ADR-0105](adr/0105-an-agents-programs-on-a-throwaway-home.md)) and a log of its
+  output (`log.rs`). Their folder, `yuna-mcp-<pid>` in `XDG_RUNTIME_DIR`, holds the seats'
+  sockets, the logs and the programs' runtime folders; the homes' folder is in `TMPDIR`. Each is
+  locked while Yuna lives (`folder.rs`). `MAX_RUNNING` programs' trees run at once, and
+  `MAX_KEPT` programs are remembered.
+- **A seat's init** (`inits.rs`,
+  [ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md),
+  [ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)). A seat's first
+  `spawn` starts its init, `yuna-init`, found beside Yuna's executable, through
+  `yuna_process::Seat`, from the state thread: in new user, PID and mount namespaces, or as a
+  tree of the machine's processes where the kernel refuses them, the program's `containment`.
+  The init starts each program under a *guardian* of its own, a subreaper: the program's
+  processes are exactly the guardian's tree, a double fork with `setsid` included. The init dies
+  with Yuna however Yuna ends, its parent-death signal following the state thread, and the seat
+  with it. Its report socket and its first process's pidfd are sources of the loop (`seat_init`);
+  the round's end reads them without waiting (`Programs::service`): a program's own end, which
+  `program_exited` tells, and its tree's, which frees its place among the `MAX_RUNNING`. `stop`,
+  `freeze`, `thaw` and `slow` signal the whole tree through the guardian (`pace.rs`): the first
+  three wait for its answer; a slowed program's stops and continues are sent at the round's end
+  without one, so that each wakes Yuna once, by its timer. An init that ends by itself is
+  forgotten, its programs told ended; the seat's next `spawn` starts another. A client's program
+  is the one whose tree its process is in, as the init tells it in the round that accepted the
+  client. Yuna, subreaper, adopts what Xwayland and the buses' daemons leave
+  (`processes.rs`).
 - **Events** ([`mcp/events.rs`](../crates/yuna/src/mcp/events.rs),
   [ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)). Each
   agent seat keeps a log of its last `MAX_EVENTS` events, numbered per seat, so that `missed` is
@@ -843,19 +861,23 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   waits.
 - **Closing a seat** (`seat close`, [`mcp/seats.rs`](../crates/yuna/src/mcp/seats.rs)). The
   compositor removes the seat at once ([Seats and input](#seats-and-input)) and the calls waiting
-  on it fail. Then every process that belongs to the seat gets SIGTERM and SIGCONT, and SIGKILL
-  `END_GRACE` later: one under its running programs whatever its environment names, and others
-  as `Programs::seat_processes` says. The call is answered once they are gone, and the seat's
-  home goes. A process that empties its environment and leaves its group and its parents is not
-  found ([debt](debt.md#the-mcp-server)).
+  on it fail. Then every process of the seat's init gets SIGTERM and SIGCONT through it (in
+  namespace mode `kill(-1)` from the namespace's pid 1), and the seat's accessibility daemon
+  through its pidfd; `END_GRACE` later, the init is killed, which in namespace mode ends the
+  whole namespace, and the daemon too. The call is answered once the programs' trees and the
+  daemon have ended, `KILL_WAIT` after SIGKILL at most, with the processes it found, as Yuna
+  sees them; the seat's home goes. A process belongs to a seat by its init alone: `YUNA_SEAT`
+  is given to each program and never read back.
 - **Bounds.** A line over `MAX_LINE` ends the connection. While `MAX_QUEUED_OUTPUT` of replies
   wait, no further request is read, and a waiting call's answer is held until the client reads.
   `windows` gives pages of `MAX_WINDOWS_PER_PAGE` windows when asked, by window id. What an
   agent may ask is bounded ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md)).
 - **Stopping.** When its input closes, or at SIGTERM or SIGINT, Yuna ends every process under it
-  while it still serves their clients, then removes its folder and the seats' homes. The folders
-  a Yuna killed by SIGKILL left are removed by the next `yuna mcp` that finds them, once their
-  lock is free.
+  while it still serves their clients: each seat's programs through their init, SIGTERM then the
+  init's end `END_GRACE` later; Xwayland, the buses' daemons and what they started through
+  pidfds checked against `/proc`. It then removes its folder and the seats' homes. A Yuna killed
+  by SIGKILL, or by its process group, takes its seats' inits with it, and their programs; the
+  folders it left are removed by the next `yuna mcp` that finds them, once their lock is free.
 - **How it fails.** A panic of the server's thread, the state thread, is fatal
   ([The program](#the-program)).
 
@@ -901,9 +923,8 @@ gives the call and its bounds; `bus.rs` the bus's start; `registry.rs` the regis
 Both turn XWayland on, and animations off unless asked. Both raise their limit of open files at
 start, and give the programs they start the limit they started with. A usage error prints why
 and the help, and exits with 2. The signal handlers write to a pipe the loop watches
-([`stop_signal.rs`](../crates/yuna/src/stop_signal.rs)), so that the loop returns and the socket
-is removed. In `yuna mcp`, SIGCHLD wakes the loop only when a child ends, never when one is
-stopped or continued.
+(`yuna_process::wake_on`), so that the loop returns and the socket is removed. In `yuna mcp`,
+SIGCHLD wakes the loop only when a child ends, never when one is stopped or continued.
 
 **The fatal path** ([`fatal.rs`](../crates/yuna/src/fatal.rs),
 [ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)). The panic hook, installed
