@@ -753,6 +753,12 @@ Yuna's code were not traced.
 
 ## XWayland
 
+- X11 acknowledges no configure: after a change of mode or `SetFloatingSize` asks an X11 window
+  a size, its next commit is taken as the answer (`xwayland/windows.rs`,
+  `x11_answer_size_asked`), even one Xwayland sent at the old size before it took the new one.
+  The window is then placed at the old size until its next commit, at the size X11 was
+  configured to, which it follows. `_NET_WM_SYNC_REQUEST` would name the answering commit; taken
+  up with the X11 manager's task at Stage 2a, M2.17.
 - A hidden X11 window keeps the `_NET_WM_STATE_MAXIMIZED` it was told while shown, though its
   fullscreen state follows the layout while it is hidden (`xwayland/windows.rs`, `tell_x11`). The
   rule came from a lookup's cost, gone since M2.5. Kept: telling it live is a change of

@@ -103,14 +103,16 @@ fn a_floating_x11_window_given_a_size_is_configured_to_it_and_placed_at_what_it_
     };
     let client = geometry_becomes(&mut seat.compositor, client, window, told);
     let client = draw(&mut seat.compositor, client, window, 600, 450);
+    // X11 acknowledges no configure: a commit Xwayland sent at the floating window's old size,
+    // still on its way when the command came, can end the ask. The window then follows its next
+    // commit, at the size X11 was configured to, so what the story waits for is that outcome.
+    let sized = Rect::new(corner.x, corner.y, 400.0, 300.0);
     let answered = settled(
         &mut seat.compositor,
         id,
-        "its answer ends the ask",
-        |c, d| !c.layout().awaits_commit(id) && d.place.is_some(),
+        "its answer ends the ask, and it is placed at what it committed",
+        |c, d| !c.layout().awaits_commit(id) && d.place == Some(sized),
     );
-    let sized = Rect::new(corner.x, corner.y, 400.0, 300.0);
-    assert_eq!(answered.place, Some(sized), "placed at what it committed");
     assert!(answered.floating);
 
     // Its own size, asked by its client, is granted and followed.
