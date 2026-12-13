@@ -90,12 +90,21 @@ Commands:
                      stops when its input closes, or on SIGTERM or SIGINT, and ends its
                      programs then.
   msg                Ask a running Yuna through its IPC socket, and print its answer: text,
-                     a line for each output, workspace or window, or with --json the reply's
-                     JSON as it came. VERB is one of:
+                     a line for each output, workspace, window or message, or with --json the
+                     reply's JSON as it came. VERB is one of:
                        version, outputs, workspaces, focused
                        windows [--app-id ID] [--pid PID]
                                     every window, page after page; with --json, one array
                        request JSON one request, sent as written, its reply printed as it came
+                       subscribe [KIND]...
+                                    the seat's state, its pages of windows, synced, then
+                                    each event, of these kinds when given: a line each,
+                                    until Yuna stops or the reader leaves
+                       wait-window (--app-id ID | --pid PID) [--timeout SECONDS]
+                                    the id of a window that has them, there or once it
+                                    opens; one or both of --app-id and --pid; with
+                                    --json, the window as windows gives it; no timeout
+                                    by default
                      The socket is YUNA_SOCKET, else yuna-N in XDG_RUNTIME_DIR beside
                      WAYLAND_DISPLAY's wayland-N; without them, msg asks none. When Yuna
                      does not know a request, msg says whose protocol is the older.
@@ -155,14 +164,14 @@ Environment:
 Exit status:
   0                  Success: the help or the version printed, or a stop asked for: SIGTERM
                      or SIGINT, or, with mcp, its input closed; with msg, Yuna answered,
-                     even to a reader that left early.
+                     even to a reader that left early, and wait-window found its window.
   1                  A failure: the desktop session, which does not exist yet; a start or a
                      loop that failed; an output that could not be written; with mcp, a
                      client that broke the connection; with msg, a request Yuna refused or
-                     could not read.
+                     could not read, or wait-window's time up with no window found.
   2                  A usage error: an argument, or an output's mode, Yuna does not take;
-                     with msg, also no socket to ask, a connection that failed, or a reply
-                     it cannot read.
+                     with msg, also no socket to ask, a connection that failed or that Yuna
+                     closed before wait-window found its window, or a reply it cannot read.
   101                Yuna's state panicked, a bug: it stopped at once, with mcp after ending
                      its programs.
 ";

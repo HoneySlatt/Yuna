@@ -4,7 +4,8 @@
 //! Bounded both ways: a line over [`MAX_LINE`] ends the connection, and replies wait in a queue
 //! whose length each server reads to stop reading requests while its client does not read its
 //! replies: MCP's past [`MAX_QUEUED_OUTPUT`](crate::mcp::MAX_QUEUED_OUTPUT), the socket's as soon
-//! as one reply waits.
+//! as one reply waits, and a subscriber's next message is queued only once the last was written
+//! whole.
 
 use std::io;
 use std::os::fd::AsFd;

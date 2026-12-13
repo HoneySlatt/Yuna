@@ -459,7 +459,8 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
     removed. The comparison before did the same. Kept: `windows` and `output_removed` say it.
 - An event's title, application id or workspace's name is cut to 512 bytes, at a character's
   boundary, and the reads cut them alike (ADR-0182): a change past the cut is not told. Kept: an
-  event holds 1 KiB of text at most, a seat's log about 1 MiB (`yuna_ipc::MAX_EVENT_TEXT`).
+  event holds 1 KiB of text at most (`yuna_ipc::MAX_EVENT_TEXT`), a seat's log some 3.5 MB at the
+  very worst, about 1 MB in practice (`ipc/log.rs`).
 - After any arrangement while a reader watches the events, every window told fullscreen, on every
   seat, is read again with `Layout::window`, whose cost grows with its workspace's windows, and
   every window told minimised that the layout says is back (`events.rs`,
@@ -550,6 +551,16 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 
 ## The IPC socket
 
+- No event tells a workspace added, removed, renamed or shown: a subscriber reads `workspaces`
+  again for them. ADR-0182's fold holds for windows, outputs and the focus, and for each window's
+  workspace, by id and name; the workspaces that hold no window, and which one is shown, are not
+  folded (`tests/headless/socket/subscription.rs` compares the rest). Kept until the owner
+  decides, at M2.6c's review: events for the workspaces, or the rule written down in ADR-0182.
+- A subscription's state and pages wait until no arrangement is pending (`ipc/server.rs`): a
+  seat with no output never arranges, so its subscriber gets no state until an output comes, and
+  a client that changes the layout after every refresh holds it back as long. Kept: an agent's
+  seat always has an output, and the wait keeps a page from mixing a window's new workspace with
+  its old place; revisited with the scene's latches (M2.7).
 - An idle connection keeps its place among the socket's 64 for as long as it stays open: a
   program that leaks 64 connections locks every other one out, told `too_many_connections`, until
   it closes them or ends. `yuna msg` has no time limit on a reply: a Yuna that stops answering

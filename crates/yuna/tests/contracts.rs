@@ -11,10 +11,11 @@
 //! ([ADR-0181](../../../docs/adr/0181-the-ipcs-contract-in-0-x-examples-checked-both-ways-a-protocol-revision.md)).
 //! It is checked both ways: here, each request it holds is read by the current code, so that an
 //! older client is never broken by accident; its kinds are the code's, `yuna::ipc::KINDS`, with a
-//! minimal example of each kind that has optional fields; and its refusals and errors are the
-//! code's. In the socket's stories (`headless/socket.rs`), each reply they read has the keys and
-//! the types of its example. Its revision is the code's `yuna::ipc::PROTOCOL`, raised with any
-//! `changed-` or `removed-` fragment of the socket.
+//! minimal example of each kind that has optional fields; its refusals and errors are the code's;
+//! and its stream holds a subscription's messages, each event the socket tells shaped as the code
+//! writes it. In the socket's stories (`headless/socket.rs` and `headless/socket/`), each reply
+//! and message they read has the keys and the types of its example. Its revision is the code's
+//! `yuna::ipc::PROTOCOL`, raised with any `changed-` or `removed-` fragment of the socket.
 
 #[path = "common/folders.rs"]
 mod folders;
@@ -29,9 +30,10 @@ use std::process::{Command, Stdio};
 
 use folders::fresh_folder;
 use serde_json::{Value, json};
-use yuna::ipc::{Asked, ErrorReason};
-use yuna_ipc::Refusal;
-use yuna_types::{OutputId, SeatId, WindowId};
+use yuna::ipc::{Asked, ErrorReason, EventLog, Kind};
+use yuna::{OutputDescription, OutputMode};
+use yuna_ipc::{Event, ProtocolError, Refusal};
+use yuna_types::{OutputId, Rect, SeatId, WindowId, WindowShell, WorkspaceId};
 
 /// The folder of the files the contracts are compared with.
 fn contracts_folder() -> PathBuf {
@@ -112,6 +114,7 @@ fn kind_read(request: &Value) -> Result<&'static str, String> {
     match yuna::ipc::read_request(line.as_bytes()) {
         Ok(Asked::Read(read)) => Ok(read.kind()),
         Ok(Asked::Command(command)) => Ok(yuna::ipc::command_kind(&command)),
+        Ok(Asked::Subscribe(_)) => Ok("subscribe"),
         Ok(Asked::Unknown) => Err(format!("{line}: its kind is not read")),
         Err(error) => Err(format!("{line} is not read: {}", error.message)),
     }
@@ -312,5 +315,130 @@ fn each_request_that_cannot_be_read_is_told_as_held() {
     assert_eq!(
         held, reasons,
         "socket.json's errors are the code's reasons, ErrorReason::ALL"
+    );
+}
+
+/// A subscription's messages are those the contract's stream holds: `state`, a further page of
+/// `windows`, `synced`, `missed`, and an example of each event the socket tells, every kind of
+/// the log's but MCP's own `program_exited`. Each event, written by the code as the seat's log
+/// writes it, has its example's keys and types; an `output_added`'s and an `output_changed`'s
+/// description is the output's as `outputs` gives it. The other messages are checked as the
+/// stories read them (`headless/socket/subscription.rs`).
+#[test]
+fn every_message_of_a_subscription_is_held() {
+    let contract = socket_contract::contract();
+    let seat = SeatId(2);
+    let window = WindowId(12);
+    let output = OutputId(2);
+    let events = [
+        Event::WindowOpened {
+            seat,
+            window,
+            app_id: Some("org.example.app".to_owned()),
+            title: Some("Example".to_owned()),
+            pid: Some(4242),
+            shell: WindowShell::Xdg,
+        },
+        Event::WindowClosed { seat, window },
+        Event::WindowChanged {
+            seat,
+            window,
+            title: Some("Example".to_owned()),
+            app_id: Some("org.example.app".to_owned()),
+        },
+        Event::WindowPlaced {
+            seat,
+            window,
+            output: Some(OutputId(1)),
+            workspace_id: Some(WorkspaceId(3)),
+            workspace: Some("code".to_owned()),
+            place: Some(Rect {
+                x: 352.0,
+                y: 200.0,
+                w: 320.0,
+                h: 240.0,
+            }),
+        },
+        Event::WindowStateChanged {
+            seat,
+            window,
+            floating: true,
+            fullscreen: false,
+            minimised: false,
+        },
+        Event::WindowUnresponsive { seat, window },
+        Event::WindowResponsive { seat, window },
+        Event::Focus {
+            seat,
+            window: Some(window),
+        },
+        Event::ClientLeft {
+            seat,
+            client: 9,
+            pid: Some(4242),
+            error: Some(ProtocolError::new(
+                "wl_subcompositor".to_owned(),
+                5,
+                0,
+                "the surface has a role already".to_owned(),
+            )),
+        },
+        Event::ClientRefused {
+            seat,
+            bound: 256,
+            refused: 3,
+        },
+        Event::OutputAdded { seat, output },
+        Event::OutputRemoved { seat, output },
+        Event::OutputChanged { seat, output },
+    ];
+    let described = OutputDescription {
+        id: output,
+        seat,
+        name: "HEADLESS-2".to_owned(),
+        mode: OutputMode::new(1920, 1080, 144.0, 1.25)
+            .and_then(|mode| mode.with_vrr(48.0))
+            .expect("a mode"),
+        rect: Rect {
+            x: 2560.0,
+            y: 0.0,
+            w: 1536.0,
+            h: 864.0,
+        },
+    };
+    let mut log = EventLog::default();
+    log.add_seat(seat);
+    let mut told = BTreeSet::new();
+    for event in &events {
+        log.record_compositor_event(1_500_000_000, event, None, std::slice::from_ref(&described));
+        let logged = log.after(seat, 0).last().expect("the event logged");
+        let kind = logged.kind.name();
+        assert_eq!(logged.json["kind"], json!(kind));
+        socket_contract::assert_message_held(&logged.json);
+        assert!(told.insert(kind), "{kind} twice");
+    }
+    let socket_kinds: BTreeSet<&str> = Kind::ALL
+        .into_iter()
+        .filter(|kind| *kind != Kind::ProgramExited)
+        .map(Kind::name)
+        .collect();
+    assert_eq!(
+        told, socket_kinds,
+        "an example of each event the socket tells"
+    );
+    let held: BTreeSet<String> = contract["stream"]
+        .as_array()
+        .expect("a list of messages")
+        .iter()
+        .map(|message| message["kind"].as_str().expect("a kind").to_owned())
+        .collect();
+    let messages: BTreeSet<String> = ["state", "windows", "synced", "missed"]
+        .into_iter()
+        .chain(socket_kinds)
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        held, messages,
+        "socket.json's stream holds these messages alone"
     );
 }

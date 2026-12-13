@@ -7,8 +7,10 @@
 //! The file is written by hand: its diff is the contract's change. It holds the protocol
 //! revision; `requests`, one example of each request, every field given; `minimal_requests`, one
 //! of each kind that has optional fields, none of them given; and of each reply: `replies`, the
-//! `ok` of each read and of the commands, by kind; `refusals`, a refused reply for each reason;
-//! `errors`, an error reply for each reason.
+//! `ok` of each read and of the commands, by kind; `stream`, each message a subscription sends,
+//! by its `kind`: `state`, a further page of `windows`, `synced`, `missed` and each event the
+//! socket tells; `refusals`, a refused reply for each reason; `errors`, an error reply for each
+//! reason.
 
 use std::path::Path;
 
@@ -48,6 +50,32 @@ pub fn assert_reply_held(kind: &str, reply: &Value) {
             problems.join("\n")
         );
     }
+}
+
+/// Requires that `message`, one a subscription sent, has the shape the contract's `stream`
+/// holds for its `kind`.
+pub fn assert_message_held(message: &Value) {
+    let contract = contract();
+    let kind = message.get("kind").cloned().unwrap_or(Value::Null);
+    let Some(example) = example_of_kind(&contract, &kind) else {
+        panic!("the contract's stream holds no message of kind {kind}: {message}");
+    };
+    if let Err(problems) = same_shape(&example, message) {
+        panic!(
+            "a subscription's {kind} differs from the contract (tests/contracts/socket.json):\n\
+             {}\nmessage: {message}\nexample: {example}",
+            problems.join("\n")
+        );
+    }
+}
+
+/// The example of the contract's `stream` whose `kind` is `kind`.
+fn example_of_kind(contract: &Value, kind: &Value) -> Option<Value> {
+    contract["stream"]
+        .as_array()?
+        .iter()
+        .find(|example| example["kind"] == *kind)
+        .cloned()
 }
 
 /// The example of `examples`, a list of replies under `key`, whose reason is `reason`.

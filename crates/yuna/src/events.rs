@@ -4,8 +4,11 @@
 //! `yuna_ipc::Event`s, the one place that makes them.
 //!
 //! Nothing is marked, kept or built until someone watches (`Compositor::watch_events`): the MCP
-//! server watches from its start. Unwatched, each change point costs one test of an `Option`; a
-//! command reads nothing for the events ([`EventMarks::watching`]).
+//! server watches from its start; in `yuna --headless`, the IPC socket's server watches while one
+//! of its connections subscribes, and ends its watch (`Compositor::unwatch_events`) when the last
+//! leaves, which drops the marks and what was told: a watch begun again marks every window and
+//! output there is then, as the first did. Unwatched, each change point costs one test of an
+//! `Option`; a command reads nothing for the events ([`EventMarks::watching`]).
 //!
 //! **Marks.** Each change point calls in here with what changed, never a description:
 //!
@@ -69,8 +72,9 @@
 //! [`MAX_OUTPUTS`](crate::MAX_OUTPUTS); one per seat that focuses a window. The
 //! marks: the windows marked since the last build, the open ones and those opened and closed
 //! meanwhile, each of the latter with two texts of [`MAX_EVENT_TEXT`]; the clients that left and
-//! the refusals since. The MCP server builds at the end of each round, so that these hold what one
-//! round brought; a caller that watches and never builds keeps them growing.
+//! the refusals since. Each watcher builds at the end of each round, the MCP server and the IPC
+//! socket's server alike, and logs what it built in its seats' logs (`ipc/log.rs`), so that these
+//! hold what one round brought; a caller that watches and never builds keeps them growing.
 //!
 //! **Limits.** A window's process id, shell and texts are read when a build first tells it, or at
 //! its close: a window whose client left before is told opened without its process id, and an X11

@@ -1,8 +1,9 @@
 //! A tool's result, [`ToolResult`], and how each thing a tool tells is given as JSON: a window's
-//! surfaces' colours, a pointer, a capture, a program and its log, an event, what the rest audit
-//! counted, a selection's data. A window, an output and a workspace are given in the IPC socket's
-//! shapes (`crate::ipc`), which MCP shares
-//! ([ADR-0180](../../../../../docs/adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md)).
+//! surfaces' colours, a pointer, a capture, a program and its log, a program's exit, the events
+//! read, what the rest audit counted, a selection's data. A window, an output, a workspace and the
+//! compositor's events are given in the IPC socket's shapes (`crate::ipc`), which MCP shares
+//! ([ADR-0180](../../../../../docs/adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md)):
+//! an event is written to JSON once, as the seat's log records it.
 //!
 //! Its neighbours: the server's modules make the results (`../mod.rs` names them);
 //! `protocol.rs` shapes each for its revision.
@@ -10,7 +11,6 @@
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use yuna_ipc::ProtocolError;
 use yuna_process::Containment;
 use yuna_types::{SeatId, WindowId};
 
@@ -19,8 +19,8 @@ use crate::colour::SurfaceColourDescription;
 use crate::colour::description::Chromaticities;
 use crate::compositor::WindowDescription;
 use crate::input::PointerDescription;
-use crate::ipc::rect_json;
-use crate::mcp::events::{Event, EventData, Reading};
+use crate::ipc::protocol_error_json;
+use crate::mcp::events::Reading;
 use crate::mcp::image::base64;
 use crate::mcp::programs::{End, LogRead, Program, ProgramWakes};
 use crate::mcp::protocol::{self, Revision};
@@ -238,16 +238,6 @@ pub fn program_json(program: &Program) -> Value {
     })
 }
 
-/// A protocol error a client was ended for.
-fn protocol_error_json(error: &ProtocolError) -> Value {
-    json!({
-        "interface": error.interface,
-        "object": error.object,
-        "code": error.code,
-        "message": error.message,
-    })
-}
-
 /// A read of a program's log, as `spawn log` gives it.
 pub fn log_json(read: &LogRead) -> Value {
     json!({
@@ -260,85 +250,11 @@ pub fn log_json(read: &LogRead) -> Value {
     })
 }
 
-/// An event, as `events` gives it: its number, time and kind, and its fields.
-pub fn event_json(event: &Event) -> Value {
-    let mut described = match &event.data {
-        EventData::Compositor { event, program } => compositor_event_json(event, *program),
-        EventData::ProgramExited { program, end } => {
-            let (exit_code, signal) = end_json(*end);
-            json!({ "program": program, "exit_code": exit_code, "signal": signal })
-        }
-    };
-    described["seq"] = json!(event.seq);
-    described["time_ns"] = json!(event.time_ns);
-    described["kind"] = json!(event.kind.name());
-    described
-}
-
-/// The fields of a compositor's event; `program`, a `client_left`'s client's. A kind MCP does
-/// not know is never recorded (`Kind::of`): it has no field here.
-fn compositor_event_json(event: &yuna_ipc::Event, program: Option<u64>) -> Value {
-    use yuna_ipc::Event;
-    match event {
-        Event::WindowOpened {
-            window,
-            app_id,
-            title,
-            pid,
-            shell,
-            ..
-        } => json!({
-            "window": window.0, "app_id": app_id, "title": title, "pid": pid,
-            "shell": shell.name(),
-        }),
-        Event::WindowClosed { window, .. }
-        | Event::WindowUnresponsive { window, .. }
-        | Event::WindowResponsive { window, .. } => json!({ "window": window.0 }),
-        Event::WindowChanged {
-            window,
-            title,
-            app_id,
-            ..
-        } => json!({ "window": window.0, "title": title, "app_id": app_id }),
-        Event::WindowPlaced {
-            window,
-            output,
-            workspace_id,
-            workspace,
-            place,
-            ..
-        } => json!({
-            "window": window.0,
-            "output": output.map(|output| output.0),
-            "workspace_id": workspace_id.map(|workspace| workspace.0),
-            "workspace": workspace,
-            "place": place.map(rect_json),
-        }),
-        Event::WindowStateChanged {
-            window,
-            floating,
-            fullscreen,
-            minimised,
-            ..
-        } => json!({
-            "window": window.0, "floating": floating, "fullscreen": fullscreen,
-            "minimised": minimised,
-        }),
-        Event::Focus { window, .. } => json!({ "window": window.map(|window| window.0) }),
-        Event::ClientLeft { pid, error, .. } => json!({
-            "pid": pid,
-            "program": program,
-            "reason": if error.is_some() { "protocol_error" } else { "closed" },
-            "error": error.as_ref().map(protocol_error_json),
-        }),
-        Event::ClientRefused { bound, refused, .. } => {
-            json!({ "bound": bound, "refused": refused })
-        }
-        Event::OutputAdded { output, .. }
-        | Event::OutputRemoved { output, .. }
-        | Event::OutputChanged { output, .. } => json!({ "output": output.0 }),
-        _ => json!({}),
-    }
+/// The fields of a `program_exited` event: the program, and how it ended, as `exit_code` or
+/// `signal`, the other null; both null when its end is unknown.
+pub fn program_exited_json(program: u64, end: End) -> Value {
+    let (exit_code, signal) = end_json(end);
+    json!({ "program": program, "exit_code": exit_code, "signal": signal })
 }
 
 /// What `counts` holds, as `rest` answers: of `seat` and Yuna's own parts when given, else of
@@ -435,7 +351,7 @@ pub fn rest_json(
 /// after the cursor, and, when its wait ran out, `timed_out`.
 pub fn events_json(reading: &Reading<'_>, timed_out: bool) -> Value {
     let mut answer = json!({
-        "events": reading.events.iter().map(|event| event_json(event)).collect::<Vec<Value>>(),
+        "events": reading.events.iter().map(|event| event.json.clone()).collect::<Vec<Value>>(),
         "next": reading.next,
         "missed": reading.missed,
     });

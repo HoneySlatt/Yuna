@@ -32,7 +32,7 @@ use yuna_types::{SeatId, WindowId};
 use super::Server;
 use super::captures::CaptureStage;
 use super::clipboard::ReadEnd;
-use super::events::{EventData, Kind};
+use super::events::{Kind, MAX_EVENTS_PER_REPLY};
 use super::programs::ProgramWakes;
 use super::protocol::Revision;
 use super::tools::{
@@ -259,7 +259,9 @@ impl Server {
             Some(after) => after,
             None => newest,
         };
-        let reading = self.event_log.read(seat, after, call.kinds.as_deref());
+        let reading = self
+            .event_log
+            .read(seat, after, call.kinds.as_deref(), MAX_EVENTS_PER_REPLY);
         // A cursor whose events the log dropped is told at once: what it waits for may be
         // among them.
         if wait.is_zero() || !reading.events.is_empty() || reading.missed > 0 {
@@ -290,12 +292,12 @@ impl Server {
 
     /// Records in the seats' logs what happened since the last time: the compositor's events,
     /// built from what changed alone (`Compositor::take_events`), so that a round in which only
-    /// buffers changed, a game drawing, builds nothing; with each client that left, the program
-    /// it belonged to, as resolved when Yuna accepted it (`Server::resolve_arrivals`), which keeps
-    /// the protocol error it was ended for while it is remembered; and the programs that ended,
-    /// as their seats' inits told. Each
-    /// agent seat has a log from the first call after it was made; a closed seat's went with it,
-    /// and its events are not told.
+    /// buffers changed, a game drawing, builds nothing, an output added or changed described as
+    /// it is now; with each client that left, the program it belonged to, as resolved when Yuna
+    /// accepted it (`Server::resolve_arrivals`), which keeps the protocol error it was ended for
+    /// while it is remembered; and the programs that ended, as their seats' inits told. Each
+    /// event is written to JSON once, here. Each agent seat has a log from the first call after
+    /// it was made; a closed seat's went with it, and its events are not told.
     pub(super) fn record_events(&mut self) {
         for seat in self.compositor.seats() {
             if seat != OWNER_SEAT {
@@ -305,17 +307,19 @@ impl Server {
         let time_ns = self.compositor.now().as_nanos() as u64;
         // Before the departures, so that each finds its arrival resolved.
         self.resolve_arrivals();
-        for event in self.compositor.take_events() {
-            let Some(kind) = Kind::of(&event) else {
-                tracing::debug!(?event, "an event of a kind MCP does not know is not told");
-                continue;
-            };
-            let seat = event.seat();
-            let program = match &event {
-                Event::ClientLeft { client, error, .. } => {
+        let events = self.compositor.take_events();
+        let outputs = crate::ipc::outputs_described_for(&events, &self.compositor);
+        for event in &events {
+            let program = match event {
+                Event::ClientLeft {
+                    seat,
+                    client,
+                    error,
+                    ..
+                } => {
                     // Dropped for every client, those of seats without a log too.
                     let program = self.client_programs.remove(client);
-                    if self.event_log.has_seat(seat)
+                    if self.event_log.has_seat(*seat)
                         && let (Some(program), Some(error), Some((programs, _))) =
                             (program, error, &mut self.programs)
                     {
@@ -325,17 +329,21 @@ impl Server {
                 }
                 _ => None,
             };
-            let data = EventData::Compositor { event, program };
-            self.event_log.record(seat, time_ns, kind, data);
+            self.event_log
+                .record_compositor_event(time_ns, event, program, &outputs);
         }
         let exits = match &mut self.programs {
             Some((programs, _)) => programs.take_exits(),
             None => Vec::new(),
         };
         for (seat, program, end) in exits {
-            let exited = EventData::ProgramExited { program, end };
-            self.event_log
-                .record(seat, time_ns, Kind::ProgramExited, exited);
+            self.event_log.record(
+                seat,
+                time_ns,
+                Kind::ProgramExited,
+                None,
+                tools::program_exited_json(program, end),
+            );
         }
     }
 
@@ -345,9 +353,12 @@ impl Server {
         let mut index = 0;
         while index < self.event_waits.len() {
             let wait = &self.event_waits[index];
-            let reading = self
-                .event_log
-                .read(wait.seat, wait.after, wait.kinds.as_deref());
+            let reading = self.event_log.read(
+                wait.seat,
+                wait.after,
+                wait.kinds.as_deref(),
+                MAX_EVENTS_PER_REPLY,
+            );
             if reading.events.is_empty() && reading.missed == 0 {
                 index += 1;
                 continue;
@@ -486,9 +497,12 @@ impl Server {
         if let Some(index) = self.event_waits.iter().position(|wait| wait.key == key) {
             // Its timer removed itself.
             let wait = self.event_waits.remove(index);
-            let reading = self
-                .event_log
-                .read(wait.seat, wait.after, wait.kinds.as_deref());
+            let reading = self.event_log.read(
+                wait.seat,
+                wait.after,
+                wait.kinds.as_deref(),
+                MAX_EVENTS_PER_REPLY,
+            );
             // An event recorded in this round, not yet told, comes with it.
             let timed_out = reading.events.is_empty();
             let result = ToolResult::done(tools::events_json(&reading, timed_out));

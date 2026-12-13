@@ -7,7 +7,7 @@
 //! PID namespace of its own, the socket's file, and `yuna msg` without a socket to ask or before a
 //! reply it cannot read; and, in the story's own process, a connection that leaves Yuna at rest.
 //! Every reply a story reads from Yuna is checked against the contract file's shapes
-//! (`socket_contract.rs`).
+//! (`socket_contract.rs`). The subscriptions' stories are in `socket/subscription.rs`.
 //!
 //! Each story's Yuna runs in a folder of its own, its runtime folder and its log there, kept
 //! when the story fails. The window is a client of the story's own process
@@ -19,6 +19,7 @@ mod folders;
 mod namespaces;
 #[path = "../common/socket_contract.rs"]
 mod socket_contract;
+mod subscription;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};

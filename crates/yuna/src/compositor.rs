@@ -435,6 +435,9 @@ pub struct Compositor {
     /// What the [`Waker`]s it gave each task ping, by the task's name, once one was asked: kept,
     /// so that their sources stay in the loop while no other handle lives.
     wakers: Vec<(&'static str, Ping)>,
+    /// How many watch its events ([`Compositor::watch_events`]): its marks are kept while one
+    /// does.
+    event_watchers: u32,
 }
 
 impl Compositor {
@@ -544,6 +547,7 @@ impl Compositor {
             seat_sockets,
             canary,
             wakers: Vec::new(),
+            event_watchers: 0,
         })
     }
 
@@ -718,10 +722,24 @@ impl Compositor {
     /// From now on, marks what events tell where it changes, and marks every window and output
     /// there is now, so that the first [`Compositor::take_events`] tells them
     /// ([ADR-0153](../../../docs/adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)):
-    /// what the MCP server does as it starts. Before, nothing is marked, kept or built. Watching
-    /// again changes nothing.
+    /// what the MCP server does as it starts, and `yuna --headless`'s IPC socket at its first
+    /// subscriber. Before, nothing is marked, kept or built. Each call is a watcher, which
+    /// [`Compositor::unwatch_events`] ends; watching again changes nothing of the marks.
     pub fn watch_events(&mut self) {
+        self.event_watchers = self.event_watchers.saturating_add(1);
         crate::events::watch(&mut self.state);
+    }
+
+    /// Ends a watch [`Compositor::watch_events`] began: once none is left, what was marked and
+    /// told is dropped, and nothing more is marked or built, as before the first watch. The IPC
+    /// socket's server ends its watch when its last subscriber leaves
+    /// ([ADR-0182](../../../docs/adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)).
+    /// A watch begun again tells every window and output there is then, as the first did.
+    pub fn unwatch_events(&mut self) {
+        self.event_watchers = self.event_watchers.saturating_sub(1);
+        if self.event_watchers == 0 {
+            self.state.events = crate::events::EventMarks::default();
+        }
     }
 
     /// What happened since the last call, on every seat, each event with its seat, in the order
@@ -1086,10 +1104,14 @@ impl Compositor {
         self.state.clock.real_now()
     }
 
-    /// Whether the layout changed since it was last arranged: the windows' places, as
-    /// [`Compositor::windows`] gives them, are those of the last arrangement until the next
-    /// refresh, and no event tells a place meanwhile. A test seam, for the events' oracle.
-    #[doc(hidden)]
+    /// Whether the layout changed since it was last arranged. Meanwhile a window's description
+    /// ([`Compositor::windows`]) mixes two moments, its workspace as the layout holds it already,
+    /// its output and its place as last arranged, and no event tells a place
+    /// ([`Compositor::take_events`]). What reads the windows and the events together waits for
+    /// it to end, at the refresh that arranges: MCP's `windows` calls that wait for a window, the
+    /// IPC socket's subscribers for their state and its pages
+    /// ([ADR-0182](../../../docs/adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)),
+    /// and the events' oracle in the tests.
     pub fn arrangement_pending(&self) -> bool {
         self.state.layout_dirty
     }

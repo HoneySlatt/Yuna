@@ -29,7 +29,8 @@ pub use arguments::{
 };
 pub use results::{
     ClipboardData, CopiedCapture, ToolResult, capture_json, clipboard_json, containment_name,
-    events_json, frames_json, log_json, pointer_json, program_json, rest_json, window_json,
+    events_json, frames_json, log_json, pointer_json, program_exited_json, program_json, rest_json,
+    window_json,
 };
 // An output's shape is the IPC socket's (ADR-0180), as a window's and a workspace's are.
 pub(crate) use crate::ipc::output_json;
@@ -100,7 +101,6 @@ mod tests {
     use serde_json::{Map, Value, json};
 
     use super::arguments::Button;
-    use super::results::event_json;
     use super::*;
     use crate::OutputMode;
     use crate::colour::description::{
@@ -108,7 +108,7 @@ mod tests {
     };
     use crate::colour::{SurfaceColourDescription, SurfaceRole};
     use crate::compositor::{ClientProcess, OutputDescription, WindowDescription};
-    use crate::mcp::events::{Event, EventData, Kind};
+    use crate::mcp::events::{EventLog, Kind};
     use crate::mcp::programs::{End, ProgramWakes};
     use crate::mcp::protocol::Revision;
     use crate::rest::{RestCounts, Source};
@@ -638,126 +638,38 @@ mod tests {
         );
     }
 
-    /// A compositor's event as the log keeps it, with `program`, a `client_left`'s.
-    fn told(event: yuna_ipc::Event, program: Option<u64>) -> EventData {
-        EventData::Compositor { event, program }
-    }
-
+    /// A program's exit, recorded on its seat's log as the server records it, gives its number,
+    /// time and kind, and how it ended. The compositor's events are the IPC socket's
+    /// (`ipc/log.rs`'s tests).
     #[test]
-    fn an_event_gives_its_number_time_kind_and_fields() {
+    fn a_program_exited_gives_its_number_time_kind_and_end() {
         let seat = SeatId(2);
-        let event = |data: EventData| Event {
-            seq: 3,
-            time_ns: 40,
-            kind: match &data {
-                EventData::Compositor { event, .. } => Kind::of(event).expect("a known kind"),
-                EventData::ProgramExited { .. } => Kind::ProgramExited,
-            },
-            data,
-        };
-        let left = event(told(
-            yuna_ipc::Event::ClientLeft {
-                seat,
-                client: 9,
-                pid: Some(77),
-                error: Some(yuna_ipc::ProtocolError::new(
-                    "wl_subcompositor".to_owned(),
-                    5,
-                    0,
-                    "role".to_owned(),
-                )),
-            },
-            Some(2),
-        ));
-        assert_eq!(
-            event_json(&left),
-            json!({"seq": 3, "time_ns": 40, "kind": "client_left", "pid": 77, "program": 2,
-                   "reason": "protocol_error", "error": {"interface": "wl_subcompositor",
-                   "object": 5, "code": 0, "message": "role"}})
-        );
-        let closed = event(told(
-            yuna_ipc::Event::ClientLeft {
-                seat,
-                client: 10,
-                pid: None,
-                error: None,
-            },
+        let mut log = EventLog::default();
+        log.add_seat(seat);
+        log.record(
+            seat,
+            40,
+            Kind::ProgramExited,
             None,
-        ));
-        assert_eq!(event_json(&closed)["reason"], json!("closed"));
-        assert_eq!(event_json(&closed)["error"], Value::Null);
-        let exited = event(EventData::ProgramExited {
-            program: 4,
-            end: End::Killed(9),
-        });
-        assert_eq!(
-            event_json(&exited),
-            json!({"seq": 3, "time_ns": 40, "kind": "program_exited", "program": 4,
-                   "exit_code": null, "signal": 9})
+            program_exited_json(4, End::Killed(9)),
         );
-        let placed = event(told(
-            yuna_ipc::Event::WindowPlaced {
-                seat,
-                window: WindowId(1),
-                output: None,
-                workspace_id: Some(WorkspaceId(6)),
-                workspace: Some("web".to_owned()),
-                place: None,
-            },
+        log.record(
+            seat,
+            41,
+            Kind::ProgramExited,
             None,
-        ));
-        assert_eq!(
-            event_json(&placed),
-            json!({"seq": 3, "time_ns": 40, "kind": "window_placed", "window": 1,
-                   "output": null, "workspace_id": 6, "workspace": "web", "place": null})
+            program_exited_json(5, End::Exited(0)),
         );
-        let state = event(told(
-            yuna_ipc::Event::WindowStateChanged {
-                seat,
-                window: WindowId(1),
-                floating: true,
-                fullscreen: false,
-                minimised: true,
-            },
-            None,
-        ));
+        let reading = log.read(seat, 0, None, 256);
+        let events = events_json(&reading, false);
         assert_eq!(
-            event_json(&state),
-            json!({"seq": 3, "time_ns": 40, "kind": "window_state_changed", "window": 1,
-                   "floating": true, "fullscreen": false, "minimised": true})
-        );
-        let responsive = event(told(
-            yuna_ipc::Event::WindowResponsive {
-                seat,
-                window: WindowId(1),
-            },
-            None,
-        ));
-        assert_eq!(
-            event_json(&responsive),
-            json!({"seq": 3, "time_ns": 40, "kind": "window_responsive", "window": 1})
-        );
-    }
-
-    #[test]
-    fn a_refusal_gives_the_bound_and_how_many_were_refused() {
-        let refused = Event {
-            seq: 8,
-            time_ns: 50,
-            kind: Kind::ClientRefused,
-            data: told(
-                yuna_ipc::Event::ClientRefused {
-                    seat: SeatId(2),
-                    bound: crate::MAX_CLIENTS_PER_SEAT,
-                    refused: 3,
-                },
-                None,
-            ),
-        };
-        assert_eq!(
-            event_json(&refused),
-            json!({"seq": 8, "time_ns": 50, "kind": "client_refused", "bound": 256,
-                   "refused": 3})
+            events,
+            json!({"events": [
+                {"seq": 1, "time_ns": 40, "kind": "program_exited", "program": 4,
+                 "exit_code": null, "signal": 9},
+                {"seq": 2, "time_ns": 41, "kind": "program_exited", "program": 5,
+                 "exit_code": 0, "signal": null},
+            ], "next": 2, "missed": 0})
         );
     }
 

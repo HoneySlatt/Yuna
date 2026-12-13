@@ -7,12 +7,17 @@
 //! - **A request** is one JSON object with a snake-case `kind` and flat fields. Fields a kind
 //!   does not take are refused, as MCP refuses unknown arguments
 //!   ([ADR-0079](../../../../docs/adr/0079-yunas-contracts-in-0-x-changes-announced-never-silent.md)).
-//!   The reads are `version`, `outputs`, `workspaces`, `windows` and `focused`; each command of
-//!   [`yuna_ipc::Command`] is a kind of its own, mapped to it by [`asked`], whose match names
-//!   every kind.
+//!   The reads are `version`, `outputs`, `workspaces`, `windows` and `focused`; `subscribe`
+//!   turns the connection into a stream; each command of [`yuna_ipc::Command`] is a kind of its
+//!   own, mapped to it by [`asked`], whose match names every kind.
 //! - **A reply** is `{"ok": …}`; `{"refused": {"reason": …, …, "message": …}}` for a command
 //!   refused or a kind Yuna does not know (`unknown_command`); `{"error": {"reason": …,
 //!   "message": …}}` for a request Yuna cannot read ([`Unreadable`]).
+//! - **A subscription's messages**, each one object with its snake-case `kind`
+//!   ([ADR-0182](../../../../docs/adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)):
+//!   `state` ([`state_json`]), further `windows` pages ([`windows_page_json`]), `synced`,
+//!   `missed`, and each event as MCP's `events` gives it ([`event_fields`], written once in the
+//!   seat's log, `log.rs`).
 //! - Readers skip what they do not know: a reply may gain fields. A change of a shape is an edit of
 //!   `crates/yuna/tests/contracts/socket.json`, which the contract test checks both ways
 //!   ([ADR-0181](../../../../docs/adr/0181-the-ipcs-contract-in-0-x-examples-checked-both-ways-a-protocol-revision.md)).
@@ -28,17 +33,21 @@
 //!   `tests/contracts.rs` requires the contract file's requests to be those kinds, each once,
 //!   each read as its kind, with one example of each kind that has optional fields, read without
 //!   them; its refusals to be those its list of refusals gives, and its errors those of
-//!   [`ErrorReason::ALL`].
-//! - What no check sees: a kind added to `Request` but not to [`KINDS`], and a refusal named in
-//!   [`refusal_json`] but missing from that test's list. Review sees them.
+//!   [`ErrorReason::ALL`]; its stream to hold `state`, `windows`, `synced`, `missed` and one
+//!   example of each event the socket tells, every `Kind` but MCP's own, each shaped as the log
+//!   writes it.
+//! - What no check sees: a kind added to `Request` but not to [`KINDS`], a refusal named in
+//!   [`refusal_json`] but missing from that test's list, and an event kind of `yuna-ipc` that
+//!   [`event_fields`] gives no field. Review sees them.
 
 use serde::Deserialize;
 use serde_json::error::Category;
 use serde_json::{Map, Value, json};
-use yuna_ipc::{Command, OutputSettings, Refusal};
+use yuna_ipc::{Command, OutputSettings, ProtocolError, Refusal};
 use yuna_layout::WorkspaceInfo;
 use yuna_types::{Direction, OutputId, Rect, Tiling, WindowId};
 
+use super::log::Kind;
 use crate::compositor::{OutputDescription, WindowDescription};
 
 /// The socket's protocol revision, which `version` answers and `yuna msg` compares with its own.
@@ -60,6 +69,9 @@ pub enum Asked {
     Read(Read),
     /// A command, run through `Compositor::command`.
     Command(Command),
+    /// The seat's state, then its events, of these kinds when given, never one MCP's own: the
+    /// connection becomes a stream (`server.rs`).
+    Subscribe(Option<Vec<Kind>>),
     /// A kind Yuna does not know: refused with `unknown_command`.
     Unknown,
 }
@@ -184,15 +196,16 @@ pub struct Unreadable {
     pub message: String,
 }
 
-/// Every kind of request this revision reads, the reads first, then the commands in
-/// [`yuna_ipc::Command`]'s order: a variant of `Request` each, `Unknown` apart. The contract file
-/// holds an example of each.
-pub const KINDS: [&str; 27] = [
+/// Every kind of request this revision reads, the reads first, then `subscribe`, then the
+/// commands in [`yuna_ipc::Command`]'s order: a variant of `Request` each, `Unknown` apart. The
+/// contract file holds an example of each.
+pub const KINDS: [&str; 28] = [
     "version",
     "outputs",
     "workspaces",
     "windows",
     "focused",
+    "subscribe",
     "focus_window",
     "focus",
     "focus_output",
@@ -233,6 +246,9 @@ enum Request {
         pid: Option<i32>,
     },
     Focused {},
+    Subscribe {
+        kinds: Option<Vec<Kind>>,
+    },
     FocusWindow {
         window: u64,
     },
@@ -392,8 +408,8 @@ pub fn read_request(line: &[u8]) -> Result<Asked, Unreadable> {
         }
     }
     serde_json::from_value(value)
-        .map(asked)
         .map_err(unreadable_of)
+        .and_then(asked)
 }
 
 /// Why serde could not read a request. serde names an unknown or a missing field in its message
@@ -409,30 +425,31 @@ fn unreadable_of(error: serde_json::Error) -> Unreadable {
     Unreadable { reason, message }
 }
 
-/// What `request` asks: the one mapping from the wire's kinds to the reads and to
-/// [`yuna_ipc::Command`], whose match names every kind, so that a kind added cannot compile
-/// without what it asks.
-fn asked(request: Request) -> Asked {
+/// What `request` asks: the one mapping from the wire's kinds to the reads, the subscription
+/// and [`yuna_ipc::Command`], whose match names every kind, so that a kind added cannot compile
+/// without what it asks. Refuses a subscription's kinds that name none, or MCP's own.
+fn asked(request: Request) -> Result<Asked, Unreadable> {
     let window = |id: Option<u64>| id.map(WindowId);
     let command = match request {
-        Request::Version {} => return Asked::Read(Read::Version),
-        Request::Outputs {} => return Asked::Read(Read::Outputs),
-        Request::Workspaces {} => return Asked::Read(Read::Workspaces),
+        Request::Version {} => return Ok(Asked::Read(Read::Version)),
+        Request::Outputs {} => return Ok(Asked::Read(Read::Outputs)),
+        Request::Workspaces {} => return Ok(Asked::Read(Read::Workspaces)),
         Request::Windows {
             after,
             limit,
             app_id,
             pid,
         } => {
-            return Asked::Read(Read::Windows(WindowsAsk {
+            return Ok(Asked::Read(Read::Windows(WindowsAsk {
                 after: after.map(WindowId),
                 limit,
                 app_id,
                 pid,
-            }));
+            })));
         }
-        Request::Focused {} => return Asked::Read(Read::Focused),
-        Request::Unknown => return Asked::Unknown,
+        Request::Focused {} => return Ok(Asked::Read(Read::Focused)),
+        Request::Subscribe { kinds } => return subscription_kinds(kinds).map(Asked::Subscribe),
+        Request::Unknown => return Ok(Asked::Unknown),
         Request::FocusWindow { window } => Command::FocusWindow(WindowId(window)),
         Request::Focus { direction } => Command::Focus(direction.into()),
         Request::FocusOutput { output } => Command::FocusOutput(OutputId(output)),
@@ -511,7 +528,26 @@ fn asked(request: Request) -> Asked {
             settings: output_settings(width, height, rate, scale, vrr_min, hdr),
         },
     };
-    Asked::Command(command)
+    Ok(Asked::Command(command))
+}
+
+/// The kinds a subscription asks, as given: none for every kind the socket tells. An empty list
+/// is refused, as MCP's `events` refuses it, and so is `program_exited`, MCP's own, which the
+/// socket never tells.
+fn subscription_kinds(kinds: Option<Vec<Kind>>) -> Result<Option<Vec<Kind>>, Unreadable> {
+    let invalid = |message: &str| Unreadable {
+        reason: ErrorReason::InvalidValue,
+        message: message.to_owned(),
+    };
+    match &kinds {
+        Some(kinds) if kinds.is_empty() => Err(invalid(
+            "kinds names one kind at least: leave it out for every kind",
+        )),
+        Some(kinds) if kinds.contains(&Kind::ProgramExited) => Err(invalid(
+            "program_exited is yuna mcp's own: the socket tells no program's exit",
+        )),
+        _ => Ok(kinds),
+    }
 }
 
 /// The kind of `command` on the wire: the way back of `asked`, for the log and the contract's
@@ -687,7 +723,12 @@ pub(crate) fn outputs_json<'a>(outputs: impl Iterator<Item = &'a OutputDescripti
 
 /// `workspaces`' answer, MCP's `workspaces`' too: each output, with its workspaces.
 pub(crate) fn workspaces_json(outputs: &[(OutputId, Vec<WorkspaceInfo>)]) -> Value {
-    let outputs: Vec<Value> = outputs
+    json!({ "outputs": workspaces_of_outputs(outputs) })
+}
+
+/// Each output, with its workspaces: what `workspaces` and a subscription's `state` list.
+fn workspaces_of_outputs(outputs: &[(OutputId, Vec<WorkspaceInfo>)]) -> Vec<Value> {
+    outputs
         .iter()
         .map(|(output, workspaces)| {
             json!({
@@ -695,8 +736,7 @@ pub(crate) fn workspaces_json(outputs: &[(OutputId, Vec<WorkspaceInfo>)]) -> Val
                 "workspaces": workspaces.iter().map(workspace_json).collect::<Vec<Value>>(),
             })
         })
-        .collect();
-    json!({ "outputs": outputs })
+        .collect()
 }
 
 /// A page of `windows`: its windows, and `next`, the cursor of the next page, null when no more
@@ -711,6 +751,133 @@ pub(crate) fn windows_json(windows: &[WindowDescription], next: Option<WindowId>
 /// A command's answer when it made nothing to tell: `{}`.
 pub(crate) fn applied_json() -> Value {
     json!({})
+}
+
+/// A subscription's `state`, its first message and the first after `missed`: `seq`, the log's
+/// position, after which its events follow; the seat's `outputs`, as `outputs` gives them, and
+/// their `workspaces`, as `workspaces` gives them; the window it `focused`, null for none; and the
+/// first page of its `windows`, with `next`, the cursor of the next page, null when it holds
+/// every window.
+pub(crate) fn state_json(
+    seq: u64,
+    outputs: &[OutputDescription],
+    workspaces: &[(OutputId, Vec<WorkspaceInfo>)],
+    focused: Option<WindowId>,
+    windows: &[WindowDescription],
+    next: Option<WindowId>,
+) -> Value {
+    json!({
+        "kind": "state",
+        "seq": seq,
+        "outputs": outputs.iter().map(output_json).collect::<Vec<Value>>(),
+        "workspaces": workspaces_of_outputs(workspaces),
+        "focused": focused.map(|window| window.0),
+        "windows": windows.iter().map(window_json).collect::<Vec<Value>>(),
+        "next": next.map(|window| window.0),
+    })
+}
+
+/// A further page of a subscription's windows, as a page of `windows` gives it, its `kind`
+/// `windows`.
+pub(crate) fn windows_page_json(windows: &[WindowDescription], next: Option<WindowId>) -> Value {
+    let mut page = windows_json(windows, next);
+    page["kind"] = json!("windows");
+    page
+}
+
+/// The message that ends a subscription's state: its events follow.
+pub(crate) fn synced_json() -> Value {
+    json!({ "kind": "synced" })
+}
+
+/// What a subscriber that fell off the log is told: how many events after its cursor the log
+/// dropped, exactly. The state follows.
+pub(crate) fn missed_json(count: u64) -> Value {
+    json!({ "kind": "missed", "count": count })
+}
+
+/// The fields of the compositor's `event`, as MCP's `events` and a subscription give them, its
+/// `seq`, `time_ns` and `kind` apart, which the seat's log adds (`log.rs`): `program`, a
+/// `client_left`'s client's program, MCP's; `description`, an `output_added`'s or
+/// `output_changed`'s output as described when the event is logged, null when it is not. A kind
+/// this module does not know has no field: the log does not record it.
+pub(crate) fn event_fields(
+    event: &yuna_ipc::Event,
+    program: Option<u64>,
+    description: Option<&OutputDescription>,
+) -> Value {
+    use yuna_ipc::Event;
+    match event {
+        Event::WindowOpened {
+            window,
+            app_id,
+            title,
+            pid,
+            shell,
+            ..
+        } => json!({
+            "window": window.0, "app_id": app_id, "title": title, "pid": pid,
+            "shell": shell.name(),
+        }),
+        Event::WindowClosed { window, .. }
+        | Event::WindowUnresponsive { window, .. }
+        | Event::WindowResponsive { window, .. } => json!({ "window": window.0 }),
+        Event::WindowChanged {
+            window,
+            title,
+            app_id,
+            ..
+        } => json!({ "window": window.0, "title": title, "app_id": app_id }),
+        Event::WindowPlaced {
+            window,
+            output,
+            workspace_id,
+            workspace,
+            place,
+            ..
+        } => json!({
+            "window": window.0,
+            "output": output.map(|output| output.0),
+            "workspace_id": workspace_id.map(|workspace| workspace.0),
+            "workspace": workspace,
+            "place": place.map(rect_json),
+        }),
+        Event::WindowStateChanged {
+            window,
+            floating,
+            fullscreen,
+            minimised,
+            ..
+        } => json!({
+            "window": window.0, "floating": floating, "fullscreen": fullscreen,
+            "minimised": minimised,
+        }),
+        Event::Focus { window, .. } => json!({ "window": window.map(|window| window.0) }),
+        Event::ClientLeft { pid, error, .. } => json!({
+            "pid": pid,
+            "program": program,
+            "reason": if error.is_some() { "protocol_error" } else { "closed" },
+            "error": error.as_ref().map(protocol_error_json),
+        }),
+        Event::ClientRefused { bound, refused, .. } => {
+            json!({ "bound": bound, "refused": refused })
+        }
+        Event::OutputAdded { output, .. } | Event::OutputChanged { output, .. } => {
+            json!({ "output": output.0, "description": description.map(output_json) })
+        }
+        Event::OutputRemoved { output, .. } => json!({ "output": output.0 }),
+        _ => json!({}),
+    }
+}
+
+/// A protocol error a client was ended for: a `client_left`'s, and MCP's programs'.
+pub(crate) fn protocol_error_json(error: &ProtocolError) -> Value {
+    json!({
+        "interface": error.interface,
+        "object": error.object,
+        "code": error.code,
+        "message": error.message,
+    })
 }
 
 /// What `add_output` and `configure_output` answer, MCP's `outputs create` and `configure` too:
@@ -833,12 +1000,41 @@ mod tests {
             match read(&line) {
                 Ok(Asked::Read(read)) => assert_eq!(read.kind(), *kind),
                 Ok(Asked::Command(command)) => assert_eq!(command_kind(&command), *kind),
+                Ok(Asked::Subscribe(kinds)) => {
+                    assert_eq!((*kind, kinds), ("subscribe", None));
+                }
                 Ok(Asked::Unknown) => panic!("{kind} is read as a kind Yuna does not know"),
                 Err(unreadable) => {
                     assert_eq!(unreadable.reason, ErrorReason::MissingField, "{kind}");
                 }
             }
         }
+    }
+
+    /// A subscription asks every kind by default, or the kinds it names; none, a kind Yuna does
+    /// not know and MCP's own `program_exited` are refused as values out of their range.
+    #[test]
+    fn a_subscription_reads_the_kinds_it_names() {
+        assert_eq!(read(r#"{"kind":"subscribe"}"#), Ok(Asked::Subscribe(None)));
+        assert_eq!(
+            read(r#"{"kind":"subscribe","kinds":["window_opened","output_added"]}"#),
+            Ok(Asked::Subscribe(Some(vec![
+                Kind::WindowOpened,
+                Kind::OutputAdded
+            ])))
+        );
+        for line in [
+            r#"{"kind":"subscribe","kinds":[]}"#,
+            r#"{"kind":"subscribe","kinds":["window_frobnicated"]}"#,
+            r#"{"kind":"subscribe","kinds":["program_exited"]}"#,
+            r#"{"kind":"subscribe","kinds":"window_opened"}"#,
+        ] {
+            assert_eq!(reason_of(line), ErrorReason::InvalidValue, "{line}");
+        }
+        assert_eq!(
+            reason_of(r#"{"kind":"subscribe","after":3}"#),
+            ErrorReason::UnknownField
+        );
     }
 
     #[test]

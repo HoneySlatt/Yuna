@@ -6,6 +6,7 @@
     { "kind": "workspaces" },
     { "kind": "windows", "after": 12, "limit": 64, "app_id": "org.example.app", "pid": 4242 },
     { "kind": "focused" },
+    { "kind": "subscribe", "kinds": ["window_opened", "window_closed"] },
     { "kind": "focus_window", "window": 12 },
     { "kind": "focus", "direction": "left" },
     { "kind": "focus_output", "output": 1 },
@@ -48,6 +49,7 @@
   ],
   "minimal_requests": [
     { "kind": "windows" },
+    { "kind": "subscribe" },
     { "kind": "add_workspace", "name": "code" },
     { "kind": "move_window_to_workspace", "workspace": "code" },
     { "kind": "move_window_to_special", "special": "scratch" },
@@ -174,6 +176,175 @@
       }
     }
   },
+  "stream": [
+    {
+      "kind": "state",
+      "seq": 41,
+      "outputs": [
+        {
+          "id": 1,
+          "seat": 2,
+          "name": "HEADLESS-1",
+          "width": 3840,
+          "height": 2160,
+          "refresh_mhz": 240000,
+          "scale": 1.5,
+          "vrr": { "min": 48.0, "max": 240.0 },
+          "hdr": "PG32UCDM",
+          "logical": { "x": 0.0, "y": 0.0, "width": 2560.0, "height": 1440.0 }
+        }
+      ],
+      "workspaces": [
+        {
+          "output": 1,
+          "workspaces": [{ "id": 3, "name": "code", "shown": true, "windows": [12] }]
+        }
+      ],
+      "focused": 12,
+      "windows": [
+        {
+          "id": 12,
+          "seat": 2,
+          "shell": "xdg",
+          "app_id": "org.example.app",
+          "title": "Example",
+          "pid": 4242,
+          "output": 1,
+          "workspace_id": 3,
+          "workspace": "code",
+          "rect": { "x": 352.0, "y": 200.0, "width": 320.0, "height": 240.0 },
+          "place": { "x": 352.0, "y": 200.0, "width": 320.0, "height": 240.0 },
+          "motion_ends_ns": 1500000000,
+          "focused": true,
+          "floating": true,
+          "fullscreen": false,
+          "minimised": false,
+          "unresponsive": false
+        }
+      ],
+      "next": 12
+    },
+    {
+      "kind": "windows",
+      "windows": [
+        {
+          "id": 12,
+          "seat": 2,
+          "shell": "xdg",
+          "app_id": "org.example.app",
+          "title": "Example",
+          "pid": 4242,
+          "output": 1,
+          "workspace_id": 3,
+          "workspace": "code",
+          "rect": { "x": 352.0, "y": 200.0, "width": 320.0, "height": 240.0 },
+          "place": { "x": 352.0, "y": 200.0, "width": 320.0, "height": 240.0 },
+          "motion_ends_ns": 1500000000,
+          "focused": true,
+          "floating": true,
+          "fullscreen": false,
+          "minimised": false,
+          "unresponsive": false
+        }
+      ],
+      "next": 12
+    },
+    { "kind": "synced" },
+    { "kind": "missed", "count": 37 },
+    {
+      "seq": 42,
+      "time_ns": 1500000000,
+      "kind": "window_opened",
+      "window": 12,
+      "app_id": "org.example.app",
+      "title": "Example",
+      "pid": 4242,
+      "shell": "xdg"
+    },
+    { "seq": 42, "time_ns": 1500000000, "kind": "window_closed", "window": 12 },
+    {
+      "seq": 42,
+      "time_ns": 1500000000,
+      "kind": "window_changed",
+      "window": 12,
+      "title": "Example",
+      "app_id": "org.example.app"
+    },
+    {
+      "seq": 42,
+      "time_ns": 1500000000,
+      "kind": "window_placed",
+      "window": 12,
+      "output": 1,
+      "workspace_id": 3,
+      "workspace": "code",
+      "place": { "x": 352.0, "y": 200.0, "width": 320.0, "height": 240.0 }
+    },
+    {
+      "seq": 42,
+      "time_ns": 1500000000,
+      "kind": "window_state_changed",
+      "window": 12,
+      "floating": true,
+      "fullscreen": false,
+      "minimised": false
+    },
+    { "seq": 42, "time_ns": 1500000000, "kind": "window_unresponsive", "window": 12 },
+    { "seq": 42, "time_ns": 1500000000, "kind": "window_responsive", "window": 12 },
+    { "seq": 42, "time_ns": 1500000000, "kind": "focus", "window": 12 },
+    {
+      "seq": 42,
+      "time_ns": 1500000000,
+      "kind": "client_left",
+      "pid": 4242,
+      "program": null,
+      "reason": "protocol_error",
+      "error": {
+        "interface": "wl_subcompositor",
+        "object": 5,
+        "code": 0,
+        "message": "the surface has a role already"
+      }
+    },
+    { "seq": 42, "time_ns": 1500000000, "kind": "client_refused", "bound": 256, "refused": 3 },
+    {
+      "seq": 42,
+      "time_ns": 1500000000,
+      "kind": "output_added",
+      "output": 2,
+      "description": {
+        "id": 2,
+        "seat": 2,
+        "name": "HEADLESS-2",
+        "width": 1920,
+        "height": 1080,
+        "refresh_mhz": 144000,
+        "scale": 1.25,
+        "vrr": { "min": 48.0, "max": 144.0 },
+        "hdr": "PG32UCDM",
+        "logical": { "x": 2560.0, "y": 0.0, "width": 1536.0, "height": 864.0 }
+      }
+    },
+    { "seq": 42, "time_ns": 1500000000, "kind": "output_removed", "output": 2 },
+    {
+      "seq": 42,
+      "time_ns": 1500000000,
+      "kind": "output_changed",
+      "output": 2,
+      "description": {
+        "id": 2,
+        "seat": 2,
+        "name": "HEADLESS-2",
+        "width": 2560,
+        "height": 1440,
+        "refresh_mhz": 120000,
+        "scale": 1.5,
+        "vrr": { "min": 60.0, "max": 120.0 },
+        "hdr": "PG32UCDM",
+        "logical": { "x": 2560.0, "y": 0.0, "width": 1706.6666666666667, "height": 960.0 }
+      }
+    }
+  ],
   "refusals": [
     { "refused": { "reason": "unknown_seat", "seat": 3, "message": "no seat 3" } },
     { "refused": { "reason": "unknown_output", "output": 2, "message": "no output 2" } },

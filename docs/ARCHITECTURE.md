@@ -57,6 +57,10 @@ limits are in its code's documentation, linked from here; why each decision was 
   its X display. Nothing one seat does reaches another's focus or input.
 - The MCP `Server` owns the `Compositor`, the agents' programs, their logs, folder and homes, each
   seat's log of events and each seat's accessibility bus.
+- In `yuna --headless`, the IPC socket's `Server` ([`ipc/server.rs`](../crates/yuna/src/ipc/server.rs))
+  owns its socket, its connections and its seat's log of events; the program holds it beside the
+  `Compositor`, which it reaches between rounds through the `Compositor`'s interface
+  ([The IPC socket](#the-ipc-socket)).
 - Each X11 window manager owns its X11 connection and its view of X11's windows. It shares
   nothing with `State`: it talks to Yuna's loop through its channel of events and what Yuna owes
   it.
@@ -443,22 +447,30 @@ Hollow later ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-
 [`events.rs`](../crates/yuna/src/events.rs) is the one module that makes them.
 
 1. **Nothing is kept until someone watches** (`Compositor::watch_events`); then every window and
-   output there is, is marked, so that the first build tells them.
+   output there is, is marked, so that the first build tells them. Each watch is counted: `yuna
+   mcp`'s server watches from its start, the IPC socket's server in `yuna --headless` while a
+   connection subscribes. When the last watch ends (`Compositor::unwatch_events`), the marks and
+   what was told are dropped, and nothing is marked again until the next watch.
 2. **Marks at the change points.** Each place where a fact an event tells changes calls in with
    what changed, never a description: a window mapped or closed, its title or application id, its
    answers to pings; the arrangement, which compares each output's places before and after; a
    window shown on another output; a command that moves a window; a window floated, tiled, made
    fullscreen or minimised, by a command or its client; an output added, configured, moved or
    removed; at each change of the layout, the focus; a client that left, a connection refused.
-3. **The build** (`Compositor::take_events`), at each round's end in `yuna mcp`, turns the marks
-   into events, comparing each marked fact with what it last told: a title changed a thousand
+3. **The build** (`Compositor::take_events`), at each round's end in `yuna mcp`, and in `yuna
+   --headless` while the IPC socket watches, turns the marks into events, comparing each marked fact with what it last told: a title changed a thousand
    times in a round is one event, and a window opened and closed in one round is told both. It
    reads the marked windows alone; a window's place waits until no arrangement is pending. After
    a change of the layout it also reads the state of each window told fullscreen, which another
    window's operation may end, and of each told minimised that the layout no longer holds so,
    brought back by whoever focused it.
-4. **Each event names its seat.** The core keeps no queue per reader: MCP's log of each seat is the
-   bound ([The MCP server](#the-mcp-server)).
+4. **Each event names its seat.** The core keeps no queue per reader: the seat's log is the bound,
+   one type for MCP's `events` and the socket's subscribers
+   ([`ipc/log.rs`](../crates/yuna/src/ipc/log.rs)): its last 1,024 events, numbered per seat, each
+   written to JSON once as it is logged, an output added or changed carrying its description as
+   it was then. Each reader holds a cursor in it. MCP's server holds a log for each agent's seat
+   ([The MCP server](#the-mcp-server)); the IPC socket's server one for its seat, emptied when its
+   last subscriber leaves, its numbering kept ([The IPC socket](#the-ipc-socket)).
 
 The stream folds into the reads
 ([ADR-0182](adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)): a window
@@ -893,10 +905,12 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
 - **Events** ([`mcp/events.rs`](../crates/yuna/src/mcp/events.rs),
   [ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)). Each
   agent seat keeps a log of its last `MAX_EVENTS` events, numbered per seat, so that `missed` is
-  exact. At each round's end, and at each `events` call, the server records the events the
-  compositor built from its marks ([The compositor's events](#the-compositors-events)), a client
-  that left with the program kept for it, and the programs reaped. The cursor is the agent's: the
-  server keeps no state of a call.
+  exact: the log type the IPC socket's subscribers read too
+  ([`ipc/log.rs`](../crates/yuna/src/ipc/log.rs)), each event written to JSON once, which
+  `events` gives as it is. At each round's end, and at each `events` call, the server records the
+  events the compositor built from its marks ([The compositor's events](#the-compositors-events)),
+  an output added or changed with its description, a client that left with the program kept for
+  it, and the programs reaped. The cursor is the agent's: the server keeps no state of a call.
 - **Frames** ([`mcp/frames.rs`](../crates/yuna/src/mcp/frames.rs)). `frames` reads an output's
   frames after the agent's cursor from its seat's record ([A frame](#a-frame)), with the inputs
   and commits they cover, `MAX_FRAMES_PER_REPLY` frames and `MAX_RECORDS_PER_REPLY` records each
@@ -985,13 +999,48 @@ gives the call and its bounds; `bus.rs` the bus's start; `registry.rs` the regis
 - **Its file** is made once the Wayland socket is bound: the Yuna that holds `wayland-N.lock`
   removes a socket a killed Yuna left at `yuna-N`, and leaves any other file there, refusing to
   start. It is removed when Yuna stops, and left by a panic, for the next Yuna.
+- **Subscriptions**
+  ([ADR-0182](adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)). A
+  connection that sends `subscribe`, with the kinds it wants or none, becomes one-way: nothing more
+  of it is read or answered. The first subscriber has the compositor watch its events; the build
+  that then tells every window is dropped, no subscriber having a cursor before it. Each round's
+  end, `Server::serve` logs the round's events in its seat's log
+  ([`ipc/log.rs`](../crates/yuna/src/ipc/log.rs), the log type MCP's `events` reads too, 1,024
+  events numbered per seat), each written to JSON once, an output added or changed described as
+  it is then, and sends each subscriber, one message at a time as its socket drains:
+  1. `state`, once no arrangement is pending, right after a round's events were logged: the
+     outputs, the workspaces, the focus, the first page of windows and its `next`, and `seq`, the
+     log's position;
+  2. the further pages of windows, one a round at most, each read as it is sent, once no
+     arrangement is pending;
+  3. `synced`;
+  4. the events after `seq` of the kinds it asked, each the JSON the log wrote, serialised as a
+     line when it is queued, but those of a window a later page listed that were logged before
+     that page was read: a window of the state is never told opened.
+
+  The state and its pages wait for the arrangement pending because a window's description then
+  mixes its workspace as the layout holds it already with its output and place as last arranged,
+  and no event tells a place meanwhile: a window moved and moved back before the arrangement,
+  all else as it was, is told nothing, and a page read in between would keep where it went
+  (`a_page_waits_for_the_arrangement_pending`).
+
+  A subscriber whose cursor the log dropped is sent `missed` with the exact count once its socket
+  drains, then the state again. It is never closed for being slow: while it does not read,
+  nothing is built for it, and it holds one message beyond its socket's buffer at most. Its read
+  source stays to see its peer hang up, until the peer sends more or ends its input; a peer gone
+  then is found when a write fails. When the last subscriber leaves, the server ends its watch,
+  and nothing is marked or built, and empties its log, its numbering kept: no cursor reads it any
+  more, a new subscriber's starting at its state. The stream folds into the reads, but for the workspaces that
+  hold no window and which one is shown, which no event tells: the oracle on the wire,
+  `tests/headless/socket/subscription.rs`, checks the rest after each step, written and random.
 - **`yuna msg`** ([`msg.rs`](../crates/yuna/src/msg.rs)) finds the socket by `YUNA_SOCKET`,
   else beside `WAYLAND_DISPLAY`'s `wayland-N`, and guesses none. It asks on one connection, pages
   `windows` by each page's `next`, and when Yuna does not know a request, or its reply cannot be
-  read, asks `version` and says whose protocol is the older.
-- **Not yet**: the events, `subscribe`
-  ([ADR-0182](adr/0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md)); a
-  socket for `yuna mcp`'s seats, at M2.12.
+  read, asks `version` and says whose protocol is the older. `subscribe` prints a subscription's
+  messages, a line each; `wait-window` subscribes to the windows' events and answers once a
+  window of an application id or a process is in the state, its pages or opens, within its
+  timeout when given, which bounds the whole wait, each read given what is left of it.
+- **Not yet**: a socket for `yuna mcp`'s seats, at M2.12.
 
 ## The program
 

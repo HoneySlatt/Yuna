@@ -318,8 +318,9 @@ pub fn definitions() -> Value {
                 since the seat's last client_refused; told at the first refusal, then at the \
                 first a second or more after the last told: the refusals after the last told \
                 wait for such a refusal, and are not told if none comes); \
-                output_added, \
-                output_removed, output_changed (output). With after, a seq of the seat's or a \
+                output_added and output_changed (output, description: the output as outputs \
+                gives it when the event was recorded, null if it was gone); output_removed \
+                (output). With after, a seq of the seat's or a \
                 reply's next, gives the events after it, only kinds when given, at most 256 a \
                 reply; an after past the seat's newest event is refused. next is the cursor to \
                 give next, the seat's newest event when no more wait, and missed how many \
