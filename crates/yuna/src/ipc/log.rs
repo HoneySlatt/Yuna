@@ -37,8 +37,8 @@
 //! `output_added` 288; a workspace's event, not counted, its name, as a `window_placed`. A
 //! `window_opened` with both texts at the cut holds 1 KB, and 2.2 KB read;
 //! 7.3 KB read at the very worst, its texts all control characters. A seat's log of
-//! [`MAX_EVENTS`] holds 192 KiB of ring once full, some 7.7 MB at the very worst, every event read,
-//! about 0.4 MB in practice, 0.2 MB unread. A subscriber holds one message beyond its socket's
+//! [`MAX_EVENTS`] holds 192 KiB of ring from its first event, some 7.7 MB at the very worst, every
+//! event read, about 0.4 MB in practice, 0.2 MB unread. A subscriber holds one message beyond its socket's
 //! buffer.
 
 use std::cell::OnceCell;
@@ -293,9 +293,14 @@ impl SeatEvents {
     }
 
     /// Keeps `event`, numbered [`SeatEvents::next_seq`], and drops the oldest past
-    /// [`MAX_EVENTS`].
+    /// [`MAX_EVENTS`]. The ring takes its whole size at its first event, so that it never grows
+    /// while Yuna serves: grown by doubling as it filled, it held 12 KB more every few rounds of
+    /// parity's `motion`, a growth a frame that no frame costs.
     fn keep(&mut self, event: LoggedEvent) {
         self.last_seq = event.seq;
+        if self.kept.capacity() < MAX_EVENTS {
+            self.kept.reserve_exact(MAX_EVENTS - self.kept.len());
+        }
         // The oldest goes first, so that the ring never grows past its bound.
         if self.kept.len() >= MAX_EVENTS && self.kept.pop_front().is_some() {
             self.dropped += 1;
@@ -581,6 +586,21 @@ mod tests {
             log.seats[&SEAT].kept.capacity() < 2 * MAX_EVENTS,
             "the ring drops its oldest before it grows past its bound"
         );
+    }
+
+    /// A seat's ring takes its whole size at its first event and never grows after it: parity's
+    /// `motion` counts a ring that doubles as it fills as heap growth a frame.
+    #[test]
+    fn a_seats_ring_takes_its_size_at_its_first_event() {
+        let mut log = EventLog::default();
+        log.add_seat(SEAT);
+        record_focus(&mut log, SEAT, 0);
+        let first = log.seats[&SEAT].kept.capacity();
+        assert!(first >= MAX_EVENTS, "{first}");
+        for n in 0..3 * MAX_EVENTS {
+            record_focus(&mut log, SEAT, n as u64);
+        }
+        assert_eq!(log.seats[&SEAT].kept.capacity(), first, "it never grew");
     }
 
     /// A log whose events are forgotten, its readers gone, numbers on from its newest, and tells
