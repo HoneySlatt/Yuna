@@ -847,6 +847,21 @@ fn a_hidden_window_is_suspended_and_called_once_a_second() {
     assert!(shown.states.contains(&State::Activated));
 }
 
+/// A new toplevel is told, before its first configure, what Yuna does for it: fullscreen and
+/// maximise, not minimise nor a window menu (ADR-0173).
+#[test]
+fn a_new_window_is_told_yuna_fullscreens_and_maximises() {
+    let mut compositor = manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    let w = client.open_window(&mut compositor);
+    let window = client.window(w);
+    assert!(!window.configures.is_empty());
+    // xdg-shell's values: maximize 2, fullscreen 3.
+    let mut listed = window.wm_capabilities.first().cloned().expect("a list");
+    listed.sort_unstable();
+    assert_eq!(listed, vec![2, 3]);
+}
+
 /// Story 7a: a client that commits a size other than the one asked is drawn at its own size
 /// (ADR-0026): 600 × 400 logical units are 900 × 600 pixels at scale 1.5, and the background
 /// starts at the next pixel.

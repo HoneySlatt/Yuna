@@ -105,6 +105,8 @@ pub struct Window {
     /// The registry names of the outputs its surface is on, from `wl_surface.enter` and
     /// `leave`, in the order it entered them.
     pub on_outputs: Vec<u32>,
+    /// Each `xdg_toplevel.wm_capabilities` list, its values in the order sent.
+    pub wm_capabilities: Vec<Vec<u32>>,
 }
 
 /// A subsurface of a window, its role object, and what it received: its `wl_surface.enter`
@@ -427,6 +429,7 @@ impl Client {
             preferred_scales: Vec::new(),
             preferred_buffer_scales: Vec::new(),
             on_outputs: Vec::new(),
+            wm_capabilities: Vec::new(),
         });
         index
     }
@@ -826,6 +829,16 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let xdg_toplevel::Event::WmCapabilities { capabilities } = event {
+            let values = capabilities
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|bytes| u32::from_ne_bytes(*bytes))
+                .collect();
+            state.windows[*index].wm_capabilities.push(values);
+            return;
+        }
         if let xdg_toplevel::Event::Configure {
             width,
             height,

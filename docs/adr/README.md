@@ -191,3 +191,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0168](0168-yuna-minimises-a-window-out-of-the-layout-silent-back-in-its-place.md) | Yuna minimises: a window out of the layout, silent, back in its place | Accepted; supersedes in part 0064 |
 | [0169](0169-floating-an-agents-seat-whose-windows-float-at-their-own-size.md) | `--floating`: an agent's seat whose windows float at their own size | Accepted |
 | [0170](0170-a-command-interface-for-programs-an-ipc-socket-and-yuna-msg.md) | A command interface for programs: an IPC socket and `yuna msg` | Accepted |
+| [0173](0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md) | The window manager's capabilities: fullscreen and maximise, not yet minimise | Accepted |

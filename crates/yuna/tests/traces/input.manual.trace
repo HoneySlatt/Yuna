@@ -207,12 +207,12 @@ xdg_surface#2 = xdg_wm_base#1.get_xdg_surface
   <- configure(serial)
 xdg_toplevel#1 = xdg_surface#1.get_toplevel
   <- configure_bounds(0, 0), before xdg_surface#1.configure[1]
-  <- wm_capabilities([1, 2, 3, 4]), before xdg_surface#1.configure[1]
+  <- wm_capabilities([2, 3]), before xdg_surface#1.configure[1]
   <- configure(936, 1048, [5, 6, 7, 8]), before xdg_surface#1.configure[1]
   <- configure(936, 1048, [4, 5, 6, 7, 8]), before xdg_surface#1.configure[2]
 xdg_toplevel#2 = xdg_surface#2.get_toplevel
   <- configure_bounds(0, 0), before xdg_surface#2.configure[1]
-  <- wm_capabilities([1, 2, 3, 4]), before xdg_surface#2.configure[1]
+  <- wm_capabilities([2, 3]), before xdg_surface#2.configure[1]
   <- configure(936, 1048, [5, 6, 7, 8]), before xdg_surface#2.configure[1]
   <- configure(936, 1048, [4, 5, 6, 7, 8]), before xdg_surface#2.configure[2]
   <- configure(936, 1048, [5, 6, 7, 8]), before xdg_surface#2.configure[3]

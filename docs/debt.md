@@ -668,6 +668,12 @@ Yuna's code were not traced.
 - **wlr-virtual-pointer.** Its events reach the client without the virtual pointer's `frame`
   (`VirtualPointerV1Test.if_frame_is_not_sent_client_sees_no_events`). Paid at M2.12 (seats and
   input).
+- **`wm_capabilities`.** `XdgToplevelStableTest.wm_capabilities_are_sent` fails, with all four
+  capabilities listed as with fullscreen and maximise alone from M2.6b
+  ([ADR-0173](adr/0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md)):
+  its client, bound at version 5, is never sent the list, which goes out with a toplevel's first
+  configure. Why was not looked into, on a machine too loaded for WLCS to start its tests in
+  time. Paid at M2.13 (xdg-shell).
 
 **The module and its runner.**
 

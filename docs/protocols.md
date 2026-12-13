@@ -28,7 +28,7 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
 | presentation-time | `wp_presentation` | Offered, every client | Mesa's Vulkan WSI, mpv, Aerith, SlimeEngine | Y | Y2 | Y2 |
 | tablet-v2 | — | Planned, 2c ([ADR-0061](adr/0061-yunas-uses.md)) | The owner's tablet | Y | Y2 | Y1 |
 | viewporter | `wp_viewporter` | Offered, every client | Aerith | Y | Y1 | Y1 |
-| xdg-shell | `xdg_wm_base` | Offered, v7, every client | Every application | Y | Y6 | Y7 |
+| xdg-shell | `xdg_wm_base` | Offered, v7, every client; its windows told Yuna fullscreens and maximises them, not yet that it minimises them ([ADR-0173](adr/0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md)) | Every application | Y | Y6 | Y7 |
 | alpha-modifier-v1 | — | Not decided: no application needs it | — | N | Y1 | Y1 |
 | color-management-v1 | `wp_color_manager_v1` | Offered, v3, every client | Mesa's Vulkan WSI, Wine, Chromium, Firefox, mpv, Aerith | N | Y2 | Y3c |
 | color-representation-v1 | — | Planned, Stage 5 | Firefox's YUV video | N | Y1 | N |

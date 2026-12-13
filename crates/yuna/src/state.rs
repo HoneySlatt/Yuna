@@ -37,6 +37,7 @@ use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::text_input::TextInputManagerState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
+use wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities;
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason, GlobalId, ObjectId};
 use wayland_server::protocol::wl_buffer::WlBuffer;
 use wayland_server::protocol::wl_surface::WlSurface;
@@ -262,7 +263,12 @@ impl State {
             pidfd_refusal_warned: false,
             // Version 6, so that surfaces are told their preferred buffer scale (`scale.rs`).
             compositor_state: CompositorState::new_v6::<State>(dh),
-            xdg_shell_state: XdgShellState::new::<State>(dh),
+            // What Yuna does for every toplevel, which clients show controls for: not minimising,
+            // until the shell shows the minimised windows (ADR-0173).
+            xdg_shell_state: XdgShellState::new_with_capabilities::<State>(
+                dh,
+                [WmCapabilities::Fullscreen, WmCapabilities::Maximize],
+            ),
             _xdg_decoration_state: XdgDecorationState::new::<State>(dh),
             shm_state: ShmState::new::<State>(dh, Vec::new()),
             seat_state,
