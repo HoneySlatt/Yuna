@@ -820,13 +820,15 @@ fn a_missing_init_and_one_of_another_build_are_refused_with_their_reason() {
     assert!(message.contains("yuna-init 0.0.0, protocol 0"), "{message}");
 }
 
-/// A script that stands for `yuna-init`, its body after `#!/bin/sh`, in a folder of `name`'s
-/// under cargo's folder for the tests' files.
+/// A script that stands for `yuna-init`, its body after `#!/usr/bin/env bash`, in a folder of
+/// `name`'s under cargo's folder for the tests' files.
 fn write_script(name: &str, body: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     fs::create_dir_all(&folder).expect("its folder");
     let script = folder.join("yuna-init");
-    fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("the script");
+    // Bash, not `sh`: a fake init redirects the socket, a descriptor above 9, which dash, the `sh`
+    // of Debian and Ubuntu, refuses ("Bad fd number").
+    fs::write(&script, format!("#!/usr/bin/env bash\n{body}\n")).expect("the script");
     fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .expect("executable");
     script
