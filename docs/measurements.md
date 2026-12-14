@@ -4,6 +4,34 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.7a — The scene's core, alone (2026-12-14)
+
+Counts alone, which no load moves: no time was measured; the timed latch waits for the owner's
+go ([ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)).
+On the Steam Deck (4 cores, 16 GiB), standing in for the desktop.
+
+- **The scene's memory at ADR-0188's bounds**, DHAT's peak of the heap (`At t-gmax`), a release
+  build of `crates/yuna-scene/examples/bounds.rs` at the commit that adds it:
+  `valgrind --tool=dhat target/release/examples/bounds <part>`.
+
+  | Part | Peak | ADR-0188's estimate |
+  |---|---|---|
+  | `empty`: the root alone | 8.6 KB | |
+  | `desktop`: 150 windows of a group, a surface and a subsurface, one 4K view at 1.5, one list | 0.64 MB | a few hundred KiB |
+  | `nodes`: 65,536 clients' nodes and Yuna's 4,096, each surface with a buffer | 38.0 MB | about 11 MiB |
+  | `one-view`: `nodes`, and a view with two lists of 16,384 entries out, its ages full | 87.4 MB | |
+  | `views`: `nodes`, and 16 such views | 407.2 MB | about 96 MiB |
+
+  The peaks hold the caller's batch of 69,632 operations (7 MB) and the batch's check's scratch
+  (5 MB). A full list takes about 10 MB in the vectors the latch fills, about 640 bytes an entry,
+  where ADR-0188 estimated 2 MiB at 128 bytes an entry. The usual desktop stays at a few hundred KB, within the quality bar's 0.0063
+  MiB a window; at every bound together the scene takes about a tenth of the lowest tier's 4 GiB.
+- **The held captures** of today's placement at 1.25 and 1.5: the six PNGs came out
+  byte-identical over seven rewrites, with llvmpipe's default threads and with 0, 1 and 4.
+- **The reference rasteriser's property test** reached, in 256 cases, 64 runs on a 160 × 90 view,
+  131 with two frames in flight, 641 lists returned out of order, 1,090 ages at their 32
+  rectangles, 84 nodes made inert, and 23 entries a billion pixels or more across; with
+  `PROPTEST_CASES=2000` in release, all passed.
 ## M2.18d — The buses at rest with every toolkit (2026-12-14)
 
 The rest budget of [ADR-0190](adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)
