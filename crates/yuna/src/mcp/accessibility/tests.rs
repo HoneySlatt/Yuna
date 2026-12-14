@@ -1170,9 +1170,12 @@ fn a_program_that_leaves_has_its_calls_answered_by_the_bus() {
     assert!(took < APP_DEADLINE, "{took:?}");
     let status = &statuses(&bus.answers[0])[0];
     assert!(status.starts_with("failed: "), "{status}");
-    assert_eq!(calls_waiting(&bus), 0);
-    let flights = &bus.accessibility.buses.accessibility[&bus.seat].flights;
-    assert_eq!((flights.in_flight(), flights.stuck()), (0, 0));
+    // The walk may end at the daemon's first error, the others still on their way: each comes,
+    // and nothing stays counted.
+    bus.run_until("every call answered by the bus", &mut [], |bus, _| {
+        let flights = &bus.accessibility.buses.accessibility[&bus.seat].flights;
+        calls_waiting(bus) == 0 && (flights.in_flight(), flights.stuck()) == (0, 0)
+    });
 }
 
 /// A seat whose session bus's socket would pass a Unix socket's address, its accessibility bus's
