@@ -13,10 +13,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   design on 2026-11-19 (ADR-0133 to ADR-0141).
 - **Done**: M2.1 to M2.5 (2026-11-21 to 2026-12-12); M2.6 on 2026-12-13 (ADR-0161 to ADR-0167);
   M2.6b, M2.6c, M2.18a on 2026-12-13 (ADR-0168, 0169, 0180 to 0185, 0174 to 0177); M2.18b, M2.18c,
-  M2.18d on 2026-12-14 (0178, 0179, 0190, 0195 to 0197).
+  M2.18d, M2.7a on 2026-12-14 (0178, 0179, 0186 to 0190, 0193 to 0197).
   Waiting for the owner's go: the timed parity runs of M2.4b to M2.6c, `events_look`'s release
-  figures, M2.6's worst cases at the bounds, and the namespace's cost at a seat's first `spawn`.
-- **Next: M2.7a**, designed on 2026-12-14.
+  figures, M2.6's worst cases at the bounds, the namespace's cost at a seat's first `spawn`, and
+  the latch's time at 1,500 drawn windows (ADR-0189, [debt](debt.md#the-scene)).
+- **Next: M2.7b**.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -78,15 +79,13 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   events, commands. *Done when* a story of SlimeEngine's `resized` passes through `yuna msg`, and
   uwui's and Pluto's queries through `yuna msg --json`. SlimeEngine's own `resized` is pinned
   once its session rewrites it.
-- **M2.7a The scene's core, alone.**
-  [ADR-0186](adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md) to
-  [ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md):
-  `Scale` in 120ths and the spaces' types in `yuna-types`, each moved in its own commit;
-  `yuna-colour`; `yuna-scene`: nodes, batches and their refusal, output views, latches, recycled
-  lists, damage per entry and per age, occlusion, ordered groups; held captures at 1.25 and 1.5.
-  *Done when* each is a test, a property test against a reference rasteriser passes, and the
-  latch is counted at 15, 150 and 1,500 drawn windows and 10,000 on one strip, a warm latch
-  allocating nothing.
+- **M2.7a The scene's core, alone.** Done: `Scale` in 120ths and the spaces' types in
+  `yuna-types`; `yuna-colour`; `yuna-scene`; held captures at 1.25 and 1.5; the latch counted in
+  CI ([ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md),
+  [ADR-0194](adr/0194-the-latchs-counts-the-whole-case-in-instructions-the-latch-alone-in-allocations.md)).
+  *Done when* each is a test, a property test against a reference rasteriser passes, and the latch
+  is counted at 15, 150 and 1,500 drawn windows and 10,000 on one strip, a warm latch allocating
+  nothing.
 - **M2.7b Captures, snapshots and the lock.** The rest of
   [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md): captures and their
   filters, the cursor, a copy of the output's image; views rooted at a window; snapshots, their
@@ -145,7 +144,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6c, M2.18a to M2.18d done; M2.7a next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.7a, M2.18a to M2.18d done; M2.7b next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

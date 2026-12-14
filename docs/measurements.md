@@ -11,21 +11,42 @@ go ([ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-ti
 On the Steam Deck (4 cores, 16 GiB), standing in for the desktop.
 
 - **The scene's memory at ADR-0188's bounds**, DHAT's peak of the heap (`At t-gmax`), a release
-  build of `crates/yuna-scene/examples/bounds.rs` at the commit that adds it:
+  build of `crates/yuna-scene/examples/bounds.rs` at the commit that counts the latch's whole case:
   `valgrind --tool=dhat target/release/examples/bounds <part>`.
 
   | Part | Peak | ADR-0188's estimate |
   |---|---|---|
   | `empty`: the root alone | 8.6 KB | |
   | `desktop`: 150 windows of a group, a surface and a subsurface, one 4K view at 1.5, one list | 0.64 MB | a few hundred KiB |
-  | `nodes`: 65,536 clients' nodes and Yuna's 4,096, each surface with a buffer | 38.0 MB | about 11 MiB |
-  | `one-view`: `nodes`, and a view with two lists of 16,384 entries out, its ages full | 87.4 MB | |
-  | `views`: `nodes`, and 16 such views | 407.2 MB | about 96 MiB |
+  | `nodes`: 65,536 clients' nodes and Yuna's 4,096, each surface with a buffer | 38.3 MB | about 11 MiB |
+  | `one-view`: `nodes`, and a view with two lists of 16,384 entries out, its ages full | 88.6 MB | |
+  | `views`: `nodes`, and 16 such views | 416.1 MB | about 96 MiB |
 
   The peaks hold the caller's batch of 69,632 operations (7 MB) and the batch's check's scratch
   (5 MB). A full list takes about 10 MB in the vectors the latch fills, about 640 bytes an entry,
-  where ADR-0188 estimated 2 MiB at 128 bytes an entry. The usual desktop stays at a few hundred KB, within the quality bar's 0.0063
-  MiB a window; at every bound together the scene takes about a tenth of the lowest tier's 4 GiB.
+  where ADR-0188 estimated 2 MiB at 128 bytes an entry. The usual desktop stays at a few hundred
+  KB, within the quality bar's 0.0063 MiB a window; at every bound together the scene takes about
+  a tenth of the lowest tier's 4 GiB. Before the latch's rewrite below: 38.0, 87.4 and 407.2 MB.
+- **The latch's instructions**, a repeat of each case of `crates/yuna-scene/examples/latch.rs`,
+  the whole case counted (the batch written and applied, the latch, the list's return;
+  [ADR-0194](adr/0194-the-latchs-counts-the-whole-case-in-instructions-the-latch-alone-in-allocations.md)),
+  by the parity script's callgrind runs at 20 and 40 repeats. Before: the scene as first built;
+  after: its rewrite (`2546e2a`). No case allocates in its latch or its return.
+
+  | Case | 15 windows | 150 | 1,500 | strip of 10,000 |
+  |---|---:|---:|---:|---:|
+  | nothing changed | 115 → 115 | 115 → 115 | 115 → 115 | 115 → 115 |
+  | one surface committed | 60,986 → 42,581 | 734,421 → 301,012 | 8,762,387 → 2,888,156 | 130,604 → 45,857 |
+  | the camera moved | 201,421 → 67,139 | 17,215,728 → 859,894 | 177,940,160 → 6,372,914 | 310,592 → 60,600 |
+  | a window opened, one closed | 151,602 → 68,568 | 554,309 → 320,999 | 4,515,134 → 2,820,399 | 531,650 → 77,908 |
+  | a column of three resized | 74,904 → 46,472 | 767,830 → 304,958 | 8,795,752 → 2,892,132 | 144,908 → 49,736 |
+  | 1,500 overlapping opaque windows | 45,735 → 29,233 | 431,244 → 268,885 | 4,326,325 → 2,668,315 | 4,384,779 → 2,674,831 |
+  | a list returned | 53,394 → 34,994 | 726,842 → 293,446 | 8,754,808 → 2,880,557 | 123,018 → 38,282 |
+
+  ADR-0189's strip check, the strip over the scene of 15, whole case: 0.90 to 1.14 after; 2.14,
+  3.51 and 2.30 before, on `commit`, `open-close` and `return`. Not in proportion to what
+  changed: a latch walks every node its view shows ([debt](debt.md#the-scene)). Its time at 1,500
+  drawn windows, against ADR-0133's 417 µs, waits for the owner's go.
 - **The held captures** of today's placement at 1.25 and 1.5: the six PNGs came out
   byte-identical over seven rewrites, with llvmpipe's default threads and with 0, 1 and 4.
 - **The reference rasteriser's property test** reached, in 256 cases, 64 runs on a 160 × 90 view,
