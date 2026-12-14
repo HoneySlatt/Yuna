@@ -28,16 +28,10 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use yuna_types::{OutputId, WindowId};
+use yuna_types::{FrameId, OutputId, WindowId};
 
 use crate::output::RefreshAt;
 use crate::rest::Causes;
-
-/// A frame's identity: an opaque number it takes when its output's refresh is first armed, and
-/// keeps when that refresh is aimed again. No two frames of one compositor share one; it tells
-/// neither their order nor their count. At Stage 2b it goes into the KMS commit's user data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FrameId(pub u64);
 
 /// How many inputs a seat keeps: a quarter of a second of an 8,000 Hz pointer, eight seconds of
 /// 256 MCP calls a second.

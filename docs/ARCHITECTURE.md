@@ -90,7 +90,7 @@ One Cargo workspace; its crates live in `crates/`.
 
 | Crate | What it is | Depends on |
 |---|---|---|
-| `yuna-types` | the shared vocabulary: the ids, `Direction`, `Tiling`, `PixelRect`, the logical geometry (`Point`, `Size`, `Rect`, `EPSILON`) and `WindowShell` ([ADR-0157](adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)); an output's `Scale` in 120ths and its snapping to the pixel grid ([ADR-0187](adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)); level 0 of the map in [ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | nothing |
+| `yuna-types` | the shared vocabulary: the ids, `Direction`, `Tiling`, `PixelRect`, the logical geometry (`Point`, `Size`, `Rect`, `EPSILON`) and `WindowShell` ([ADR-0157](adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)); an output's `Scale` in 120ths and its snapping to the pixel grid, and `FrameId` ([ADR-0187](adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)); level 0 of the map in [ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | nothing |
 | `yuna-ipc` | the commands a caller asks of the compositor, why one is refused ([ADR-0146](adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md)), and the events it tells ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)) | `yuna-types` |
 | `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |

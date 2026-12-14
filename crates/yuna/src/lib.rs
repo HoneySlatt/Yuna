@@ -79,8 +79,8 @@ pub use compositor::{
 #[doc(hidden)]
 pub use compositor::{ClientKey, Waker};
 pub use frame_record::{
-    CommitRecord, FrameId, FrameOutcome, FramePage, FrameRecord, InputDevice, InputKind,
-    InputRecord, KEPT_COMMITS, KEPT_FRAMES, KEPT_INPUTS, PageLimits,
+    CommitRecord, FrameOutcome, FramePage, FrameRecord, InputDevice, InputKind, InputRecord,
+    KEPT_COMMITS, KEPT_FRAMES, KEPT_INPUTS, PageLimits,
 };
 pub use frames::HIDDEN_FRAME_INTERVAL;
 pub use input::{

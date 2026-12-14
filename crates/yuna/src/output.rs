@@ -21,7 +21,7 @@ use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_ipc::Refusal;
 use yuna_layout::{OutputConfig, Placed};
 use yuna_motion::{Change, Drawn};
-use yuna_types::{OutputId, Point, Rect, SeatId, WindowId};
+use yuna_types::{FrameId, OutputId, Point, Rect, SeatId, WindowId};
 
 use crate::Error;
 use crate::capture::Failure;
@@ -30,7 +30,6 @@ use crate::colour::Record;
 use crate::colour::description::{Monitor, PG32UCDM, sdr_description};
 use crate::command::refusal;
 use crate::compositor::OutputDescription;
-use crate::frame_record::FrameId;
 use crate::frames::{Drawings, FailedDrawings};
 use crate::state::State;
 use crate::vrr::Panel;

@@ -88,12 +88,12 @@ use wayland_server::Resource;
 use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_layout::Placed;
 use yuna_motion::{Change, Drawn};
-use yuna_types::{OutputId, SeatId, WindowId};
+use yuna_types::{FrameId, OutputId, SeatId, WindowId};
 
 use crate::capture::Failure;
 use crate::clock::Deadline;
 use crate::command::refusal;
-use crate::frame_record::{FrameId, FrameOutcome, FrameRecord};
+use crate::frame_record::{FrameOutcome, FrameRecord};
 use crate::output::{RefreshAt, VirtualOutput};
 use crate::popups::window_surface_trees;
 use crate::render;

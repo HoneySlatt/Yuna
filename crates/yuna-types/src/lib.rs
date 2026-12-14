@@ -1,6 +1,7 @@
 //! Yuna's shared vocabulary: the ids of what the compositor names, the directions and tilings a
 //! caller asks for, the logical geometry (`Point`, `Size`, `Rect` and `EPSILON`), an output's
-//! scale in 120ths, the shell behind a window, and a region of an output's pixels.
+//! scale in 120ths, a frame's identity, the shell behind a window, and a region of an output's
+//! pixels.
 //!
 //! This crate is level 0 of the crate map
 //! ([ADR-0082](../../../docs/adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)'s
@@ -24,7 +25,7 @@
 //! ([ADR-0157](../../../docs/adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)
 //! brought the geometry and `WindowShell`;
 //! [ADR-0187](../../../docs/adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)
-//! the scale in 120ths). The rest of level 0 (coordinate spaces, transforms, time values, dma-buf
+//! the scale in 120ths and `FrameId`). The rest of level 0 (coordinate spaces, transforms, time values, dma-buf
 //! descriptors) comes with the code that needs it. No crate re-exports these types: each names `yuna_types` itself.
 
 #![forbid(unsafe_code)]
@@ -74,6 +75,14 @@ pub struct WorkspaceId(pub u64);
 /// tiling changes to dwindle and back gets new columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ColumnId(pub NonZeroU64);
+
+/// A frame's identity: an opaque number it takes when its output's refresh is first armed, and
+/// keeps when that refresh is aimed again. No two frames of one compositor share one; it tells
+/// neither their order nor their count. The core's record of frames, the scene's render lists and
+/// the renderer name it; at Stage 2b it goes into the KMS commit's user data
+/// ([ADR-0155](../../../docs/adr/0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameId(pub u64);
 
 /// A direction on screen. Workspaces of an output are stacked vertically: up is the previous one,
 /// down the next.
