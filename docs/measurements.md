@@ -4,6 +4,36 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.7b — Captures, the lock and cursors in the scene (2026-12-14)
+
+Counts alone, which no load moves: no time was measured; the latch's timed run still waits for
+the owner's go ([ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)).
+On the Steam Deck (4 cores, 16 GiB).
+
+- **The latch's instructions**, a repeat of each case of `crates/yuna-scene/examples/latch.rs`,
+  the whole case counted as the parity script counts it (callgrind at 40 and 20 repeats, the
+  difference over 20, `latch::uncounted` toggled off), release builds of `6b94d5c` (before: the
+  API of M2.7b with no behaviour) and of M2.7b's code. Every case gave the same digests before
+  and after: both did the same work. An output's walk reads no mark and no lock below its root.
+
+  | Case | 15 windows | 150 | 1,500 | strip of 10,000 |
+  |---|---:|---:|---:|---:|
+  | nothing changed | 116 → 119 | 116 → 119 | 116 → 119 | 116 → 119 |
+  | one surface committed | 48,945 → 48,600 | 373,526 → 369,131 | 3,622,158 → 3,577,263 | 52,529 → 52,165 |
+  | the camera moved | 75,179 → 74,887 | 934,628 → 930,826 | 7,148,904 → 7,110,002 | 68,951 → 68,632 |
+  | a window opened, one closed | 78,020 → 77,627 | 397,087 → 392,665 | 3,562,004 → 3,517,056 | 88,065 → 87,639 |
+  | a column of three resized | 54,329 → 53,949 | 378,910 → 374,481 | 3,627,663 → 3,582,733 | 57,885 → 57,463 |
+  | 1,500 overlapping opaque windows | 37,153 → 36,793 | 345,925 → 341,515 | 3,436,567 → 3,391,657 | 3,444,639 → 3,399,729 |
+  | a list returned | 42,962 → 42,622 | 367,563 → 363,161 | 3,616,172 → 3,571,270 | 46,557 → 46,186 |
+
+  0.4 to 1.3 % fewer, from a transform's composition inlined into each entry's emission; the walk
+  itself costs 2 instructions a latch more. "Nothing changed" costs 3 more, in the latch's early
+  return, under the parity job's floor of 100.
+- **The reference rasteriser's property test**, extended with never-captured and cursor marks, the
+  lock, and a capture beside the output, copying it: with `PROPTEST_CASES=2000` in release, all
+  passed, reaching 11,759 capture lists, 2,537 blanks, 2,904 lists latched locked and 8,072 copies
+  whose image was compared with the output's frame it names.
+
 ## M2.7a — The scene's core, alone (2026-12-14)
 
 Counts alone, which no load moves: no time was measured; the timed latch waits for the owner's

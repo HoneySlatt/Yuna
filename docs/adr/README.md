@@ -219,3 +219,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0196](0196-accessibility-chromium-woken-once-at-its-embedding.md) | Accessibility: Chromium woken once, at its embedding, its root asked | Accepted; supersedes in part 0190 |
 | [0197](0197-accessibilitys-waits-a-node-placed-or-never-placeable.md) | Accessibility's waits: a node placed, or one never placeable | Accepted |
 | [0198](0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md) | Snapshots and previews: previews live, snapshots bounded in screens, images the renderer's | Accepted; supersedes in part 0082 and 0133 |
+| [0199](0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md) | Captures and the lock in the scene: marks, a filter, a copy and the root's own space | Accepted |

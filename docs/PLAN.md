@@ -13,11 +13,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   design on 2026-11-19 (ADR-0133 to ADR-0141).
 - **Done**: M2.1 to M2.5 (2026-11-21 to 2026-12-12); M2.6 on 2026-12-13 (ADR-0161 to ADR-0167);
   M2.6b, M2.6c, M2.18a on 2026-12-13 (ADR-0168, 0169, 0180 to 0185, 0174 to 0177); M2.18b, M2.18c,
-  M2.18d, M2.7a on 2026-12-14 (0178, 0179, 0186 to 0190, 0193 to 0197).
+  M2.18d, M2.7a, M2.7b on 2026-12-14 (0178, 0179, 0186 to 0190, 0193 to 0199).
   Waiting for the owner's go: the timed parity runs of M2.4b to M2.6c, `events_look`'s release
   figures, M2.6's worst cases at the bounds, the namespace's cost at a seat's first `spawn`, and
   the latch's time at 1,500 drawn windows (ADR-0189, [debt](debt.md#the-scene)).
-- **Now: M2.7b**, split from M2.7c (ADR-0198).
+- **Next: M2.7c**, split from M2.7b (ADR-0198).
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -70,12 +70,12 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   *Done when* each is a test, a property test against a reference rasteriser passes, and the latch
   is counted at 15, 150 and 1,500 drawn windows and 10,000 on one strip, a warm latch allocating
   nothing.
-- **M2.7b Captures, the lock and cursors.** Of
-  [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md): captures and their
-  filters, a copy of the output's image; views rooted at a window; the lock shown on every output;
-  cursors and drag icons. Split from M2.7c on 2026-12-14, snapshots' bounds set first
+- **M2.7b Captures, the lock and cursors.** Done: the lock, captures' filters, a capture's copy
+  of its output, views rooted at a window and reconfigured in place, cursors and drag icons
+  marked ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md));
+  split from M2.7c, snapshots' bounds set first
   ([ADR-0198](adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md)).
-  *Done when* each of these requirements is a test.
+  *Done when* each of these requirements of ADR-0133 is a test.
 - **M2.7c Snapshots and live previews.** ADR-0198: a snapshot node, its buffers' bytes from the
   core, its bounds; a node drawing a live subtree again; the latch's records keyed by what each
   entry draws. *Done when* each bound and each release is a test, a snapshot at its window's
@@ -133,7 +133,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.7a, M2.18a to M2.18d done; M2.7b now, M2.7c next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.7b, M2.18a to M2.18d done; M2.7c next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

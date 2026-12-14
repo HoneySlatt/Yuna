@@ -169,8 +169,10 @@ read again.
   (`the_serial_of_the_client_with_the_focus_is_not_checked`).
 - A Wayland drag's icon (`wl_drag_icon`) is dropped, and the cursors clients ask are recorded,
   not drawn: a capture shows neither, and a client asking cursors painted into its frames gets
-  none. An X11 drag's icon is a menu, drawn. Touch has no drag: Yuna has no touch. Taken up with
-  Yuna's own scene: its cursors and drag icons at Stage 2a, M2.7b, drawn from M2.8.
+  none. An X11 drag's icon is a menu, drawn. Touch has no drag: Yuna has no touch. Yuna's scene
+  holds cursors and drag icons since M2.7b, marked so that a capture leaves them out or not
+  ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md));
+  drawn from M2.8.
 - A client's shared-memory pools and the descriptors they hold, its buffers' memory, a window's
   subsurfaces and a client's windows not yet mapped are unbounded: their protocols refuse only by
   ending the client. The owner kept them so on 2026-11-18, until Stage 2's core and its queue of
@@ -1208,6 +1210,13 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   ([measurements](measurements.md)), a tenth of the lowest tier's 4 GiB, a usual desktop a few
   hundred KB. Kept until a real client nears a bound (ADR-0188's reconsideration); an entry of a
   list, about 640 bytes with what the latch keeps for it, is where it would shrink first.
+- The scene's node bounds and its lock's marks know a client by its connection: every X11
+  program shares Xwayland's, so its windows share one client's bounds, where ADR-0131 counts per
+  X11 client. Paid when the core feeds the scene, at M2.8, if Xwayland's clients near a bound.
+- The scene trusts the core with the lock: a client's node the core puts under a group marked
+  shown while locked shows while locked. The scene refuses only a client's node marked so itself
+  ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md)).
+  Kept: the locker's surfaces are a client's and must show; the core's lock tests check the tree.
 - A fill's opaque region is trusted even when the fill's colour is translucent: the core gives a
   fill an opaque region only when it is opaque. Kept: the scene trusts every opaque region it is
   given, a surface's as its client sent it.
