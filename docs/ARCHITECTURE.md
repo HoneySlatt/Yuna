@@ -1153,6 +1153,11 @@ and each test file's documentation says what the file covers.
   behaviour, the column of three and the late fence among them; `properties.rs`, random
   sequences compared with a plain model of the protocol's text, and checked for safety and for
   liveness, every queue empty once every token is cleared.
+- **The scene**: `crates/yuna-scene/tests/`: `scenes/`, one test per requirement of ADR-0133
+  and ADR-0188 and each bound, and property tests of random batches against a model of the tree,
+  of an ordered strip against a plain group, and of each frame redrawn inside its damage against
+  the frame drawn whole by a reference rasteriser; `allocations.rs`, its own binary, a warm
+  latch and steady batches allocating nothing under a counting allocator.
 - **The headless compositor**: `crates/yuna/tests/headless/`, one test binary. The compositor
   runs in the test's own thread on the manual clock, beside test clients written with
   `wayland-client`: `client.rs` and `client/`, and the `*_client.rs` files for selections, input,

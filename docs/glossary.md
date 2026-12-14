@@ -53,10 +53,11 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   marked fact compared with what was last told; at each round's end in `yuna mcp`, and at each
   `events` call; in `yuna --headless` at each round's end while a *subscription* reads
   ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)).
-- **Batch** (Stage 2a): the content updates one input to `yuna-surfaces` applies together, a
-  parent's before its children's: a candidate's graph, or a transaction's members; the scene takes
-  the batches between two latches
-  ([ADR-0166](adr/0166-yuna-surfaces-interface-effects-in-the-callers-buffer-three-classes-of-constraints.md)).
+- **Batch** (Stage 2a): in `yuna-surfaces`, the content updates one input applies together, a
+  parent's before its children's: a candidate's graph, or a transaction's members
+  ([ADR-0166](adr/0166-yuna-surfaces-interface-effects-in-the-callers-buffer-three-classes-of-constraints.md));
+  in `yuna-scene`, the typed operations the core applies to the scene between two latches, all or
+  none ([ADR-0188](adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md)).
 - **Camera**: the position of a scrolling workspace's view on its strip, `view_x`; it moves on a
   spring while windows keep their places
   ([ADR-0111](adr/0111-the-layout-models-shape-plain-ids-a-branch-per-seat-asked-and-committed-sizes.md)).

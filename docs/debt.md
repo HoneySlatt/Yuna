@@ -1199,6 +1199,15 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   item 4). Skipping a subtree nothing changed needs marks recorded when a batch applies, which
   ADR-0133 rules out. Waits for the latch's timed run, on the owner's go: past ADR-0133's 417 µs
   at 1,500 drawn windows, an ADR that revisits ADR-0133 is put to the owner.
+- A render list's entries do not yet carry their update rate nor whether an effect touches them,
+  which ADR-0133 gives them so that planes need no rework: nothing reads them before planes.
+  Paid at Stage 2b, with direct scanout
+  ([ADR-0137](adr/0137-planes-yunas-own-allocator-scanout-and-the-cursor-plane-at-2b.md)).
+- The scene's memory at every bound of ADR-0188 together is about four times its estimates:
+  38 MB for its nodes against 11 MiB, 416 MB with 16 full views against 96 MiB
+  ([measurements](measurements.md)), a tenth of the lowest tier's 4 GiB, a usual desktop a few
+  hundred KB. Kept until a real client nears a bound (ADR-0188's reconsideration); an entry of a
+  list, about 640 bytes with what the latch keeps for it, is where it would shrink first.
 - A fill's opaque region is trusted even when the fill's colour is translucent: the core gives a
   fill an opaque region only when it is opaque. Kept: the scene trusts every opaque region it is
   given, a surface's as its client sent it.

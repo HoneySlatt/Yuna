@@ -47,6 +47,11 @@ On the Steam Deck (4 cores, 16 GiB), standing in for the desktop.
   3.51 and 2.30 before, on `commit`, `open-close` and `return`. Not in proportion to what
   changed: a latch walks every node its view shows ([debt](debt.md#the-scene)). Its time at 1,500
   drawn windows, against ADR-0133's 417 µs, waits for the owner's go.
+- **The parity script's CI tier** judged each move into `yuna-types` and `yuna-colour` at its own
+  push, on GitHub's runner, CI's `parity` job: every figure no worse at `dad2979`, `Scale` in
+  120ths (run 49202630735); `62f9973`, `FrameId` (run 49206750521); `7b1b680`, the spaces' types
+  (run 49209385507); `a7b1e1e`, the image description moved (run 49213293976); `870f4f3`, the
+  final steps (run 49216306578); and `783c1b6`, the held captures (run 49219128497).
 - **The held captures** of today's placement at 1.25 and 1.5: the six PNGs came out
   byte-identical over seven rewrites, with llvmpipe's default threads and with 0, 1 and 4.
 - **The reference rasteriser's property test** reached, in 256 cases, 64 runs on a 160 × 90 view,

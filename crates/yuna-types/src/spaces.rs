@@ -72,9 +72,10 @@ impl DeviceRect {
     }
 }
 
-/// How an image is turned, then flipped, as `wl_output.transform` names it: a rotation
-/// counter-clockwise, and for the flipped ones a flip around the vertical axis first. An output's
-/// transform and a buffer's (`wl_surface.set_buffer_transform`) are both one of these eight.
+/// How an image is flipped, then turned, as `wl_output.transform` names it: for the flipped ones a
+/// flip around the vertical axis first, then a rotation counter-clockwise. An output's transform
+/// and a buffer's (`wl_surface.set_buffer_transform`) are both one of these eight; which way a
+/// user of the type applies it (the transform, or its inverse) is that user's to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Transform {
     /// As it is.

@@ -1,6 +1,8 @@
 # 0194. The latch's counts: the whole case in instructions, the latch alone in allocations
 
-- Status: Accepted
+- Status: Accepted; supersedes in part
+  [0189](0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)
+  (what the latch's counts count)
 - Date: 2026-12-14
 
 ## Context
@@ -41,8 +43,8 @@ was settled at M2.7a within ADR-0142 and ADR-0189.
   but lacks the counted program, a move that names those figures, or their kinds, adds them; a
   void figure of a program the old tree holds stays unnamed.
 - **The thresholds**: instructions within 0.1 % or 100, the floor of the operations' figures;
-  allocations within 0.5 a latch, as a frame's. The counts are the same across ten measurements
-  on the Steam Deck.
+  allocations within 0.5 a latch, as a frame's. The counts are the same in every measurement
+  on the Steam Deck: five a side with the batch left out, three a side with the whole case.
 
 ## Alternatives considered
 

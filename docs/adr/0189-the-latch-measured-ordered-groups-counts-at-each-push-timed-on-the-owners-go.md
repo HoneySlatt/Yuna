@@ -1,6 +1,8 @@
 # 0189. The latch measured: ordered groups, counts at each push, timed on the owner's go
 
-- Status: Accepted
+- Status: Accepted; superseded in part by
+  [0194](0194-the-latchs-counts-the-whole-case-in-instructions-the-latch-alone-in-allocations.md)
+  (what the latch's counts count)
 - Date: 2026-12-14
 
 ## Context
