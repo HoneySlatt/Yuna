@@ -1,7 +1,7 @@
 //! Yuna's shared vocabulary: the ids of what the compositor names, the directions and tilings a
 //! caller asks for, the logical geometry (`Point`, `Size`, `Rect` and `EPSILON`), an output's
-//! scale in 120ths, a frame's identity, the shell behind a window, and a region of an output's
-//! pixels.
+//! scale in 120ths, the other coordinate spaces and their transforms, a frame's and a buffer's
+//! identity, the shell behind a window, and a region of an output's pixels.
 //!
 //! This crate is level 0 of the crate map
 //! ([ADR-0082](../../../docs/adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)'s
@@ -11,8 +11,10 @@
 //!
 //! # What it promises
 //!
-//! - Plain data: every type is `Copy`. The ids, the choices and `PixelRect` compare and hash by
-//!   value. The geometry compares as `f64` does, by `PartialEq` alone, without `Eq` or `Hash`.
+//! - Plain data: every type is `Copy`. The ids, the choices, `Scale` and the integer rectangles
+//!   (`PixelRect`, `BufferRect`, `DeviceRect`) compare and hash by value. The geometry in `f64`
+//!   (`Point`, `Size`, `Rect`, `BufferSourceRect`) compares as `f64` does, by `PartialEq` alone,
+//!   without `Eq` or `Hash`.
 //! - No dependency, no state: a type here is a name, a choice or a value, never a function of other
 //!   state. The models that hand out ids keep that logic (the layout gives workspace and column
 //!   ids). The methods of the geometry are pure functions of their values, marked `#[inline]` so
@@ -25,18 +27,21 @@
 //! ([ADR-0157](../../../docs/adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)
 //! brought the geometry and `WindowShell`;
 //! [ADR-0187](../../../docs/adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)
-//! the scale in 120ths and `FrameId`). The rest of level 0 (coordinate spaces, transforms, time values, dma-buf
-//! descriptors) comes with the code that needs it. No crate re-exports these types: each names `yuna_types` itself.
+//! the scale in 120ths, the coordinate spaces, `Transform`, `FrameId` and `BufferId`). The rest of
+//! level 0 (time values, dma-buf descriptors) comes with the code that needs it. No crate
+//! re-exports these types: each names `yuna_types` itself.
 
 #![forbid(unsafe_code)]
 
 mod geometry;
 mod scale;
+mod spaces;
 
 use std::num::NonZeroU64;
 
 pub use geometry::{EPSILON, Point, Rect, Size};
 pub use scale::Scale;
+pub use spaces::{BufferRect, BufferSourceRect, DeviceRect, Transform};
 
 /// A window, named by the caller. The caller keeps ids unique among the windows it opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -83,6 +88,13 @@ pub struct ColumnId(pub NonZeroU64);
 /// ([ADR-0155](../../../docs/adr/0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameId(pub u64);
+
+/// A client's buffer, named by the core when the client attaches it, and never reused within a
+/// Yuna, so that a stale id names nothing rather than another buffer. The scene holds buffers by
+/// this id, never a GPU object; the renderer and the KMS crate name them the same way
+/// ([ADR-0133](../../../docs/adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BufferId(pub u64);
 
 /// A direction on screen. Workspaces of an output are stacked vertically: up is the previous one,
 /// down the next.
