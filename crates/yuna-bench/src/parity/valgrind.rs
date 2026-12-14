@@ -146,7 +146,8 @@ pub struct Allocations {
     /// compiling llvmpipe's shaders at Yuna's start allocates a number that varies from run to
     /// run with where the heap's blocks land, by up to 450 blocks between a run and the next on
     /// GitHub's runner (M2.3), which a figure a frame, a difference of two runs, cannot cancel.
-    /// Its cost is still judged, in instructions, whose floors absorb it.
+    /// Its cost is still judged, in instructions, whose floors absorb it. Those whose stack
+    /// passes through the function the reader was told is not counted are left out too.
     pub blocks: u64,
     /// Bytes allocated.
     pub bytes: u64,
@@ -162,8 +163,14 @@ pub struct Allocations {
 
 /// Reads a DHAT file's JSON `text`. A call went through `binary`'s own code when a frame of its
 /// stack is in it: the frame names it, or names a Rust source file, which only the build's own
-/// binary, compiled with line tables, gives here (Mesa and glibc are stripped).
-pub fn read_dhat(text: &str, binary: &Path) -> Result<Allocations, String> {
+/// binary, compiled with line tables, gives here (Mesa and glibc are stripped). The blocks whose
+/// stack passes through the function named `uncounted`, as valgrind names it, are left out of
+/// [`Allocations::blocks`]: a program's work it does not want counted (`operations.rs`).
+pub fn read_dhat(
+    text: &str,
+    binary: &Path,
+    uncounted: Option<&str>,
+) -> Result<Allocations, String> {
     let data: Value = serde_json::from_str(text).map_err(|e| format!("DHAT's file: {e}"))?;
     let frames: Vec<&str> = data
         .get("ftbl")
@@ -177,7 +184,10 @@ pub fn read_dhat(text: &str, binary: &Path) -> Result<Allocations, String> {
         .iter()
         .map(|frame| frame.ends_with(&in_binary) || is_rust_source(frame))
         .collect();
-    let llvm: Vec<bool> = frames.iter().map(|frame| is_llvm(frame)).collect();
+    let left_out: Vec<bool> = frames
+        .iter()
+        .map(|frame| is_llvm(frame) || uncounted.is_some_and(|name| names(frame, name)))
+        .collect();
     let mut result = Allocations {
         command: data
             .get("cmd")
@@ -207,7 +217,7 @@ pub fn read_dhat(text: &str, binary: &Path) -> Result<Allocations, String> {
                     })
                 })
         };
-        if !through(&llvm) {
+        if !through(&left_out) {
             result.blocks += blocks;
         }
         result.bytes += number(point, "tb");
@@ -222,6 +232,17 @@ pub fn read_dhat(text: &str, binary: &Path) -> Result<Allocations, String> {
 /// Whether a DHAT frame is in LLVM's library, `libLLVM.so…`, as llvmpipe loads it.
 fn is_llvm(frame: &str) -> bool {
     frame.contains("/libLLVM")
+}
+
+/// Whether a DHAT frame such as `0x4A: latch::uncounted (latch.rs:494)` is in the function
+/// `function`, named in full as valgrind demangles it. A frame inlined into another names its
+/// function shortly, without its path; the function a program leaves uncounted is never
+/// inlined.
+fn names(frame: &str, function: &str) -> bool {
+    frame.split_once(": ").is_some_and(|(_, rest)| {
+        rest.strip_prefix(function)
+            .is_some_and(|after| after.starts_with(" ("))
+    })
 }
 
 /// Whether a DHAT frame such as `0x4A: f (render.rs:186)` names a Rust source file.
@@ -355,15 +376,52 @@ totals: 1175
                 "0x3: lp_scene_new (in /nix/store/m-mesa/lib/libgallium.so)",
                 "0x4: main (in /w/bin/base/yuna)",
                 "0x5: SmallVectorBase::grow_pod (in /nix/store/l-llvm/lib/libLLVM.so.21.1)"]}"#;
-        let read = read_dhat(text, Path::new("/w/bin/base/yuna")).unwrap();
+        let read = read_dhat(text, Path::new("/w/bin/base/yuna"), None).unwrap();
         assert_eq!(read.command, "/w/bin/base/yuna mcp");
         // LLVM's 5 blocks are left out of the blocks, not of the bytes.
         assert_eq!(read.blocks, 13);
         assert_eq!(read.bytes, 4124);
         assert_eq!(read.own_blocks, 3);
         assert_eq!(read.end_bytes, 4072);
-        assert!(read_dhat("{}", Path::new("/y")).is_err());
-        assert!(read_dhat("not json", Path::new("/y")).is_err());
+        assert!(read_dhat("{}", Path::new("/y"), None).is_err());
+        assert!(read_dhat("not json", Path::new("/y"), None).is_err());
+    }
+
+    #[test]
+    fn dhat_leaves_out_the_blocks_of_the_function_not_counted() {
+        let text = r#"{"dhatFileVersion": 2, "cmd": "/w/bin/base/latch grid-15/commit 20",
+            "pps": [
+                {"tb": 64, "tbk": 7, "eb": 0, "fs": [1, 2, 3, 4]},
+                {"tb": 8, "tbk": 1, "eb": 0, "fs": [1, 5, 4]},
+                {"tb": 16, "tbk": 2, "eb": 0, "fs": [1, 6, 4]}
+            ],
+            "ftbl": ["[root]",
+                "0x1: malloc (in /nix/store/v-valgrind/vgpreload_dhat.so)",
+                "0x2: <yuna_scene::scene::Scene>::apply (apply.rs:94)",
+                "0x3: latch::uncounted (latch.rs:494)",
+                "0x4: latch::main (latch.rs:533)",
+                "0x5: <latch::Bench>::latch (latch.rs:390)",
+                "0x6: latch::uncounted_other (latch.rs:12)"]}"#;
+        let binary = Path::new("/w/bin/base/latch");
+        let read = read_dhat(text, binary, Some("latch::uncounted")).unwrap();
+        // The batch's 7 blocks, under `latch::uncounted`, are left out; a function whose name
+        // only starts the same is counted.
+        assert_eq!(read.blocks, 3);
+        assert_eq!(read.bytes, 88);
+        assert_eq!(read_dhat(text, binary, None).unwrap().blocks, 10);
+        assert!(names(
+            "0x3: latch::uncounted (latch.rs:494)",
+            "latch::uncounted"
+        ));
+        assert!(!names(
+            "0x3: latch::uncounted_other (latch.rs:494)",
+            "latch::uncounted"
+        ));
+        assert!(!names("0x3: uncounted (latch.rs:494)", "latch::uncounted"));
+        assert!(!names(
+            "latch::uncounted (latch.rs:494)",
+            "latch::uncounted"
+        ));
     }
 
     #[test]

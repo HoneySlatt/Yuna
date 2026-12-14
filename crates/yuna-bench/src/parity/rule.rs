@@ -6,11 +6,12 @@
 //! the head's value exceeds the base's by more than its threshold, `max(relative × base,
 //! absolute)`: the relative part, about three times the spread of the base measured against
 //! itself, the absolute part a floor for figures whose spread is near nothing. A *budget* figure is
-//! worse when the head's value exceeds its budget, whatever the base's. A *recorded* figure is
-//! written and never judged.
+//! worse when the head's value exceeds its budget, whatever the base's: it needs the head's value
+//! alone, and a base that could not measure it leaves it judged. A *recorded* figure is written
+//! and never judged.
 //!
-//! A figure that could not be measured on a side, its program missing from that side's tree
-//! included, is *void*, with the reason; a void figure never passes.
+//! A figure that could not be measured on a side it needs, its program missing from that side's
+//! tree included, is *void*, with the reason; a void figure never passes.
 //!
 //! **Timed figures** (the timed tier) are judged over *pairs*: a run of the base and a run of the
 //! head, in an order drawn from the run's seed. Each pair gives `ln(head / base)`; over the quiet
@@ -116,22 +117,28 @@ impl Verdict {
     }
 }
 
-/// Judges a figure of `class` and `threshold` from the base's and the head's measures.
+/// Judges a figure of `class` and `threshold` from the base's and the head's measures; a budget
+/// figure from the head's alone.
 pub fn judge(class: Class, threshold: Threshold, base: &Measured, head: &Measured) -> Verdict {
-    let (base, head) = match (base, head) {
-        (Measured::Void(reason), _) => return Verdict::Void(format!("base: {reason}")),
-        (_, Measured::Void(reason)) => return Verdict::Void(format!("head: {reason}")),
-        (Measured::Value(base), Measured::Value(head)) => (*base, *head),
+    let base = match (class, base) {
+        (Class::Budget(_), _) => None,
+        (_, Measured::Void(reason)) => return Verdict::Void(format!("base: {reason}")),
+        (_, Measured::Value(base)) => Some(*base),
     };
-    if !base.is_finite() || !head.is_finite() {
+    let head = match head {
+        Measured::Void(reason) => return Verdict::Void(format!("head: {reason}")),
+        Measured::Value(head) => *head,
+    };
+    if !head.is_finite() || base.is_some_and(|base| !base.is_finite()) {
+        let base = base.map_or_else(|| "not needed".to_owned(), |base| base.to_string());
         return Verdict::Void(format!("not a number: base {base}, head {head}"));
     }
-    match class {
-        Class::Recorded => Verdict::Recorded,
-        Class::Budget(budget) if head > budget => Verdict::Worse,
-        Class::Budget(_) => Verdict::NoWorse,
-        Class::Parity if head - base > threshold.allowed(base) => Verdict::Worse,
-        Class::Parity => Verdict::NoWorse,
+    match (class, base) {
+        (Class::Recorded, _) => Verdict::Recorded,
+        (Class::Budget(budget), _) if head > budget => Verdict::Worse,
+        (Class::Budget(_), _) => Verdict::NoWorse,
+        (Class::Parity, Some(base)) if head - base > threshold.allowed(base) => Verdict::Worse,
+        (Class::Parity, _) => Verdict::NoWorse,
     }
 }
 
@@ -377,6 +384,35 @@ mod tests {
         );
         assert_eq!(
             judge(budget, ONE_PERCENT, &value(1.0), &value(8.1)),
+            Verdict::Worse
+        );
+        // A base that could not measure it, or lacks its program, leaves it judged on the head's;
+        // a head that could not is void, never a pass.
+        let lacking = Measured::Void("its tree has no examples/latch.rs".to_owned());
+        assert_eq!(
+            judge(budget, ONE_PERCENT, &lacking, &value(8.0)),
+            Verdict::NoWorse
+        );
+        assert_eq!(
+            judge(budget, ONE_PERCENT, &lacking, &value(8.1)),
+            Verdict::Worse
+        );
+        assert_eq!(
+            judge(budget, ONE_PERCENT, &value(1.0), &lacking).reason(),
+            Some("head: its tree has no examples/latch.rs")
+        );
+        assert!(matches!(
+            judge(budget, ONE_PERCENT, &value(1.0), &value(f64::NAN)),
+            Verdict::Void(_)
+        ));
+        // A budget of none: any allocation is one too many.
+        let none = Class::Budget(0.0);
+        assert_eq!(
+            judge(none, ONE_PERCENT, &lacking, &value(0.0)),
+            Verdict::NoWorse
+        );
+        assert_eq!(
+            judge(none, ONE_PERCENT, &lacking, &value(0.05)),
             Verdict::Worse
         );
     }

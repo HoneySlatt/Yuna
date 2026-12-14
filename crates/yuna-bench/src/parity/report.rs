@@ -118,6 +118,12 @@ pub fn markdown(file: &RunFile) -> String {
                 "- {figure}: worse than the old baseline, named by the move"
             );
         }
+        for figure in &check.added {
+            let _ = writeln!(
+                text,
+                "- {figure}: new, its program missing from the old baseline, named by the move"
+            );
+        }
         for figure in &check.unnamed {
             let _ = writeln!(
                 text,
@@ -125,7 +131,7 @@ pub fn markdown(file: &RunFile) -> String {
                                     against it, and named by no move"
             );
         }
-        if check.worse.is_empty() && check.unnamed.is_empty() {
+        if check.worse.is_empty() && check.added.is_empty() && check.unnamed.is_empty() {
             let _ = writeln!(text, "- no figure worse than the old baseline");
         }
         text.push('\n');

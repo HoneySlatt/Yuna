@@ -1,29 +1,44 @@
-//! The latch's cases of ADR-0189, for callgrind and DHAT: each sets a scene up, then runs one
-//! case a fixed number of times, timed by nothing, so that the instructions and the allocations
-//! counted are those of the case, which the machine's load does not move.
+//! The latch's cases of ADR-0189, for the parity script (`yuna-bench parity`,
+//! [ADR-0142](../../../docs/adr/0142-parity-a-pinned-baseline-figures-in-classes-three-verdicts.md),
+//! [ADR-0189](../../../docs/adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)):
+//! each sets a scene up, warms it, then runs one case a fixed number of times, timed by nothing,
+//! so that callgrind counts the latch's instructions and DHAT its allocations, which the
+//! machine's load does not move.
 //!
 //! ```sh
-//! latch <scene> <case>    # sets the scene up, runs the case 1,000 times
-//! latch all               # every case of every scene
+//! latch --list               # the cases, one a line: <scene>/<case>
+//! latch <case> <repeats>     # sets the scene up, warms it, runs the case <repeats> times
 //! ```
 //!
-//! The scenes, on a 4K view at scale 1.5, each window a group that snaps its corner holding a
-//! surface and a subsurface, both with a buffer:
+//! The scenes, on a 4K view at scale 1.5 with two frames in flight, each window a group that
+//! snaps its corner holding a surface and a subsurface, both with a buffer:
 //!
-//! - `15`, `150`, `1500`: that many windows drawn, in a grid;
-//! - `strip`: 10,000 windows on one ordered strip, about 15 drawn.
+//! - `grid-15`, `grid-150`, `grid-1500`: that many windows drawn, in a grid;
+//! - `strip-10000`: 10,000 windows on one ordered strip, about 15 drawn.
 //!
-//! The cases, each a batch (or none) then a latch and the list returned:
+//! The cases, each a batch (or none) then a latch and the oldest list out returned:
 //!
 //! - `unchanged`: nothing changed;
 //! - `commit`: one surface commits new content into its buffer;
 //! - `camera`: the camera moves, every drawn node damaged;
 //! - `open-close`: a window closes and another opens in its place, its slots reused;
 //! - `column`: three windows, a column, resized in one batch, with new buffers;
-//! - `overlap`: every window stacked opaque on the same place, the bottom one committing;
+//! - `overlap`: up to 1,500 windows stacked opaque on the same place, the bottom one committing;
 //! - `return`: one surface commits a new buffer, which returning the last list releases.
 //!
-//! It prints, for each case, what its last latch gave: never a time.
+//! Each repeat calls [`uncounted`], which feeds the digest and writes and applies the case's
+//! batch, then latches the view and returns its oldest list out. The parity script counts
+//! nothing that runs inside `uncounted`, which it finds by that name: callgrind toggles its
+//! collection off on entering it, and DHAT's blocks allocated under it are left out. Applying a
+//! batch may allocate (a new node, a new group's children); what is counted is the latch and the
+//! list's return. A case's setup, its warm-up included, is the same whatever the repeats, so that
+//! the difference between two runs of `n` and `2n` repeats is `n` latches.
+//!
+//! Each run prints `digest <16 hexadecimal digits>`, an FNV-1a hash of what each latch gave (its
+//! entries, its damage for each buffer age) and of the buffers each return released: two builds
+//! whose digests differ did not do the same work, and their counts are not compared. Nothing
+//! timed is printed. Its output, its arguments and the name `uncounted` are the parity script's
+//! contract with this program.
 
 #[cfg(not(test))]
 use std::process::ExitCode;
@@ -34,9 +49,9 @@ use yuna_scene::{
 };
 use yuna_types::{BufferId, BufferRect, ClientId, FrameId, Point, Rect, Scale, Size, Transform};
 
-/// The scenes, as the command line names them.
-pub const SCENES: [&str; 4] = ["15", "150", "1500", "strip"];
-/// The cases, as the command line names them.
+/// The scenes, as the cases' names begin.
+pub const SCENES: [&str; 4] = ["grid-15", "grid-150", "grid-1500", "strip-10000"];
+/// The cases, as the cases' names end.
 pub const CASES: [&str; 7] = [
     "unchanged",
     "commit",
@@ -46,9 +61,10 @@ pub const CASES: [&str; 7] = [
     "overlap",
     "return",
 ];
-/// How many times a case runs.
+/// The view's frames in flight on the command line: a list stays out between two latches, as
+/// when the GPU reads one frame while the next is latched.
 #[cfg(not(test))]
-const REPEATS: u32 = 1_000;
+const FRAMES_IN_FLIGHT: u8 = 2;
 
 /// The view: a 4K output at scale 1.5, 2,560 by 1,440 logical units.
 const WIDTH: u32 = 3_840;
@@ -95,8 +111,6 @@ pub struct Bench {
     latched: bool,
     turns: u64,
     overlapped: bool,
-    /// What the last latch gave, for the report.
-    last: String,
 }
 
 impl Bench {
@@ -105,10 +119,10 @@ impl Bench {
     /// fills the view's other list while one is out.
     pub fn new(scene: &str, frames_in_flight: u8) -> Option<Bench> {
         let (count, strip) = match scene {
-            "15" => (15, false),
-            "150" => (150, false),
-            "1500" => (1_500, false),
-            "strip" => (STRIP_WINDOWS, true),
+            "grid-15" => (15, false),
+            "grid-150" => (150, false),
+            "grid-1500" => (1_500, false),
+            "strip-10000" => (STRIP_WINDOWS, true),
             _ => return None,
         };
         let mut bench = Bench::empty(frames_in_flight);
@@ -207,7 +221,6 @@ impl Bench {
             latched: false,
             turns: 0,
             overlapped: false,
-            last: String::new(),
         }
     }
 
@@ -409,70 +422,132 @@ impl Bench {
     pub fn run_once(&mut self, case: &str) {
         self.change(case);
         self.latch();
-        self.last = self.describe();
         self.give_back();
     }
+}
 
-    fn describe(&self) -> String {
-        match self.out.last().filter(|_| self.latched) {
-            None => "nothing changed".to_owned(),
-            Some(list) => {
-                let damaged = list
-                    .entries()
-                    .iter()
-                    .filter(|entry| entry.damage.is_some())
-                    .count();
-                let rects = match list.damage(1) {
-                    yuna_scene::Damage::Rects(rects) => rects.len(),
-                    yuna_scene::Damage::Whole => 0,
-                };
-                format!(
-                    "{} entries, {damaged} damaged, {rects} rectangles of damage",
-                    list.entries().len()
-                )
+// The allocation test includes this file as a module and drives `Bench` itself: the command
+// line, the digest and `uncounted` are the example's alone.
+
+/// The latches a case runs before its repeats: past the buffer ages, whose damage a list holds,
+/// and the upload history's bound, whose steps it copies, for each list the view takes in turn.
+#[cfg(not(test))]
+fn warm_latches() -> usize {
+    (yuna_scene::BUFFER_AGES.max(yuna_scene::UPLOAD_HISTORY) + 1) * usize::from(FRAMES_IN_FLIGHT)
+}
+
+/// Every case's name: `<scene>/<case>`.
+#[cfg(not(test))]
+fn cases() -> impl Iterator<Item = String> {
+    SCENES
+        .iter()
+        .flat_map(|scene| CASES.iter().map(move |case| format!("{scene}/{case}")))
+}
+
+/// FNV-1a, 64 bits, fed with what the latches gave and the returns released.
+#[cfg(not(test))]
+struct Digest(u64);
+
+#[cfg(not(test))]
+impl Digest {
+    fn feed(&mut self, value: u64) {
+        for byte in value.to_le_bytes() {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    /// Feeds what `bench`'s last latch gave, and what the call before this one released: the
+    /// last list's entries and its damage for each buffer age, or that nothing changed.
+    fn feed_latch(&mut self, bench: &Bench) {
+        for buffer in bench.effects.released() {
+            self.feed(buffer.0);
+        }
+        let Some(list) = bench.out.last().filter(|_| bench.latched) else {
+            self.feed(u64::MAX);
+            return;
+        };
+        self.feed(list.entries().len() as u64);
+        for age in 1..=yuna_scene::BUFFER_AGES {
+            match list.damage(age) {
+                yuna_scene::Damage::Whole => self.feed(u64::MAX - 1),
+                yuna_scene::Damage::Rects(rects) => {
+                    self.feed(rects.len() as u64);
+                    for rect in rects {
+                        for side in [rect.x, rect.y, rect.width, rect.height] {
+                            self.feed(u64::from(side));
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-// The allocation test includes this file as a module and drives `Bench` itself: the command
-// line is the example's alone.
+/// What a repeat does that the parity script does not count, found by this function's name:
+/// the digest fed with the last latch, then `case`'s batch written and applied. Never inlined,
+/// so that callgrind and DHAT see it enter and leave.
 #[cfg(not(test))]
-fn run(scene: &str, case: &str) -> bool {
-    let Some(mut bench) = Bench::new(scene, 1) else {
-        eprintln!("no scene {scene}: {}", SCENES.join(", "));
-        return false;
-    };
+#[inline(never)]
+fn uncounted(bench: &mut Bench, case: &str, digest: &mut Digest) {
+    digest.feed_latch(bench);
+    bench.change(case);
+    // Something after the batch, so that it is never a tail call: one would leave this
+    // function's frame before the batch runs, and DHAT's stacks would not show it.
+    std::hint::black_box(());
+}
+
+/// Runs the case named `name`, `<scene>/<case>`, `repeats` times on its warm scene; its digest,
+/// or none for no such case.
+#[cfg(not(test))]
+fn run(name: &str, repeats: u64) -> Option<u64> {
+    let (scene, case) = name.split_once('/')?;
     if !CASES.contains(&case) {
-        eprintln!("no case {case}: {}", CASES.join(", "));
-        return false;
+        return None;
     }
-    for _ in 0..REPEATS {
+    let mut bench = Bench::new(scene, FRAMES_IN_FLIGHT)?;
+    for _ in 0..warm_latches() {
         bench.run_once(case);
     }
-    println!("{scene} {case}: {REPEATS} runs; the last: {}", bench.last);
-    true
+    let mut digest = Digest(0xcbf2_9ce4_8422_2325);
+    for _ in 0..repeats {
+        uncounted(&mut bench, case, &mut digest);
+        bench.latch();
+        bench.give_back();
+    }
+    digest.feed_latch(&bench);
+    Some(digest.0)
 }
 
 #[cfg(not(test))]
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let ran = match arguments.as_slice() {
-        ["all"] => SCENES
-            .iter()
-            .all(|scene| CASES.iter().all(|case| run(scene, case))),
-        [scene, case] => run(scene, case),
-        _ => {
-            eprintln!("usage: latch <scene> <case> | latch all");
-            eprintln!("scenes: {}", SCENES.join(", "));
-            eprintln!("cases: {}", CASES.join(", "));
-            false
+    match &arguments[..] {
+        [list] if list == "--list" => {
+            for case in cases() {
+                println!("{case}");
+            }
+            ExitCode::SUCCESS
         }
-    };
-    if ran {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+        [case, repeats] => match repeats.parse::<u64>() {
+            Ok(repeats) => match run(case, repeats) {
+                Some(digest) => {
+                    println!("digest {digest:016x}");
+                    ExitCode::SUCCESS
+                }
+                None => {
+                    eprintln!("latch: no case {case:?}; see --list");
+                    ExitCode::from(2)
+                }
+            },
+            Err(_) => {
+                eprintln!("latch: <repeats> is a whole number");
+                ExitCode::from(2)
+            }
+        },
+        _ => {
+            eprintln!("usage: latch --list | latch <case> <repeats>");
+            ExitCode::from(2)
+        }
     }
 }

@@ -45,8 +45,9 @@ pub struct Example {
     pub source: &'static str,
 }
 
-/// The layout's and motion's operations, counted by callgrind (`operations.rs`).
-pub const EXAMPLES: [Example; 2] = [
+/// The counted programs (`operations.rs`): the layout's and motion's operations, counted by
+/// callgrind, and the scene's latch, counted by callgrind and DHAT.
+pub const EXAMPLES: [Example; 3] = [
     Example {
         name: "operations",
         package: "yuna-layout",
@@ -56,6 +57,11 @@ pub const EXAMPLES: [Example; 2] = [
         name: "motion_operations",
         package: "yuna-motion",
         source: "crates/yuna-motion/examples/motion_operations.rs",
+    },
+    Example {
+        name: "latch",
+        package: "yuna-scene",
+        source: "crates/yuna-scene/examples/latch.rs",
     },
 ];
 

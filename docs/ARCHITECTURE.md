@@ -1318,7 +1318,9 @@ both builds through `yuna mcp`, whose tools are its contract with them.
 
 - **CI** (`ci`, the default), at each push: figures the machine's load does not move, callgrind's
   instructions, DHAT's allocations ([ADR-0143](adr/0143-allocations-a-frame-counted-by-dhat.md)),
-  memory, wakes and the layout's operations. The numbered steps below are its flow.
+  memory, wakes, the layout's and motion's operations, and the scene's latch with
+  [ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)'s
+  two checks. The numbered steps below are its flow.
 - **GPU** (`gpu`), an agent's run on the desktop, never CI: each CI scenario natively on `yuna
   mcp --gpu`, which opens the render node alone, and at rest after its measured periods the
   kernel's DRM memory of Yuna's DRM clients, each client once: *GPU memory*, `resident` less
@@ -1343,8 +1345,9 @@ A run of the CI tier:
    head and of the push before are read before any build, from git or the folder, so that a run
    that cannot tell which moves are new fails at once.
 2. **The plan** (`mod.rs`): each scenario five ways on each side (natively, and under callgrind
-   and DHAT, each `n` and `2n` periods), each case of the operations programs twice (`n` and
-   `2n` repeats), all in a random order from a recorded seed, several at once.
+   and DHAT, each `n` and `2n` periods), each case of the counted programs twice (`n` and `2n`
+   repeats) under callgrind, the latch's under DHAT too, all in a random order from a recorded
+   seed, several at once.
 3. **Each run** (`scenario.rs`, `launch.rs`) is a user namespace of its own, with its own PID,
    mount and network namespaces and its own `/tmp`. In it, a launcher starts `yuna mcp
    --manual-clock`, alone or under valgrind, and beside it the *lockstep client*
@@ -1369,7 +1372,13 @@ A run of the CI tier:
    hash maps, which take random keys: tens of thousands of instructions, which the total's floors
    absorb (a filled shader cache does not spare that work). A timer on real time would distort
    every valgrind figure in proportion to the machine's slowness; none runs in a parity run
-   today.
+   today. A counted program's figure is likewise its run of `2n` repeats less its run of `n`,
+   over `n`: one operation's instructions, or one latch's instructions and allocations, its
+   list's return included. The latch's program leaves out what runs in its function
+   `latch::uncounted`, each repeat's batch and digest: callgrind toggles its collection off
+   there (`--toggle-collect`), and DHAT's blocks whose stack passes through it are left out.
+   Applying a batch may allocate; the latch must not. A build whose stacks do not show that
+   function counts its batch too, more and never less.
 5. **Equal work, then the rule** (`rule.rs`, `thresholds.rs`). A scenario's figures are compared
    only if every run of it, on both sides, drew the same frames for the same causes, took the
    same commits, and gave its client the same frame callbacks, pointer events and configures,
@@ -1380,8 +1389,9 @@ A run of the CI tier:
    each threshold about three times its spread with a floor, by scenario or case where they
    differ. The head's file judges; a figure whose class the head changes, or whose threshold or
    budget it loosens, against the base's file is void unless a new move of the baseline names
-   it. A figure that cannot be measured, its program missing from a tree included, is void. The
-   exit status is 1 if a figure is worse, else 2 if one is void, else 0.
+   it. A figure that cannot be measured, its program missing from a tree included, is void; a
+   budget figure needs the head's value alone. The exit status is 1 if a figure is worse, else 2
+   if one is void, else 0.
 6. **The move, and the push before** (`mod.rs`). `--before` names the push before: CI passes a
    push's `github.event.before`, a pull request's base (`HEAD^1`, the first parent of the merge
    commit it checks out) and, for the schedule, the head itself. The moves the head's baseline
@@ -1391,7 +1401,9 @@ A run of the CI tier:
    new move may not pin the commit the move before it pinned; otherwise the run fails. At a push
    with a new move, the head is also run against the old baseline, the one the push before
    pinned: every figure worse there, or judged more loosely than the old baseline's file judges
-   it, must be named by a new move, else the run is void. That check runs at that push alone: a
+   it, must be named by a new move, else the run is void. A figure the old baseline cannot
+   measure, its tree lacking the figure's counted program, is new: a new move that names it, or
+   its kind, gives it to the baseline; unnamed, it voids the run too. That check runs at that push alone: a
    move check that fails or is cancelled is never redone by CI, since the next push's push
    before holds the move. It is run again by hand, with `--before` the commit before the move,
    and no push goes on top of a red or cancelled move check. When a figure is worse, the push
@@ -1407,15 +1419,20 @@ shorter than the half second of drawings Yuna keeps to predict its lead, start a
 of a square, which fill the drawings Yuna keeps), `motion` (workspaces switched and a window
 moved on springs), `scaled` (a square at 4K and scale 1.5), `many` (a square among 30 windows)
 and `input` (8 pointer motions). Popups, X11 and captures
-are not covered yet. The operations programs, `crates/yuna-layout/examples/operations.rs` and
-`crates/yuna-motion/examples/motion_operations.rs`, print a digest of the work they did; two
-builds whose digests differ are not compared.
+are not covered yet. The counted programs, `crates/yuna-layout/examples/operations.rs`,
+`crates/yuna-motion/examples/motion_operations.rs` and `crates/yuna-scene/examples/latch.rs`,
+print a digest of the work they did; two builds whose digests differ are not compared. The
+latch's cases are ADR-0189's seven on its four scenes: 15, 150 and 1,500 windows drawn in a grid,
+and 10,000 on one strip with about 15 drawn. Its two checks are budgets, judged on the head's
+figures alone whatever the base's: the most a warm latch allocates in any case, none; and, case
+by case, the strip's instructions a latch within twice the 15 windows'. `overlap` is not
+compared: on the strip it stacks 1,500 drawn windows, on the scene of 15 its 15.
 
 **The baseline.** [`crates/yuna-bench/parity-baseline.toml`](../crates/yuna-bench/parity-baseline.toml),
 the head's, names the commit every push is compared with, and each of its moves: the commit, an
 earlier one that holds the change, the figures it moves, why, and the ADR or the owner's go. A
 base that lacks a program the head has, an operations program for instance, makes its figures
-void.
+void, but for its budgets, judged on the head alone.
 
 **The controls.** The base against itself, the *self control*, must pass, in every tier. Each
 *canary*, built into the head with the `parity-canary` feature of `yuna`, `yuna-layout` or
@@ -1425,8 +1442,8 @@ threshold, which must be flagged: for the CI tier `spin` (Yuna's own instruction
 switch a frame, more than twice: one a frame is the least), `round`, `layout`, `motion`; for the
 timed tier `spin-draw` (the processor kept busy inside each frame's drawing, which its time
 counts) and `start` (a sleep as Yuna starts) ([`canary.rs`](../crates/yuna/src/canary.rs)). No
-canary covers the GPU tier's memory yet. No shipped build has the feature; `scripts/check.sh`
-lints it.
+canary covers the GPU tier's memory, nor the latch's figures, yet. No shipped build has the
+feature; `scripts/check.sh` lints it.
 
 ### The timed tier
 

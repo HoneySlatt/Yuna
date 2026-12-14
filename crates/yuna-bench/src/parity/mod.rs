@@ -7,7 +7,8 @@
 //! - [`scenario`]: the scenarios, and one run of one of them: Yuna on the manual clock, driven by
 //!   the script's MCP client ([`mcp`]) and its lockstep client ([`lockstep`]), natively or under
 //!   valgrind ([`valgrind`]).
-//! - [`operations`]: the layout's and motion's operations, counted by callgrind.
+//! - [`operations`]: the counted programs: the layout's and motion's operations, counted by
+//!   callgrind, and the scene's latch, counted by callgrind and DHAT.
 //! - [`figures`]: the figures from the runs, their classes and thresholds; [`rule`]: the verdicts.
 //! - [`timed`]: the timed tier, its pairs and their disturbance; [`start`]: a timed start;
 //!   [`soak`]: ten instances a side held at rest.
@@ -60,8 +61,9 @@ use crate::sandbox::RENDER_NODE;
 
 const HELP: &str = "\
 yuna-bench parity: two builds of Yuna compared (ADR-0142): in CI, on figures the machine's load
-does not move, callgrind's instructions, DHAT's allocations, memory, wakes, the layout's
-operations; once per milestone, on the GPU's memory and on timed figures judged over pairs.
+does not move, callgrind's instructions, DHAT's allocations, memory, wakes, the layout's and
+motion's operations and the scene's latch; once per milestone, on the GPU's memory and on timed
+figures judged over pairs.
 
   yuna-bench parity run [options]
 
@@ -87,7 +89,8 @@ Options:
                               round, layout, motion; for the timed tier, spin-draw (a busy wait
                               in each frame's drawing) and start (a sleep as Yuna starts)
   --scenario <list>           ci and gpu: idle, partial, full, motion, scaled, many, input, and
-                              for ci operations (default: all; with ci, idle is always run, the
+                              for ci operations, the counted programs: the layout's, motion's
+                              and the latch's (default: all; with ci, idle is always run, the
                               others subtract it); timed: partial, scaled, full-4k,
                               start-1080p, start-4k, soak (default: all)
   --repeat <n>                ci and gpu: measure each figure n times on each side (default: 1)
@@ -457,16 +460,19 @@ fn plan_side(side: Side, built: &Built, parts: &[String], repeat: u32) -> Vec<Jo
             let Ok(cases) = cases else { continue };
             let repeats = operations::repeats(program);
             for case in cases {
-                for count in [repeats, 2 * repeats] {
-                    jobs.push(Job {
-                        side,
-                        what: What::Operation {
-                            program: program.clone(),
-                            case: case.clone(),
-                            repeats: count,
-                        },
-                        repeat,
-                    });
+                for tool in operations::tools(program) {
+                    for count in [repeats, 2 * repeats] {
+                        jobs.push(Job {
+                            side,
+                            what: What::Operation {
+                                program: program.clone(),
+                                case: case.clone(),
+                                tool,
+                                repeats: count,
+                            },
+                            repeat,
+                        });
+                    }
                 }
             }
         }
@@ -932,8 +938,8 @@ fn thresholds_of(
     if later_kinds_lacking(&head_thresholds).next().is_some() {
         let lacking = fill_later_kinds(&mut head_thresholds, &own()?);
         notes.push(format!(
-            "the head's {} has no entry for {lacking:?}, the GPU and timed tiers' kinds, which \
-             came after it: the script's own judge them",
+            "the head's {} has no entry for {lacking:?}, kinds of figure that came after it: \
+             the script's own judge them",
             thresholds::PATH
         ));
     }
@@ -953,17 +959,18 @@ fn thresholds_of(
     let (base_thresholds, filled) = base_reference(base_thresholds, before, &own()?);
     if !filled.is_empty() {
         notes.push(format!(
-            "the base's {} has no entry for {filled:?}, the GPU and timed tiers' kinds: the head \
-             may not loosen the push before's, or else the script's own",
+            "the base's {} has no entry for {filled:?}, kinds of figure that came after it: the \
+             head may not loosen the push before's, or else the script's own",
             thresholds::PATH
         ));
     }
     Ok((head_thresholds, Some(base_thresholds)))
 }
 
-/// The entries the head may not loosen: the base's, and for the GPU and timed tiers' kinds the
-/// base's file lacks, a base from before them, the push before's (`before`), else the script's
-/// own: so that no later kind is loosened unseen. Gives them, and the kinds filled.
+/// The entries the head may not loosen: the base's, and for the later kinds the base's file
+/// lacks ([`figures::later_kinds`]: the GPU tier's, the timed tier's and the latch's), a base from
+/// before them, the push before's (`before`), else the script's own: so that no later kind is
+/// loosened unseen. Gives them, and the kinds filled.
 fn base_reference(
     base: Option<thresholds::Thresholds>,
     before: Option<&thresholds::Thresholds>,
@@ -978,17 +985,16 @@ fn base_reference(
     (base, lacking)
 }
 
-/// The GPU and timed tiers' kinds that `thresholds` has no `*` for: a file from before them.
+/// The later kinds ([`figures::later_kinds`]) that `thresholds` has no `*` for: a file from
+/// before them.
 fn later_kinds_lacking(thresholds: &thresholds::Thresholds) -> impl Iterator<Item = &'static str> {
-    figures::GPU_KINDS
-        .iter()
-        .chain(&figures::TIMED_KINDS)
+    figures::later_kinds()
         .map(|kind| kind.name)
         .filter(|kind| thresholds.lookup(kind, "*").is_none())
 }
 
-/// Gives `head` the entries of `own`, the script's own file, for the GPU and timed tiers' kinds
-/// it has none for; gives those kinds. A head's own entries are never replaced.
+/// Gives `head` the entries of `own`, the script's own file, for the later kinds it has none
+/// for; gives those kinds. A head's own entries are never replaced.
 fn fill_later_kinds(
     head: &mut thresholds::Thresholds,
     own: &thresholds::Thresholds,
@@ -1132,7 +1138,7 @@ fn new_moves(
 
 /// The check of the baseline's move, at the push that makes it: the head run against the old
 /// baseline, `old`, where a figure may be worse, or judged more loosely than the old baseline's
-/// file judges it, only if a new move names it.
+/// file judges it, or new, only if a new move names it ([`sort_against_old`]).
 fn check_move(
     old: &str,
     moves: &NewMoves,
@@ -1173,14 +1179,32 @@ fn check_move(
             moves: &moves.figures,
         },
     );
-    for figure in &against_old {
+    sort_against_old(&against_old, &old_built, &mut check);
+    Ok(check)
+}
+
+/// Sorts the head's figures judged against the old baseline, built as `old`, into `check`, by
+/// what its moves name: a figure worse that a move names was moved on purpose; a figure the head
+/// measured and the old baseline cannot, its tree lacking the figure's counted program, is new,
+/// and the baseline gains it if a move names it; any other figure worse or void is unnamed.
+fn sort_against_old(against_old: &[figures::Judged], old: &Built, check: &mut record::MoveCheck) {
+    for figure in against_old {
         let named = check
             .named
             .iter()
             .any(|n| *n == figure.name || n == figure.kind.name);
+        // A tree that lacks the program built; one whose build failed lacks every program and
+        // gains nothing.
+        let new_program = build::EXAMPLES.iter().any(|e| e.name == figure.group)
+            && old.info.error.is_none()
+            && !old.programs.contains_key(&figure.group)
+            && figure.medians[1].is_some();
         match &figure.verdict {
             rule::Verdict::Worse if named => check.worse.push(figure.name.clone()),
             rule::Verdict::Worse => check.unnamed.push(figure.name.clone()),
+            rule::Verdict::Void(_) if named && new_program => {
+                check.added.push(figure.name.clone());
+            }
             rule::Verdict::Void(reason) => {
                 check
                     .unnamed
@@ -1189,7 +1213,6 @@ fn check_move(
             _ => {}
         }
     }
-    Ok(check)
 }
 
 /// Which push moved each figure of `worse`: the push before run on their scenarios and judged
@@ -1224,7 +1247,7 @@ fn which_push(
     let mut parts: Vec<String> = worse
         .iter()
         .map(|figure| match figure.group.as_str() {
-            "operations" | "motion_operations" => "operations".to_owned(),
+            "operations" | "motion_operations" | "latch" => "operations".to_owned(),
             scenario => scenario.to_owned(),
         })
         .collect();
@@ -1318,11 +1341,18 @@ fn run_jobs(
                         What::Operation {
                             program,
                             case,
+                            tool,
                             repeats,
                         } => match built[&side].programs.get(program) {
-                            Some(path) => {
-                                operations::run(path, &tools.valgrind, case, *repeats, &folder)
-                            }
+                            Some(path) => operations::run(
+                                path,
+                                program,
+                                &tools.valgrind,
+                                *tool,
+                                case,
+                                *repeats,
+                                &folder,
+                            ),
                             None => Outcome {
                                 error: Some(format!("no {program}")),
                                 ..Outcome::default()
@@ -1970,10 +2000,7 @@ mod tests {
         assert_eq!(loosened(&reference), None);
         // A base without the file is checked on the later kinds all the same.
         let (reference, filled) = base_reference(None, None, &own);
-        assert_eq!(
-            filled.len(),
-            figures::GPU_KINDS.len() + figures::TIMED_KINDS.len()
-        );
+        assert_eq!(filled.len(), figures::later_kinds().count());
         assert!(loosened(&reference).is_some());
         // A base that has the kinds keeps its own entries.
         let (reference, filled) = base_reference(Some(own.clone()), Some(&head), &own);
@@ -2014,5 +2041,200 @@ mod tests {
         let mut failed = built.clone();
         failed.info.error = Some("cargo failed".to_owned());
         assert_eq!(plan(&options, &[&failed, &built], 42).len(), 20);
+    }
+    #[test]
+    fn the_latchs_cases_run_under_callgrind_and_dhat_twice_each() {
+        let mut built = Built {
+            info: build::SideInfo::default(),
+            programs: BTreeMap::from([("yuna".to_owned(), PathBuf::from("/w/yuna"))]),
+            cases: BTreeMap::new(),
+            thresholds: None,
+            run_environment: Vec::new(),
+        };
+        built.cases.insert(
+            "latch".to_owned(),
+            Ok(vec![
+                "grid-15/commit".to_owned(),
+                "strip-10000/commit".to_owned(),
+            ]),
+        );
+        built.cases.insert(
+            "operations".to_owned(),
+            Ok(vec!["arrange@100-dwindle".to_owned()]),
+        );
+        let options = read(&["--scenario", "operations"]).unwrap();
+        let jobs = plan(&options, &[&built, &built], 7);
+        // 2 sides × (2 cases × 2 tools + 1 case × 1 tool) × 2 lengths.
+        assert_eq!(jobs.len(), 20);
+        let labels: std::collections::BTreeSet<String> = jobs.iter().map(Job::label).collect();
+        assert_eq!(labels.len(), jobs.len(), "each run's label is its own");
+        let n = operations::repeats("latch");
+        for tool in ["callgrind", "dhat"] {
+            for count in [n, 2 * n] {
+                let label = format!("head/latch/strip-10000/commit/{tool}-{count}/1");
+                assert!(labels.contains(&label), "{label} in {labels:?}");
+            }
+        }
+        let n = operations::repeats("operations");
+        assert!(labels.contains(&format!(
+            "base/operations/arrange@100-dwindle/callgrind-{n}/1"
+        )));
+        assert!(
+            !labels
+                .iter()
+                .any(|l| l.starts_with("base/operations/") && l.contains("dhat"))
+        );
+    }
+
+    #[test]
+    fn a_move_gains_the_figures_of_a_program_the_old_baseline_lacks_only_where_it_names_them() {
+        let thresholds = thresholds::parse(
+            &fs::read_to_string(crate::scenarios::workspace().join(thresholds::PATH)).unwrap(),
+        )
+        .unwrap();
+        let run = |side, case: &str, tool, repeats: u64, value: f64| Finished {
+            job: Job {
+                side,
+                what: What::Operation {
+                    program: "latch".to_owned(),
+                    case: case.to_owned(),
+                    tool,
+                    repeats,
+                },
+                repeat: 1,
+            },
+            outcome: Outcome {
+                readings: BTreeMap::from([
+                    ("instructions".to_owned(), value),
+                    ("blocks".to_owned(), 0.0),
+                ]),
+                digest: Some(format!("{repeats}")),
+                ..Outcome::default()
+            },
+        };
+        let mut finished = Vec::new();
+        for case in ["grid-15/commit", "strip-10000/commit"] {
+            for tool in [Tool::Callgrind, Tool::Dhat] {
+                finished.push(run(Side::Head, case, tool, 20, 1_000_000.0));
+                finished.push(run(Side::Head, case, tool, 40, 2_000_000.0));
+            }
+        }
+        let mut head = Built {
+            info: build::SideInfo::default(),
+            programs: BTreeMap::from([
+                ("yuna".to_owned(), PathBuf::from("/w/yuna")),
+                ("latch".to_owned(), PathBuf::from("/w/latch")),
+            ]),
+            cases: BTreeMap::new(),
+            thresholds: None,
+            run_environment: Vec::new(),
+        };
+        head.cases.insert(
+            "latch".to_owned(),
+            Ok(vec![
+                "grid-15/commit".to_owned(),
+                "strip-10000/commit".to_owned(),
+            ]),
+        );
+        // The other counted programs, with no case here.
+        for program in ["operations", "motion_operations"] {
+            head.programs
+                .insert(program.to_owned(), PathBuf::from("/w/").join(program));
+            head.cases.insert(program.to_owned(), Ok(Vec::new()));
+        }
+        // The old baseline, from before the latch: its tree lacks the program.
+        let mut old = head.clone();
+        old.programs.remove("latch");
+        old.cases.remove("latch");
+        let against_old = figures::judge_all(
+            &figures::against(&finished, Side::Old),
+            &[&old, &head],
+            figures::Judging {
+                head: &thresholds,
+                base: None,
+                moves: &[],
+            },
+        );
+        let sorted = |named: &[&str]| {
+            let mut check = record::MoveCheck {
+                named: named.iter().map(|n| (*n).to_owned()).collect(),
+                ..record::MoveCheck::default()
+            };
+            sort_against_old(&against_old, &old, &mut check);
+            check
+        };
+        // Named by their kinds: the four figures of the two cases are new, the checks the head's
+        // alone, nothing unnamed.
+        let check = sorted(&["instructions a latch", "allocations a latch"]);
+        assert_eq!(check.added.len(), 4, "{check:?}");
+        assert!(check.unnamed.is_empty(), "{check:?}");
+        assert!(check.worse.is_empty());
+        // Named not at all, or in part: what no move names is unnamed, void against the old.
+        let check = sorted(&[]);
+        assert!(check.added.is_empty());
+        assert_eq!(check.unnamed.len(), 4, "{check:?}");
+        let check = sorted(&["latch: grid-15/commit, instructions a latch"]);
+        assert_eq!(check.added, ["latch: grid-15/commit, instructions a latch"]);
+        assert_eq!(check.unnamed.len(), 3, "{check:?}");
+        // Where the old baseline has the program, a void figure is never gained by naming it.
+        let mut failed = finished.clone();
+        failed.push(run(
+            Side::Old,
+            "grid-15/commit",
+            Tool::Callgrind,
+            20,
+            f64::NAN,
+        ));
+        let against_failed = figures::judge_all(
+            &figures::against(&failed, Side::Old),
+            &[&head, &head],
+            figures::Judging {
+                head: &thresholds,
+                base: None,
+                moves: &[],
+            },
+        );
+        let mut check = record::MoveCheck {
+            named: vec![
+                "instructions a latch".to_owned(),
+                "allocations a latch".to_owned(),
+            ],
+            ..record::MoveCheck::default()
+        };
+        sort_against_old(&against_failed, &head, &mut check);
+        assert!(check.added.is_empty(), "{check:?}");
+        assert!(!check.unnamed.is_empty(), "{check:?}");
+        // An old baseline whose build failed lacks every program, not the latch alone: naming
+        // the latch's kinds gains nothing.
+        let mut broken = old.clone();
+        broken.info.error = Some("cargo build failed".to_owned());
+        let mut check = record::MoveCheck {
+            named: vec![
+                "instructions a latch".to_owned(),
+                "allocations a latch".to_owned(),
+            ],
+            ..record::MoveCheck::default()
+        };
+        sort_against_old(&against_old, &broken, &mut check);
+        assert!(check.added.is_empty(), "{check:?}");
+        assert_eq!(check.unnamed.len(), 4, "{check:?}");
+    }
+
+    #[test]
+    fn a_head_from_before_the_latch_takes_its_kinds_from_the_scripts_file() {
+        let own = thresholds::parse(
+            &fs::read_to_string(crate::scenarios::workspace().join(thresholds::PATH)).unwrap(),
+        )
+        .unwrap();
+        let mut head = own.clone();
+        head.entries.retain(|entry| {
+            !figures::LATCH_KINDS
+                .iter()
+                .any(|kind| kind.name == entry.figure)
+        });
+        assert!(head.check(&figures::kind_names()).is_err());
+        let lacking = fill_later_kinds(&mut head, &own);
+        assert_eq!(lacking.len(), figures::LATCH_KINDS.len());
+        head.check(&figures::kind_names()).unwrap();
     }
 }

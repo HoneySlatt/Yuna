@@ -13,6 +13,13 @@
 //! `rest` tool's) are entered at the periods' ends alone, names Stage 2 changes; DHAT cuts nothing.
 //! A figure is compared only where both builds did the same work ([`equal_work`]).
 //!
+//! The counted programs' figures (`operations.rs`) are differences too: a case's run of `2n`
+//! repeats less its run of `n`, over `n`, compared only where every run of the case printed the
+//! same digest. The latch's program gives two a case, its instructions and its allocations a
+//! latch, and ADR-0189's two checks, budgets judged on the head's figures alone. Unlike Yuna, that
+//! program names the work it does not want counted, its batches, by a function of its own, which
+//! callgrind's toggle and DHAT's stacks leave out (`operations.rs`).
+//!
 //! The GPU tier's figures ([`GPU_KINDS`]) are judged here as the CI tier's are ([`judge_gpu`]);
 //! the timed tier's kinds ([`TIMED_KINDS`]) are named here, and judged over pairs in `timed.rs`.
 
@@ -78,12 +85,14 @@ pub enum What {
         /// Its measured periods.
         periods: u32,
     },
-    /// A case of an operations program, repeated.
+    /// A case of a counted program, repeated under a tool of valgrind.
     Operation {
-        /// The program: `operations` or `motion_operations`.
+        /// The program: `operations`, `motion_operations` or `latch`.
         program: String,
         /// The case.
         case: String,
+        /// What counts it.
+        tool: Tool,
         /// Its repeats.
         repeats: u64,
     },
@@ -121,8 +130,9 @@ impl Job {
             What::Operation {
                 program,
                 case,
+                tool,
                 repeats,
-            } => format!("{program}/{case}-{repeats}"),
+            } => format!("{program}/{case}/{}-{repeats}", tool.name()),
             What::Start {
                 start,
                 device,
@@ -315,6 +325,76 @@ pub const MOTION_OPERATION: Kind = Kind {
     },
 };
 
+/// A latch's instructions, its list's return included, from the latch's program.
+pub const LATCH: Kind = Kind {
+    name: "instructions a latch",
+    unit: "instructions",
+    from: From::Difference {
+        tool: Tool::Callgrind,
+        reading: "instructions",
+        less_idle: false,
+    },
+};
+
+/// A latch's heap allocations, its list's return included, from the latch's program.
+pub const LATCH_ALLOCATIONS: Kind = Kind {
+    name: "allocations a latch",
+    unit: "blocks",
+    from: From::Difference {
+        tool: Tool::Dhat,
+        reading: "blocks",
+        less_idle: false,
+    },
+};
+
+/// ADR-0189's first check, on the head alone: the most a latch allocates in any case of the
+/// latch's program, against a budget of none: a warm latch allocates nothing.
+pub const LATCH_ALLOCATIONS_MOST: Kind = Kind {
+    name: "allocations a latch, the most of any case",
+    unit: "blocks",
+    from: From::Difference {
+        tool: Tool::Dhat,
+        reading: "blocks",
+        less_idle: false,
+    },
+};
+
+/// ADR-0189's second check, on the head alone: a case's instructions a latch on the strip of
+/// 10,000 windows over the same case's on the scene of 15 drawn windows, against a budget of
+/// twice.
+pub const LATCH_STRIP_OVER_FIFTEEN: Kind = Kind {
+    name: "instructions a latch, the strip over 15 windows",
+    unit: "times",
+    from: From::Difference {
+        tool: Tool::Callgrind,
+        reading: "instructions",
+        less_idle: false,
+    },
+};
+
+/// The latch's kinds of figure: a case's two, and ADR-0189's two checks.
+pub const LATCH_KINDS: [Kind; 4] = [
+    LATCH,
+    LATCH_ALLOCATIONS,
+    LATCH_ALLOCATIONS_MOST,
+    LATCH_STRIP_OVER_FIFTEEN,
+];
+
+/// The latch's program, as `build.rs` names it.
+const LATCH_PROGRAM: &str = "latch";
+
+/// The scene of ADR-0189's second check, as the latch's program names it: 10,000 windows on one
+/// strip, about 15 drawn.
+const STRIP: &str = "strip-10000";
+
+/// The scene the strip is compared with: 15 windows, all drawn.
+const FIFTEEN: &str = "grid-15";
+
+/// The cases of the latch's program that the second check does not compare: `overlap` stacks
+/// up to 1,500 windows on one place, all of them drawn, so that the strip draws 1,500 windows
+/// where the scene of 15 draws 15: not the same work.
+const NOT_COMPARED: [&str; 1] = ["overlap"];
+
 /// The GPU tier's figures, of each scenario run natively on the GPU, at rest after its measured
 /// periods: the kernel's DRM memory of Yuna's clients, each client once; its own, resident less
 /// shared, parity, and its shared part, recorded, as the thresholds file says.
@@ -398,6 +478,32 @@ impl Kind {
     pub fn is_timed(&self) -> bool {
         self.from == From::Timed
     }
+
+    /// The tool of valgrind that counts it, for a figure from valgrind's runs.
+    pub fn tool(&self) -> Option<Tool> {
+        match self.from {
+            From::Difference { tool, .. } => Some(tool),
+            From::Native { .. } | From::Gpu { .. } | From::Timed => None,
+        }
+    }
+
+    /// The reading of a run it is taken from, for a figure from valgrind's runs.
+    fn reading(&self) -> Option<&'static str> {
+        match self.from {
+            From::Difference { reading, .. } => Some(reading),
+            From::Native { .. } | From::Gpu { .. } | From::Timed => None,
+        }
+    }
+}
+
+/// The kinds of figure each case of the counted program `program` gives; the tools that count
+/// them are the ones its runs take (`operations.rs`).
+pub fn operation_kinds(program: &str) -> &'static [Kind] {
+    match program {
+        "motion_operations" => &[MOTION_OPERATION],
+        LATCH_PROGRAM => &[LATCH, LATCH_ALLOCATIONS],
+        _ => &[OPERATION],
+    }
 }
 
 /// The interval a timed figure was judged on: on `ln(head / base)` over its quiet pairs, or on
@@ -455,10 +561,15 @@ pub fn kind_names() -> Vec<&'static str> {
     KINDS
         .iter()
         .chain([&WAKES_BY_SOURCE, &OPERATION, &MOTION_OPERATION])
-        .chain(&GPU_KINDS)
-        .chain(&TIMED_KINDS)
+        .chain(later_kinds())
         .map(|kind| kind.name)
         .collect()
+}
+
+/// The kinds of figure that came after the first thresholds file, of format 1: the GPU tier's,
+/// the timed tier's and the latch's. A file from before one lacks its entries.
+pub fn later_kinds() -> impl Iterator<Item = &'static Kind> {
+    GPU_KINDS.iter().chain(&TIMED_KINDS).chain(&LATCH_KINDS)
 }
 
 /// Every figure of the GPU tier's runs `finished` on the builds `built` (base then head), judged
@@ -641,7 +752,7 @@ pub fn entry_of<'a>(
     }
 }
 
-/// The figures of the operations programs.
+/// The figures of the counted programs, and ADR-0189's checks on the latch's.
 fn judge_operations(finished: &[Finished], built: &[&Built; 2], judging: Judging) -> Vec<Judged> {
     let mut cases: BTreeMap<(String, String), ()> = BTreeMap::new();
     for run in finished {
@@ -649,8 +760,8 @@ fn judge_operations(finished: &[Finished], built: &[&Built; 2], judging: Judging
             cases.insert((program.clone(), case.clone()), ());
         }
     }
-    // A program in neither tree, or whose cases a side could not list, is one void figure: its
-    // cases are not known.
+    // A program in neither tree, or whose cases a side could not list, is one void figure of
+    // each kind: its cases are not known.
     for example in super::build::EXAMPLES {
         let anywhere = built
             .iter()
@@ -664,86 +775,226 @@ fn judge_operations(finished: &[Finished], built: &[&Built; 2], judging: Judging
     }
     let mut judged = Vec::new();
     for (program, case) in cases.into_keys() {
-        let measure = |side: Side| -> Result<Vec<f64>, String> {
-            let build = built[side as usize];
-            if let Some(error) = &build.info.error {
-                return Err(format!("its build failed: {error}"));
+        let kinds = operation_kinds(&program);
+        for kind in kinds {
+            let measure = |side: Side| -> Result<Vec<f64>, String> {
+                if let Some(reason) = digests_differ(finished, &program, &case, &[]) {
+                    return Err(reason);
+                }
+                side_values(finished, built, side, &program, &case, *kind)
+            };
+            // One kind a case: the program names it; more: the figure names its kind.
+            let name = if kinds.len() == 1 {
+                format!("{program}: {case}")
+            } else {
+                format!("{program}: {case}, {}", kind.name)
+            };
+            judged.push(judge_one(
+                name,
+                (&program, &case),
+                *kind,
+                [measure(Side::Base), measure(Side::Head)],
+                judging,
+            ));
+        }
+    }
+    judged.extend(judge_latch_checks(finished, built, judging));
+    judged
+}
+
+/// ADR-0189's two checks, each a figure of class budget, judged on the head's runs alone
+/// whatever the base's: the most a latch allocates in any case, and for each case but those
+/// [`NOT_COMPARED`], the strip's instructions a latch over the scene of 15's. None where no case
+/// of the latch's ran on either side: the counted programs were not asked for, or neither tree
+/// has the program, which is a void figure of its own.
+fn judge_latch_checks(finished: &[Finished], built: &[&Built; 2], judging: Judging) -> Vec<Judged> {
+    let program = LATCH_PROGRAM;
+    let ran = finished
+        .iter()
+        .any(|run| matches!(&run.job.what, What::Operation { program: p, .. } if p == program));
+    if !ran {
+        return Vec::new();
+    }
+    let listed = |side: Side| -> Result<&Vec<String>, String> {
+        let build = built[side as usize];
+        if let Some(error) = &build.info.error {
+            return Err(format!("its build failed: {error}"));
+        }
+        match build.cases.get(program) {
+            Some(Ok(cases)) => Ok(cases),
+            Some(Err(error)) => Err(format!("its cases could not be listed: {error}")),
+            None => Err(format!("its tree has no {}", source_of(program))),
+        }
+    };
+    let most = |side: Side| -> Result<Vec<f64>, String> {
+        let cases = listed(side)?;
+        if cases.is_empty() {
+            return Err("its program lists no case".to_owned());
+        }
+        let mut most: Vec<f64> = Vec::new();
+        for case in cases {
+            let values = side_values(finished, built, side, program, case, LATCH_ALLOCATIONS)
+                .map_err(|e| format!("{case}: {e}"))?;
+            if !most.is_empty() && values.len() != most.len() {
+                return Err(format!("{case} was not measured as often as the others"));
             }
-            if let Some(Err(error)) = build.cases.get(&program) {
-                return Err(format!("its cases could not be listed: {error}"));
+            most.resize(values.len(), f64::NEG_INFINITY);
+            for (high, value) in most.iter_mut().zip(values) {
+                *high = high.max(value);
             }
-            if !build.programs.contains_key(&program) {
-                let source = super::build::EXAMPLES
-                    .iter()
-                    .find(|e| e.name == program)
-                    .map_or("", |e| e.source);
-                return Err(format!("its tree has no {source}"));
+        }
+        Ok(most)
+    };
+    let mut judged = vec![judge_one(
+        format!("{program}: {}", LATCH_ALLOCATIONS_MOST.name),
+        (program, program),
+        LATCH_ALLOCATIONS_MOST,
+        [most(Side::Base), most(Side::Head)],
+        judging,
+    )];
+    // The cases compared: those of the strip the head lists with the same case on the scene of
+    // 15, but those not compared.
+    let compared: Vec<String> = listed(Side::Head)
+        .map(|cases| {
+            cases
+                .iter()
+                .filter_map(|name| name.strip_prefix(STRIP)?.strip_prefix('/'))
+                .filter(|case| !NOT_COMPARED.contains(case))
+                .filter(|case| cases.contains(&format!("{FIFTEEN}/{case}")))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if compared.is_empty() {
+        // Never a pass for want of a case: one void figure says why.
+        let reason = listed(Side::Head).err().unwrap_or_else(|| {
+            format!("the head's program lists no case of {STRIP} with the same of {FIFTEEN}")
+        });
+        judged.push(judge_one(
+            format!("{program}: {STRIP}/* over {FIFTEEN}/*"),
+            (program, "*"),
+            LATCH_STRIP_OVER_FIFTEEN,
+            [Err(reason.clone()), Err(reason)],
+            judging,
+        ));
+        return judged;
+    }
+    for case in compared {
+        let (strip, fifteen) = (format!("{STRIP}/{case}"), format!("{FIFTEEN}/{case}"));
+        let ratio = |side: Side| -> Result<Vec<f64>, String> {
+            let over = side_values(finished, built, side, program, &strip, LATCH)
+                .map_err(|e| format!("{strip}: {e}"))?;
+            let under = side_values(finished, built, side, program, &fifteen, LATCH)
+                .map_err(|e| format!("{fifteen}: {e}"))?;
+            if over.len() != under.len() {
+                return Err(format!("{strip} and {fifteen} were not measured as often"));
             }
-            if let Some(reason) = digests_differ(finished, &program, &case) {
-                return Err(reason);
-            }
-            operation_values(finished, side, &program, &case)
-        };
-        let group = program.clone();
-        let kind = if program == "motion_operations" {
-            MOTION_OPERATION
-        } else {
-            OPERATION
+            Ok(over.iter().zip(&under).map(|(o, u)| o / u).collect())
         };
         judged.push(judge_one(
-            format!("{program}: {case}"),
-            (&group, &case),
-            kind,
-            [measure(Side::Base), measure(Side::Head)],
+            format!("{program}: {strip} over {fifteen}"),
+            (program, &case),
+            LATCH_STRIP_OVER_FIFTEEN,
+            [ratio(Side::Base), ratio(Side::Head)],
             judging,
         ));
     }
     judged
 }
 
-/// One value a measurement of `side` gives for `case` of `program`.
+/// The source of the counted program `program`, from its tree's root.
+fn source_of(program: &str) -> &'static str {
+    super::build::EXAMPLES
+        .iter()
+        .find(|e| e.name == program)
+        .map_or("", |e| e.source)
+}
+
+/// One value a measurement of `side` gives for `case` of `program`, a figure of `kind`; or why
+/// there is none: its build failed, its program could not list its cases or is missing, or its
+/// own runs of the case did not all do the same work.
+fn side_values(
+    finished: &[Finished],
+    built: &[&Built; 2],
+    side: Side,
+    program: &str,
+    case: &str,
+    kind: Kind,
+) -> Result<Vec<f64>, String> {
+    let build = built[side as usize];
+    if let Some(error) = &build.info.error {
+        return Err(format!("its build failed: {error}"));
+    }
+    if let Some(Err(error)) = build.cases.get(program) {
+        return Err(format!("its cases could not be listed: {error}"));
+    }
+    if !build.programs.contains_key(program) {
+        return Err(format!("its tree has no {}", source_of(program)));
+    }
+    if let Some(reason) = digests_differ(finished, program, case, &[side]) {
+        return Err(reason);
+    }
+    operation_values(finished, side, program, case, kind)
+}
+
+/// One value a measurement of `side` gives for `case` of `program`, a figure of `kind`.
 fn operation_values(
     finished: &[Finished],
     side: Side,
     program: &str,
     case: &str,
+    kind: Kind,
 ) -> Result<Vec<f64>, String> {
+    let (Some(tool), Some(reading)) = (kind.tool(), kind.reading()) else {
+        return Err(format!("{} is not counted by valgrind", kind.name));
+    };
     let runs = |side: Side| {
         finished.iter().filter(move |run| {
             run.job.side == side
-                && matches!(&run.job.what, What::Operation { program: p, case: c, .. }
-                    if p == program && c == case)
+                && matches!(&run.job.what, What::Operation { program: p, case: c, tool: t, .. }
+                    if p == program && c == case && *t == tool)
         })
     };
     let repeats = |run: &Finished| match run.job.what {
         What::Operation { repeats, .. } => repeats,
         What::Scenario { .. } | What::Start { .. } => 0,
     };
-    let shorter = runs(side).map(repeats).min().ok_or("not run")?;
+    let shorter = runs(side)
+        .map(repeats)
+        .min()
+        .ok_or_else(|| format!("not run under {}", tool.name()))?;
     let mut values = Vec::new();
     for measurement in measurements(runs(side).map(|run| run.job.repeat)) {
-        let reading = |count: u64| -> Result<f64, String> {
+        let read = |count: u64| -> Result<f64, String> {
             let run = runs(side)
                 .find(|run| repeats(run) == count && run.job.repeat == measurement)
-                .ok_or_else(|| format!("no run of {count} repeats"))?;
-            reading_of(&run.outcome, "instructions")
+                .ok_or_else(|| format!("no {} run of {count} repeats", tool.name()))?;
+            reading_of(&run.outcome, reading)
         };
-        values.push((reading(2 * shorter)? - reading(shorter)?) / shorter as f64);
+        values.push((read(2 * shorter)? - read(shorter)?) / shorter as f64);
     }
     Ok(values)
 }
 
-/// Why `case`'s runs did not all do the same work: their digests differ.
-fn digests_differ(finished: &[Finished], program: &str, case: &str) -> Option<String> {
+/// Why `case`'s runs did not all do the same work: their digests differ, among the runs of
+/// `sides`, or of every side when none is named.
+fn digests_differ(
+    finished: &[Finished],
+    program: &str,
+    case: &str,
+    sides: &[Side],
+) -> Option<String> {
     let mut by_repeats: BTreeMap<u64, BTreeSet<(Side, String)>> = BTreeMap::new();
     for run in finished {
         if let What::Operation {
             program: p,
             case: c,
             repeats,
+            ..
         } = &run.job.what
             && p == program
             && c == case
+            && (sides.is_empty() || sides.contains(&run.job.side))
             && let Some(digest) = &run.outcome.digest
         {
             by_repeats
@@ -980,7 +1231,8 @@ mod tests {
     use crate::parity::lockstep::Counts;
     use crate::parity::scenario::{Work, named};
 
-    /// The tests' thresholds: every kind's `*`, 0.5 % and at least 0.5, operations' at least 100.
+    /// The tests' thresholds: every kind's `*`, 0.5 % and at least 0.5, operations' at least 100;
+    /// ADR-0189's checks their budgets, as the tracked file gives them.
     fn thresholds() -> Thresholds {
         Thresholds {
             entries: kind_names()
@@ -988,10 +1240,11 @@ mod tests {
                 .map(|figure| super::super::thresholds::Entry {
                     figure: figure.to_owned(),
                     group: "*".to_owned(),
-                    class: if figure == "Pss_File" {
-                        Class::Recorded
-                    } else {
-                        Class::Parity
+                    class: match figure {
+                        "Pss_File" => Class::Recorded,
+                        _ if figure == LATCH_ALLOCATIONS_MOST.name => Class::Budget(0.0),
+                        _ if figure == LATCH_STRIP_OVER_FIFTEEN.name => Class::Budget(2.0),
+                        _ => Class::Parity,
                     },
                     threshold: Threshold {
                         relative: 0.005,
@@ -1268,6 +1521,7 @@ mod tests {
                 what: What::Operation {
                     program: "operations".to_owned(),
                     case: "focus-left-right@100-scrolling".to_owned(),
+                    tool: Tool::Callgrind,
                     repeats,
                 },
                 repeat: 1,
@@ -1325,5 +1579,238 @@ mod tests {
             verdict.reason().unwrap().contains("could not be listed"),
             "{verdict:?}"
         );
+    }
+    /// A run of the latch's `case`, `repeats` times under `tool`, on `side`, its reading `value`.
+    fn latch_run(side: Side, case: &str, tool: Tool, repeats: u64, value: f64) -> Finished {
+        let reading = match tool {
+            Tool::Callgrind => "instructions",
+            Tool::Dhat => "blocks",
+        };
+        Finished {
+            job: Job {
+                side,
+                what: What::Operation {
+                    program: "latch".to_owned(),
+                    case: case.to_owned(),
+                    tool,
+                    repeats,
+                },
+                repeat: 1,
+            },
+            outcome: Outcome {
+                readings: BTreeMap::from([(reading.to_owned(), value)]),
+                digest: Some(format!("{case}-{repeats}")),
+                ..Outcome::default()
+            },
+        }
+    }
+
+    /// Both sides' runs of the latch's `cases`, each `(case, instructions a latch, blocks a
+    /// latch)` over 20 repeats, a setup of 10,000 instructions and 100 blocks; and a build that
+    /// lists them.
+    fn latch_runs(cases: &[(&str, f64, f64)]) -> (Vec<Finished>, Built) {
+        let mut finished = Vec::new();
+        for side in [Side::Base, Side::Head] {
+            for (case, instructions, blocks) in cases {
+                for repeats in [20, 40] {
+                    let count = repeats as f64;
+                    finished.push(latch_run(
+                        side,
+                        case,
+                        Tool::Callgrind,
+                        repeats,
+                        10_000.0 + count * instructions,
+                    ));
+                    finished.push(latch_run(
+                        side,
+                        case,
+                        Tool::Dhat,
+                        repeats,
+                        100.0 + count * blocks,
+                    ));
+                }
+            }
+        }
+        let mut with = built();
+        with.programs.insert("latch".to_owned(), "/w/latch".into());
+        with.cases.insert(
+            "latch".to_owned(),
+            Ok(cases.iter().map(|(case, ..)| (*case).to_owned()).collect()),
+        );
+        (finished, with)
+    }
+
+    #[test]
+    fn a_latch_case_gives_its_instructions_and_its_allocations() {
+        let (finished, with) = latch_runs(&[("grid-15/commit", 60_000.0, 0.0)]);
+        let judged = judge(&finished, &[&with, &with]);
+        let instructions = figure(&judged, "latch: grid-15/commit, instructions a latch");
+        assert_eq!(instructions.medians, [Some(60_000.0), Some(60_000.0)]);
+        assert_eq!(instructions.verdict, Verdict::NoWorse);
+        let allocations = figure(&judged, "latch: grid-15/commit, allocations a latch");
+        assert_eq!(allocations.medians, [Some(0.0), Some(0.0)]);
+        assert_eq!(allocations.verdict, Verdict::NoWorse);
+        // A base whose tree lacks the program: every figure of a case void, never passed.
+        let without = built();
+        let judged = judge(&finished, &[&without, &with]);
+        let verdict = &figure(&judged, "latch: grid-15/commit, allocations a latch").verdict;
+        assert!(
+            verdict.reason().unwrap().contains("its tree has no"),
+            "{verdict:?}"
+        );
+    }
+
+    #[test]
+    fn a_warm_latch_that_allocates_fails_its_check_whatever_the_base() {
+        let cases = [
+            ("grid-15/commit", 60_000.0, 0.0),
+            ("grid-15/return", 52_000.0, 0.0),
+            ("strip-10000/commit", 64_000.0, 0.0),
+            ("strip-10000/return", 56_000.0, 0.0),
+        ];
+        let (finished, with) = latch_runs(&cases);
+        let judged = judge(&finished, &[&with, &with]);
+        let check = figure(&judged, "latch: allocations a latch, the most of any case");
+        assert_eq!(check.medians[1], Some(0.0));
+        assert_eq!(check.class, Class::Budget(0.0));
+        assert_eq!(check.verdict, Verdict::NoWorse);
+        // One block in 20 latches of one case, on both sides: parity holds, the check fails.
+        let mut allocating = finished.clone();
+        for run in &mut allocating {
+            if let What::Operation {
+                case,
+                tool: Tool::Dhat,
+                repeats: 40,
+                ..
+            } = &run.job.what
+                && case == "strip-10000/return"
+            {
+                *run.outcome.readings.get_mut("blocks").unwrap() += 1.0;
+            }
+        }
+        let judged = judge(&allocating, &[&with, &with]);
+        assert_eq!(
+            figure(&judged, "latch: strip-10000/return, allocations a latch").verdict,
+            Verdict::NoWorse
+        );
+        let check = figure(&judged, "latch: allocations a latch, the most of any case");
+        assert_eq!(check.medians, [Some(0.05), Some(0.05)]);
+        assert_eq!(check.verdict, Verdict::Worse);
+        // A base without the program changes nothing: the check is the head's.
+        let without = built();
+        let judged = judge(&allocating, &[&without, &with]);
+        let check = figure(&judged, "latch: allocations a latch, the most of any case");
+        assert_eq!(check.medians, [None, Some(0.05)]);
+        assert_eq!(check.verdict, Verdict::Worse);
+        let judged = judge(&finished, &[&without, &with]);
+        assert_eq!(
+            figure(&judged, "latch: allocations a latch, the most of any case").verdict,
+            Verdict::NoWorse
+        );
+        // A head whose run of a case failed: void, never a pass.
+        let mut failed = finished.clone();
+        let last = failed.len() - 1;
+        failed[last].outcome.error = Some("ended with 101".to_owned());
+        let judged = judge(&failed, &[&with, &with]);
+        assert!(matches!(
+            figure(&judged, "latch: allocations a latch, the most of any case").verdict,
+            Verdict::Void(_)
+        ));
+    }
+
+    #[test]
+    fn the_strip_costs_within_twice_the_scene_of_15_case_by_case() {
+        let cases = [
+            ("grid-15/camera", 200_000.0, 0.0),
+            ("grid-15/overlap", 45_000.0, 0.0),
+            ("grid-15/unchanged", 77.0, 0.0),
+            ("strip-10000/camera", 310_000.0, 0.0),
+            ("strip-10000/overlap", 4_300_000.0, 0.0),
+            ("strip-10000/unchanged", 77.0, 0.0),
+            // A case of the strip alone is not compared.
+            ("strip-10000/alone", 1.0e9, 0.0),
+        ];
+        let (finished, with) = latch_runs(&cases);
+        let judged = judge(&finished, &[&with, &with]);
+        let camera = figure(&judged, "latch: strip-10000/camera over grid-15/camera");
+        assert_eq!(camera.medians[1], Some(1.55));
+        assert_eq!(camera.class, Class::Budget(2.0));
+        assert_eq!(camera.verdict, Verdict::NoWorse);
+        assert_eq!(
+            figure(
+                &judged,
+                "latch: strip-10000/unchanged over grid-15/unchanged"
+            )
+            .medians[1],
+            Some(1.0)
+        );
+        // The overlap stacks 1,500 drawn windows on the strip, 15 on the scene of 15: not
+        // compared, nor a case with no pair.
+        assert!(!judged.iter().any(|f| f.name.contains("overlap over")));
+        assert!(!judged.iter().any(|f| f.name.contains("alone over")));
+        // The strip's camera at 2.5 times the scene of 15's: worse, whatever the base.
+        let mut slower = finished.clone();
+        for run in &mut slower {
+            if run.job.side == Side::Head
+                && let What::Operation {
+                    case,
+                    tool: Tool::Callgrind,
+                    repeats,
+                    ..
+                } = &run.job.what
+                && case == "strip-10000/camera"
+            {
+                let count = *repeats as f64;
+                run.outcome
+                    .readings
+                    .insert("instructions".to_owned(), 10_000.0 + count * 500_000.0);
+            }
+        }
+        let without = built();
+        for base in [&with, &without] {
+            let judged = judge(&slower, &[base, &with]);
+            let camera = figure(&judged, "latch: strip-10000/camera over grid-15/camera");
+            assert_eq!(camera.medians[1], Some(2.5));
+            assert_eq!(camera.verdict, Verdict::Worse);
+        }
+        // A head that lists no pair to compare: one void figure, never a pass.
+        let (lonely, alone) = latch_runs(&[("strip-10000/camera", 310_000.0, 0.0)]);
+        let judged = judge(&lonely, &[&alone, &alone]);
+        let none = figure(&judged, "latch: strip-10000/* over grid-15/*");
+        assert!(
+            none.verdict
+                .reason()
+                .unwrap()
+                .contains("no case of strip-10000"),
+            "{none:?}"
+        );
+        // A head without the program, where the base ran its cases: both checks void.
+        let base_only: Vec<Finished> = finished
+            .iter()
+            .filter(|run| run.job.side == Side::Base)
+            .cloned()
+            .collect();
+        let judged = judge(&base_only, &[&with, &without]);
+        for name in [
+            "latch: strip-10000/* over grid-15/*",
+            "latch: allocations a latch, the most of any case",
+        ] {
+            let verdict = &figure(&judged, name).verdict;
+            assert!(
+                verdict.reason().unwrap().contains("its tree has no"),
+                "{name}: {verdict:?}"
+            );
+        }
+        // Neither tree has it: the program's own figures are void, the checks not judged.
+        let judged = judge(&[], &[&without, &without]);
+        assert!(matches!(
+            figure(&judged, "latch: *, instructions a latch").verdict,
+            Verdict::Void(_)
+        ));
+        assert!(!judged.iter().any(|f| f.kind == LATCH_ALLOCATIONS_MOST));
+        // A run that did not ask for the counted programs judges none of their figures, the
+        // checks included, though both trees have the program.
+        let judged = judge(&[], &[&with, &with]);
+        assert!(!judged.iter().any(|f| f.group == "latch"), "{judged:?}");
     }
 }

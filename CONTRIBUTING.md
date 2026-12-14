@@ -394,7 +394,8 @@ commits not pushed yet, `HEAD` for a tree's uncommitted changes. It tells the sc
 of the baseline are the head's own (below). It is needed against the pinned baseline, whose own
 file cannot hold the move to itself; against a base `--base` names, without it no move is the
 head's own. `--scenario` picks scenarios (`idle`, `partial`, `full`, `motion`,
-`scaled`, `many`, `input`, and `operations` for the layout's and motion's), `--repeat <n>`
+`scaled`, `many`, `input`, and `operations` for the counted programs: the layout's and motion's
+operations and the scene's latch), `--repeat <n>`
 measures each figure `n` times on each side, `--jobs` runs that many at once (by default the
 processors, 4 at most), `--seed` replays an order. It writes `target/parity/parity-<time>.json`
 and its report, `.md`, beside it (`--out` for another file). Its work folder holds the trees,
@@ -421,7 +422,13 @@ The figures' classes and thresholds are in
 threshold with the spread it came from. The head's file judges; a class the head changes, or a
 threshold or budget it makes looser, against the base's makes its figure void, unless a new
 move of the baseline names that figure. Measure a spread with `--base-path . --head-path .
---repeat 5`, and set the threshold at about three times it, with a floor.
+--repeat 5`, and set the threshold at about three times it, with a floor. A budget figure is
+judged on the head's value alone, whatever the base's: so are the two checks of
+[ADR-0189](docs/adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)
+on the scene's latch, counted at each push like its instructions and allocations a latch
+(`crates/yuna-scene/examples/latch.rs`): a warm latch allocates nothing in any case, and the
+strip of 10,000 windows costs within twice the scene of 15 drawn windows, in instructions, case
+by case but `overlap`, which draws 1,500 windows on the strip.
 
 A figure the head makes worse on purpose (Vulkan in place of GLES, a bound that costs memory)
 moves the baseline. A commit cannot name itself, so the new baseline is an earlier commit that
@@ -433,11 +440,13 @@ figure alone, for every scenario), why, and the ADR or the owner's go that allow
 change and its move together: the change alone is judged against the old baseline. Nothing else
 moves it. At the push that adds the move, CI also runs the head against the old baseline, the
 one the push before pinned: every figure worse there, or whose class, threshold or budget the
-head loosened against the old baseline's, must be named, else the run is void. Later pushes are
-judged against the new baseline, and may not loosen its classes or thresholds: a threshold
-loosened in the move's commit rather than the new baseline's would void every later push. A
-move once pushed is never changed or dropped, and a new move may not pin the commit the move
-before it pinned: the script refuses both. The first `[[move]]`, the first baseline, has no old
+head loosened against the old baseline's, must be named, else the run is void. So must a
+figure the old baseline cannot measure, its tree lacking the figure's counted program, as the
+latch's before its example: the move that names it, or its kind, gives it to the baseline.
+Later pushes are judged against the new baseline, and may not loosen its classes or
+thresholds: a threshold loosened in the move's commit rather than the new baseline's would void
+every later push. A move once pushed is never changed or dropped, and a new move may not pin the
+commit the move before it pinned: the script refuses both. The first `[[move]]`, the first baseline, has no old
 one to check against: `37d925a` set it by rewriting the placeholder move that the parity
 script's own commit, `500e804`, held, a rewrite the script now refuses.
 

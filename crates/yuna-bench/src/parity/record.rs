@@ -75,6 +75,10 @@ pub struct MoveCheck {
     pub named: Vec<String>,
     /// The figures worse than the old baseline that a move names: moved on purpose.
     pub worse: Vec<String>,
+    /// The figures the old baseline lacks, its tree lacking their program, that a move names:
+    /// the baseline gains them.
+    #[serde(default)]
+    pub added: Vec<String>,
     /// Those no move names, or not measured against the old baseline: the run is void.
     pub unnamed: Vec<String>,
 }

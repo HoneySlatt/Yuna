@@ -458,6 +458,44 @@ class = "parity"
 relative = 0.017
 absolute = 100
 basis = "3 × 0.561 %, its spread; the layout's and motion's hash maps take random keys at each start"
+
+# The scene's latch (ADR-0189), from crates/yuna-scene/examples/latch.rs: each case's
+# instructions and allocations a latch, its list's return included and its batch left out; then
+# ADR-0189's two checks, budgets judged on the head's figures alone. The spreads: the tree against
+# itself, five measurements a side, on the Steam Deck standing in for the desktop (AMD Custom APU
+# 0932), 2026-12-14 (.delegation/, local): every figure the same in all ten, the scene's tables
+# keyed by no random seed.
+
+[[threshold]]
+figure = "instructions a latch"
+group = "*"
+class = "parity"
+relative = 0.001
+absolute = 100
+basis = "spread 0 in every case; 0.1 %, the least share of any instructions' threshold, floor 100, the operations'"
+
+[[threshold]]
+figure = "allocations a latch"
+group = "*"
+class = "parity"
+relative = 0
+absolute = 0.5
+basis = "spread 0 in every case, none allocating; floor half a block"
+
+[[threshold]]
+figure = "allocations a latch, the most of any case"
+group = "*"
+class = "budget"
+budget = 0
+basis = "ADR-0189: a warm latch allocates nothing, in any case"
+
+[[threshold]]
+figure = "instructions a latch, the strip over 15 windows"
+group = "*"
+class = "budget"
+budget = 2
+basis = "ADR-0189: the strip of 10,000 costs within twice the scene of 15 drawn windows"
+
 [[threshold]]
 figure = "GPU memory"
 group = "*"

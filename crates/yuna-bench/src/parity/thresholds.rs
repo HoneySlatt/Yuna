@@ -343,11 +343,10 @@ mod tests {
     #[test]
     fn the_tracked_file_in_format_1_is_read_as_it_is() {
         // The first baseline's file is the tracked one in format 1: the same thresholds, without
-        // the classes. Read, it judges every figure as the tracked file does. The GPU and timed
-        // tiers' kinds came after format 1, with classes it cannot say: left out of both.
-        let after_format_1: Vec<&str> = crate::parity::figures::GPU_KINDS
-            .iter()
-            .chain(&crate::parity::figures::TIMED_KINDS)
+        // the classes. Read, it judges every figure as the tracked file does. The GPU tier's,
+        // the timed tier's and the latch's kinds came after format 1, with classes it cannot say:
+        // left out of both.
+        let after_format_1: Vec<&str> = crate::parity::figures::later_kinds()
             .map(|kind| kind.name)
             .collect();
         let tracked = std::fs::read_to_string(crate::scenarios::workspace().join(PATH))
