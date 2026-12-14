@@ -148,6 +148,7 @@ pub enum NodeState {
     Live,
     /// A node made inert past a bound, or an id handed out past one, which names no slot. Never
     /// drawn; operations on it are accepted and ignored, but for a node's moves in the tree and
-    /// its content's generation ([`Inert`]).
+    /// its content's generation ([`Inert`]), and for the nodes created or moved under it, which
+    /// hang there undrawn and go when it is destroyed.
     Inert,
 }

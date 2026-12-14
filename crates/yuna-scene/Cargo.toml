@@ -15,5 +15,11 @@ yuna-types = { path = "../yuna-types" }
 [dev-dependencies]
 proptest.workspace = true
 
+# Counted allocations: a binary of its own with no test harness, so that no other thread (the
+# harness's own) allocates while it counts.
+[[test]]
+name = "allocations"
+harness = false
+
 [lints]
 workspace = true

@@ -6,11 +6,12 @@
 //! and the lists take turns, so that both are warm and each is counted. A list's storage is warm
 //! once it was latched past the buffer ages, whose damage it holds.
 //!
-//! The count comes from a global allocator that counts while the test turns it on: a test binary
-//! of its own holding one test, so that no other test runs beside it, and an allocator of this
-//! binary alone, never of the crate's. The batch each case applies is not counted: applying may
-//! allocate (a new node, a new group's children); `--nocapture` prints what it took. A batch of
-//! hundreds of commits, warm, allocates nothing either.
+//! The count comes from a global allocator that counts while the checks turn it on: a test binary
+//! of its own with no test harness (`Cargo.toml`), its checks run in turn on its one thread, so
+//! that no other thread allocates while it counts, and an allocator of this binary alone, never of
+//! the crate's. The batch each case applies is not counted: applying may allocate (a new node, a
+//! new group's children); the binary prints what it took. A batch of hundreds of commits, warm,
+//! allocates nothing either.
 
 #![expect(
     unsafe_code,
@@ -23,8 +24,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[path = "../examples/latch.rs"]
 mod latch;
 
-/// The system's allocator, counting the allocations made while counting is on. The binary holds
-/// one test, so that no other test's allocations are counted.
+/// The system's allocator, counting the allocations made while counting is on. The binary runs
+/// with no test harness, its checks in turn on its one thread, so that no other thread's
+/// allocations are counted.
 struct Counting;
 
 static COUNTING: AtomicBool = AtomicBool::new(false);
@@ -63,7 +65,13 @@ fn allocations_of(work: impl FnOnce()) -> u64 {
     ALLOCATIONS.load(Ordering::Relaxed) - before
 }
 
-#[test]
+/// Runs the counted checks; a failed one panics, which fails the test binary.
+fn main() {
+    a_warm_latch_allocates_nothing_in_any_case_of_the_example();
+    steady_large_batches_allocate_nothing_once_warm();
+    println!("a warm latch and warm batches allocate nothing");
+}
+
 fn a_warm_latch_allocates_nothing_in_any_case_of_the_example() {
     // The counter counts: one box is one allocation.
     let boxed = allocations_of(|| drop(std::hint::black_box(Box::new(7u64))));
@@ -120,12 +128,11 @@ fn a_warm_latch_allocates_nothing_in_any_case_of_the_example() {
         allocating.is_empty(),
         "warm latches allocated: {allocating:?}"
     );
-    steady_large_batches_allocate_nothing_once_warm();
 }
 
 /// A batch may allocate, but the same batch again, warm, need not: 300 surfaces committing in
 /// each batch, past the check map's capacity kept for any batch, then one far larger batch and
-/// back, reuse what they made. (Part of the one test of this binary: its counter is global.)
+/// back, reuse what they made.
 fn steady_large_batches_allocate_nothing_once_warm() {
     use yuna_scene::{Batch, BufferSize, Effects, NewBuffer, Owner, Scene, SceneId, ZOrder};
     use yuna_types::{BufferId, BufferRect, ClientId, Point, Size};

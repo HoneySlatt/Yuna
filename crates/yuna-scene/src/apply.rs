@@ -11,13 +11,18 @@
 //! creation, its destruction, its moves in the tree (re-parenting, restacking) and its content's
 //! generation. The check's picture of the tree is so always the tree applying leaves. An inert
 //! node's other operations are ignored.
+//!
+//! An id handed out past a bound names no slot, but a node may hang under it: the store records
+//! what does, and destroying that id destroys it. Within the batch that destroys such an id, the
+//! id is unknown after, as any destroyed node's is, so that nothing the check takes as hung under
+//! it then is left over.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use yuna_types::Rect;
 
-use crate::batch::{Axis, NewKind, Op, ZOrder};
+use crate::batch::{Axis, NewKind, Op, Placement, ZOrder};
 use crate::nodes::{
-    Changed, Children, Fill, Group, HistoryStep, Kind, ShownBuffer, SlotState, damage_box,
+    Changed, Children, Fill, Group, HistoryStep, Kind, Parent, ShownBuffer, SlotState, damage_box,
     new_node, new_surface,
 };
 use crate::{Batch, Bound, Effects, GROUP_DEPTH, Inert, NodeId, OPAQUE_RECTS, Refusal, Scene};
@@ -53,8 +58,8 @@ impl KindTag {
 struct Sim {
     created: Option<KindTag>,
     destroyed: bool,
-    /// Its parent's slot as the batch left it: `Some(None)` made a root.
-    parent: Option<Option<u32>>,
+    /// Its parent as the batch left it: `Some(None)` made a root.
+    parent: Option<Option<Parent>>,
     /// Its content's last generation in the batch.
     generation: Option<u64>,
 }
@@ -85,6 +90,10 @@ pub(crate) struct Checking {
     sims: FxHashMap<u32, Sim>,
     /// How many nodes the last batch put in `sims`.
     sims_used: usize,
+    /// The ids past a bound the batch destroyed so far: unknown for the rest of it.
+    destroyed_slotless: FxHashSet<NodeId>,
+    /// How many ids past a bound the last batch destroyed.
+    destroyed_slotless_used: usize,
     /// Whether the batch destroyed a node so far: until it does, no ancestor needs reading.
     destroyed_any: bool,
     /// A walk of a subtree when applying.
@@ -113,19 +122,28 @@ impl Scene {
     // ----- The check -----
 
     fn check(&mut self, batch: &Batch) -> Result<(), Refusal> {
-        let capacity = self.checking.sims.capacity();
-        if capacity > SIMS_KEPT && capacity > SIMS_SHRINK * self.checking.sims_used.max(1) {
-            self.checking.sims = FxHashMap::default();
+        let checking = &mut self.checking;
+        let capacity = checking.sims.capacity();
+        if capacity > SIMS_KEPT && capacity > SIMS_SHRINK * checking.sims_used.max(1) {
+            checking.sims = FxHashMap::default();
         } else {
-            self.checking.sims.clear();
+            checking.sims.clear();
         }
-        self.checking.destroyed_any = false;
+        let capacity = checking.destroyed_slotless.capacity();
+        if capacity > SIMS_KEPT && capacity > SIMS_SHRINK * checking.destroyed_slotless_used.max(1)
+        {
+            checking.destroyed_slotless = FxHashSet::default();
+        } else {
+            checking.destroyed_slotless.clear();
+        }
+        checking.destroyed_any = false;
         let checked = batch
             .ops
             .iter()
             .enumerate()
             .try_for_each(|(index, op)| self.check_op(index, op, batch));
         self.checking.sims_used = self.checking.sims.len();
+        self.checking.destroyed_slotless_used = self.checking.destroyed_slotless.len();
         checked
     }
 
@@ -142,15 +160,18 @@ impl Scene {
                     Resolved::Live(_) => return Err(Refusal::AlreadyCreated { index, node }),
                     Resolved::Unknown => return Err(Refusal::UnknownNode { index, node }),
                 }
-                let parent_slot = self.check_parent(index, node, parent)?;
+                let parent_ref = self.check_parent(index, node, parent)?;
                 if node.slotless_bound().is_none() {
                     let sim = self.checking.sims.entry(node.slot).or_default();
                     sim.created = Some(KindTag::of_new(new));
-                    sim.parent = Some(parent_slot);
+                    sim.parent = Some(parent_ref);
                 }
             }
             Op::Destroy { .. } => match self.resolve(node) {
-                Resolved::Slotless => {}
+                Resolved::Slotless => {
+                    self.checking.destroyed_slotless.insert(node);
+                    self.checking.destroyed_any = true;
+                }
                 Resolved::Unknown => return Err(Refusal::UnknownNode { index, node }),
                 Resolved::Handed | Resolved::Live(_) => {
                     self.checking.sims.entry(node.slot).or_default().destroyed = true;
@@ -163,14 +184,14 @@ impl Scene {
                     Resolved::Handed => return Err(Refusal::NotCreated { index, node }),
                     Resolved::Unknown => return Err(Refusal::UnknownNode { index, node }),
                 }
-                let parent_slot = self.check_parent(index, node, parent)?;
+                let parent_ref = self.check_parent(index, node, parent)?;
                 if node.slotless_bound().is_none() {
-                    if let Some(parent) = parent_slot
+                    if let Some(Parent::Slot(parent)) = parent_ref
                         && self.is_at_or_below(parent, node.slot)
                     {
                         return Err(Refusal::Cycle { index, node });
                     }
-                    self.checking.sims.entry(node.slot).or_default().parent = Some(parent_slot);
+                    self.checking.sims.entry(node.slot).or_default().parent = Some(parent_ref);
                 }
             }
             Op::Position { position, .. } => {
@@ -241,7 +262,7 @@ impl Scene {
                     }
                 }
             }
-            Op::Transform { .. } => {
+            Op::Transform { .. } | Op::Placement { .. } => {
                 self.check_kind(index, node, &[KindTag::Surface])?;
             }
             Op::Buffer {
@@ -264,6 +285,9 @@ impl Scene {
     /// What `id` names, as the batch so far leaves it.
     fn resolve(&self, id: NodeId) -> Resolved {
         if id.slotless_bound().is_some() {
+            if self.checking.destroyed_slotless.contains(&id) {
+                return Resolved::Unknown;
+            }
             return Resolved::Slotless;
         }
         let Some(slot) = self.nodes.slot(id) else {
@@ -288,20 +312,25 @@ impl Scene {
     }
 
     /// The parent of `slot` as the batch so far leaves it.
-    fn sim_parent(&self, slot: u32) -> Option<u32> {
+    fn sim_parent(&self, slot: u32) -> Option<Parent> {
         match self.checking.sims.get(&slot).and_then(|sim| sim.parent) {
             Some(parent) => parent,
             None => self.nodes.at(slot).and_then(|node| node.parent),
         }
     }
 
-    /// Whether a node above `slot` was destroyed in the batch so far.
+    /// Whether a node above `slot` was destroyed in the batch so far: a node, or an id past a
+    /// bound it hangs under.
     fn has_destroyed_ancestor(&self, slot: u32) -> bool {
         let mut current = self.sim_parent(slot);
         // The tree has no cycle; the count only guards the walk against a broken invariant.
         for _ in 0..=self.nodes.slots.len() {
-            let Some(above) = current else {
-                return false;
+            let above = match current {
+                None => return false,
+                Some(Parent::Slotless(id)) => {
+                    return self.checking.destroyed_slotless.contains(&id);
+                }
+                Some(Parent::Slot(above)) => above,
             };
             if self
                 .checking
@@ -316,7 +345,8 @@ impl Scene {
         false
     }
 
-    /// Whether `slot` is `top` or lies below it, as the batch so far leaves the tree.
+    /// Whether `slot` is `top` or lies below it, as the batch so far leaves the tree. An id past
+    /// a bound holds no slot, and hangs from nothing: a walk that meets one ends there.
     fn is_at_or_below(&self, slot: u32, top: u32) -> bool {
         let mut current = Some(slot);
         for _ in 0..=self.nodes.slots.len() {
@@ -326,26 +356,28 @@ impl Scene {
             if at == top {
                 return true;
             }
-            current = self.sim_parent(at);
+            current = match self.sim_parent(at) {
+                Some(Parent::Slot(above)) => Some(above),
+                Some(Parent::Slotless(_)) | None => None,
+            };
         }
         true
     }
 
     /// Checks the parent an operation on `node` names: a group, created, or an id past a bound.
-    /// Returns the parent's slot as the node will hang from it: none for a root, or for a parent
-    /// past a bound, which holds no slot.
+    /// Returns what the node will hang from: none for a root.
     fn check_parent(
         &self,
         index: usize,
         node: NodeId,
         parent: Option<NodeId>,
-    ) -> Result<Option<u32>, Refusal> {
+    ) -> Result<Option<Parent>, Refusal> {
         let Some(parent) = parent else {
             return Ok(None);
         };
         match self.resolve(parent) {
-            Resolved::Slotless => Ok(None),
-            Resolved::Live(KindTag::Group) => Ok(Some(parent.slot)),
+            Resolved::Slotless => Ok(Some(Parent::Slotless(parent))),
+            Resolved::Live(KindTag::Group) => Ok(Some(Parent::Slot(parent.slot))),
             Resolved::Live(_) => Err(Refusal::NotAGroup {
                 index,
                 node,
@@ -410,15 +442,14 @@ impl Scene {
     fn apply_op(&mut self, op: &Op, batch: &Batch, effects: &mut Effects) {
         let node = op.node();
         if let Some(bound) = node.slotless_bound() {
-            if let Op::Create { .. } = op {
-                effects.inert.push(Inert { node, bound });
-            }
-            if let Op::Buffer {
-                buffer: Some(buffer),
-                ..
-            } = op
-            {
-                self.buffers.release_unused(buffer.id);
+            match op {
+                Op::Create { .. } => effects.inert.push(Inert { node, bound }),
+                Op::Destroy { .. } => self.destroy_slotless(node),
+                Op::Buffer {
+                    buffer: Some(buffer),
+                    ..
+                } => self.buffers.release_unused(buffer.id),
+                _ => {}
             }
             return;
         }
@@ -490,6 +521,7 @@ impl Scene {
                     surface.transform = transform;
                 }
             }),
+            Op::Placement { placement, .. } => self.set_placement(slot, placement),
             Op::Buffer {
                 buffer,
                 generation,
@@ -551,18 +583,15 @@ impl Scene {
         }) else {
             return;
         };
-        // A parent past a bound holds no slot: the node is a root no view shows.
-        let parent_slot = parent.and_then(|parent| parent.index().map(|_| parent.slot));
-        let depth = parent_slot
-            .and_then(|parent| self.nodes.at(parent))
-            .map_or(0, |parent| parent.depth.saturating_add(1));
+        let parent = parent.map(parent_of);
+        let depth = self.depth_under(parent);
         let kind = match kind {
             NewKind::Group => Kind::Group(Group::default()),
             NewKind::Surface => Kind::Surface(new_surface()),
             NewKind::Fill => Kind::Fill(Fill::default()),
         };
         let stamp = self.next_stamp();
-        let mut node = new_node(owner, parent_slot, depth, stamp, kind);
+        let mut node = new_node(owner, parent, depth, stamp, kind);
         if depth as usize > GROUP_DEPTH {
             node.inert = true;
             effects.inert.push(Inert {
@@ -571,17 +600,51 @@ impl Scene {
             });
         }
         self.nodes.create(id, node);
-        if let Some(parent) = parent_slot {
-            self.insert_child(parent, id.slot, z);
+        self.hang_under(parent, id.slot, z);
+    }
+
+    /// The depth of a node hung from `parent`.
+    fn depth_under(&self, parent: Option<Parent>) -> u32 {
+        match parent {
+            None => 0,
+            // An id past a bound is taken as a root.
+            Some(Parent::Slotless(_)) => 1,
+            Some(Parent::Slot(parent)) => self
+                .nodes
+                .at(parent)
+                .map_or(0, |parent| parent.depth.saturating_add(1)),
+        }
+    }
+
+    /// Puts the node at `slot` among `parent`'s children, or in the record of what hangs under an
+    /// id past a bound.
+    fn hang_under(&mut self, parent: Option<Parent>, slot: u32, z: ZOrder) {
+        match parent {
+            None => {}
+            Some(Parent::Slot(parent)) => self.insert_child(parent, slot, z),
+            Some(Parent::Slotless(parent)) => self.nodes.hang(parent, slot),
+        }
+    }
+
+    /// Takes the node at `slot` from what it hangs under.
+    fn take_from_parent(&mut self, slot: u32) {
+        match self.nodes.at(slot).and_then(|node| node.parent) {
+            None => {}
+            Some(Parent::Slot(parent)) => self.remove_child(parent, slot),
+            Some(Parent::Slotless(parent)) => self.nodes.unhang(parent, slot),
+        }
+    }
+
+    /// Destroys what hangs under `id`, an id past a bound: the id itself holds nothing.
+    fn destroy_slotless(&mut self, id: NodeId) {
+        for slot in self.nodes.take_hung(id) {
+            self.destroy(slot);
         }
     }
 
     /// Destroys the node at `slot` and everything below it, or gives back an id not created.
     fn destroy(&mut self, slot: u32) {
-        let parent = self.nodes.at(slot).and_then(|node| node.parent);
-        if let Some(parent) = parent {
-            self.remove_child(parent, slot);
-        }
+        self.take_from_parent(slot);
         let mut stack = std::mem::take(&mut self.checking.stack);
         stack.clear();
         stack.push(slot);
@@ -635,22 +698,16 @@ impl Scene {
     }
 
     fn move_node(&mut self, slot: u32, parent: Option<NodeId>, z: ZOrder, effects: &mut Effects) {
-        if let Some(old) = self.nodes.at(slot).and_then(|node| node.parent) {
-            self.remove_child(old, slot);
-        }
-        let parent_slot = parent.and_then(|parent| parent.index().map(|_| parent.slot));
-        let depth = parent_slot
-            .and_then(|parent| self.nodes.at(parent))
-            .map_or(0, |parent| parent.depth.saturating_add(1));
+        self.take_from_parent(slot);
+        let parent = parent.map(parent_of);
+        let depth = self.depth_under(parent);
         let stamp = self.next_stamp();
         if let Some(node) = self.nodes.at_mut(slot) {
-            node.parent = parent_slot;
+            node.parent = parent;
             node.stamp = stamp;
         }
         let deepest = self.set_depths(slot, depth);
-        if let Some(parent) = parent_slot {
-            self.insert_child(parent, slot, z);
-        }
+        self.hang_under(parent, slot, z);
         // A node already inert stays so, reported once.
         let inert = self.nodes.at(slot).is_some_and(|node| node.inert);
         if deepest as usize > GROUP_DEPTH && !inert {
@@ -717,6 +774,9 @@ impl Scene {
                 group.count_length(length);
             }
         }
+        if self.is_marked_root(child) {
+            self.set_root(parent, Some(child));
+        }
     }
 
     /// Takes `child` out of `parent`'s children. In an ordered group, it is found by binary
@@ -749,6 +809,10 @@ impl Scene {
             if stale {
                 self.recompute_longest(parent);
             }
+        }
+        if self.root_of(parent) == Some(child) {
+            let next = self.backmost_root(parent);
+            self.set_root(parent, next);
         }
     }
 
@@ -829,7 +893,7 @@ impl Scene {
             return;
         };
         let old = node.position;
-        let parent = node.parent;
+        let parent = node.parent_slot();
         let axis = parent
             .and_then(|parent| self.nodes.at(parent))
             .and_then(|node| node.kind.group())
@@ -874,7 +938,7 @@ impl Scene {
         };
         let old = node.size;
         node.size = size;
-        let Some(parent) = node.parent else {
+        let Some(parent) = node.parent_slot() else {
             return;
         };
         let Some(group) = self
@@ -924,6 +988,63 @@ impl Scene {
                 node.stamp = stamp;
             }
         }
+    }
+
+    /// Sets a surface's placement, and keeps its group's root: the surface, if marked so, or else
+    /// another child marked so, if it was the root.
+    fn set_placement(&mut self, slot: u32, placement: Placement) {
+        self.with_node(slot, |node| {
+            if let Kind::Surface(surface) = &mut node.kind {
+                surface.placement = placement;
+            }
+        });
+        let Some(parent) = self.nodes.at(slot).and_then(|node| node.parent_slot()) else {
+            return;
+        };
+        if placement == Placement::Root {
+            self.set_root(parent, Some(slot));
+        } else if self.root_of(parent) == Some(slot) {
+            let next = self.backmost_root(parent);
+            self.set_root(parent, next);
+        }
+    }
+
+    /// Whether the node at `slot` is a surface marked as a window's root.
+    fn is_marked_root(&self, slot: u32) -> bool {
+        matches!(
+            self.nodes.at(slot).map(|node| &node.kind),
+            Some(Kind::Surface(surface)) if surface.placement == Placement::Root
+        )
+    }
+
+    /// The root of the group at `group`.
+    fn root_of(&self, group: u32) -> Option<u32> {
+        self.nodes
+            .at(group)
+            .and_then(|node| node.kind.group())
+            .and_then(|group| group.root)
+    }
+
+    fn set_root(&mut self, group: u32, root: Option<u32>) {
+        if let Some(group) = self
+            .nodes
+            .at_mut(group)
+            .and_then(|node| node.kind.group_mut())
+        {
+            group.root = root;
+        }
+    }
+
+    /// The backmost of the group's children marked as a window's root, if any: read only when its
+    /// root leaves or stops being one.
+    fn backmost_root(&self, group: u32) -> Option<u32> {
+        self.nodes
+            .at(group)
+            .and_then(|node| node.kind.group())?
+            .children
+            .iter()
+            .copied()
+            .find(|&child| self.is_marked_root(child))
     }
 
     fn set_opaque(&mut self, slot: u32, rects: &[Rect]) {
@@ -1040,6 +1161,14 @@ impl Scene {
             changed,
         });
         surface.generation = generation;
+    }
+}
+
+/// What a node put under `parent` hangs from: its slot, or the id itself when it names none.
+fn parent_of(parent: NodeId) -> Parent {
+    match parent.index() {
+        Some(_) => Parent::Slot(parent.slot),
+        None => Parent::Slotless(parent),
     }
 }
 

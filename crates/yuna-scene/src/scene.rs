@@ -5,7 +5,7 @@ use yuna_types::BufferId;
 use crate::apply::Checking;
 use crate::latch::LatchScratch;
 use crate::list::RenderList;
-use crate::nodes::{NodeStore, SlotState};
+use crate::nodes::{NodeStore, Parent, SlotState};
 use crate::tables::{Buffers, Descriptions};
 use crate::view::{PoolSlot, View, ViewConfig};
 use crate::{Effects, NodeId, NodeState, Owner, SceneId, UnknownView, VIEWS, ViewId, ViewRefusal};
@@ -57,8 +57,11 @@ impl Scene {
     /// bounds from now until it is destroyed, created or not. Past [`CLIENT_NODES`](crate::CLIENT_NODES),
     /// the client's [`NODES_PER_CLIENT`](crate::NODES_PER_CLIENT) or [`YUNA_NODES`](crate::YUNA_NODES),
     /// it is inert for its life: it names no slot, every operation on it is accepted and ignored,
-    /// and its creation is reported in [`Effects::inert`]. Holding nothing, such an id cannot tell
-    /// when it is stale: operations on it are ignored even after it is destroyed.
+    /// and its creation is reported in [`Effects::inert`]. But a node created or moved under it
+    /// hangs there, undrawn, and goes when it is destroyed, so that the tree is the one the
+    /// batches describe. Within the batch that destroys it, it is unknown after, as any destroyed
+    /// node is; holding nothing, it cannot tell it is stale in a later batch, where operations on
+    /// it are accepted and ignored again.
     pub fn new_node_id(&mut self, owner: Owner) -> NodeId {
         self.nodes.hand_out(owner)
     }
@@ -76,19 +79,29 @@ impl Scene {
         }
     }
 
-    /// The parent of `node`, if it is created and has one.
+    /// The parent of `node`, if it is created and has one: a group, or an id handed out past a
+    /// bound.
     pub fn parent(&self, node: NodeId) -> Option<NodeId> {
-        let parent = self.nodes.node(node)?.parent?;
-        Some(self.nodes.id_at(parent))
+        match self.nodes.node(node)?.parent? {
+            Parent::Slot(parent) => Some(self.nodes.id_at(parent)),
+            Parent::Slotless(parent) => Some(parent),
+        }
     }
 
-    /// The children of `node`, back to front, if it is a group.
+    /// The children of `node`, back to front, if it is a group; what hangs under it, in no
+    /// order, if it is an id handed out past a bound.
     pub fn children(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let hung = if node.slotless_bound().is_some() {
+            self.nodes.hung(node)
+        } else {
+            &[]
+        };
         self.nodes
             .node(node)
             .and_then(|node| node.kind.group())
             .into_iter()
             .flat_map(|group| group.children.iter())
+            .chain(hung)
             .map(|&slot| self.nodes.id_at(slot))
     }
 
@@ -203,7 +216,9 @@ impl Scene {
     /// the renderer returns every list it holds, one call each.
     ///
     /// A list of another scene, which carries another [`SceneId`], is dropped and ends no use
-    /// here. A list is returned once: this call takes it.
+    /// here; its own scene still counts it out, its view busy while it was its last, and its
+    /// buffers held: returning a list to the wrong scene is the caller's bug, which nothing
+    /// mends. A list is returned once: this call takes it.
     ///
     /// ```compile_fail
     /// # use yuna_scene::{Effects, RenderList, Scene};

@@ -5,6 +5,8 @@
 //! of the last changes; a node's damage never reaching another view; a node wider than 64 bits of
 //! pixels hiding and damaging where the renderer draws it.
 
+use std::collections::HashMap;
+
 use yuna_scene::{Damage, NodeId};
 use yuna_types::{BufferRect, BufferSourceRect, PixelRect, Point, Rect, Transform};
 
@@ -352,4 +354,215 @@ fn a_change_of_a_surface_wider_than_64_bits_of_pixels_shows_where_it_is_drawn() 
     stage.batch.damage_surface(surface, 3, &[change(0)]);
     stage.apply();
     latch_unchanged(&mut stage.scene, view);
+}
+
+/// What a plain bilinear filter reads for `entry`, a buffer `width` by `height` texels: for each
+/// texel, the pixels of the entry's visible region whose colour it moves. A pixel is sampled at
+/// its centre, through the destination, the transform and the source; it reads the two texels on
+/// each axis whose centres lie around that point, weighted by how near each is, the buffer's edge
+/// texels standing for those past it. A texel of weight under a billionth moves nothing.
+fn bilinear_reads(
+    entry: &yuna_scene::Entry,
+    width: u32,
+    height: u32,
+) -> HashMap<(u32, u32), Vec<(u32, u32)>> {
+    let yuna_scene::Content::Buffer { source, .. } = entry.content else {
+        panic!("a buffer's entry");
+    };
+    let destination = entry.destination;
+    let (dx, dy) = (f64::from(destination.x), f64::from(destination.y));
+    let (dw, dh) = (f64::from(destination.width), f64::from(destination.height));
+    let back = common::undo(entry.transform);
+    // The texels read along one axis, at texel coordinate `at`, with their weights.
+    let along = |at: f64, count: u32| {
+        let centre = at - 0.5;
+        let low = centre.floor();
+        let weight = centre - low;
+        let clamp = |texel: f64| texel.clamp(0.0, f64::from(count - 1)) as u32;
+        [(clamp(low), 1.0 - weight), (clamp(low + 1.0), weight)]
+    };
+    let visible = entry.visible;
+    let mut reads: HashMap<(u32, u32), Vec<(u32, u32)>> = HashMap::new();
+    for y in visible.y..visible.y + visible.height {
+        for x in visible.x..visible.x + visible.width {
+            let p = (f64::from(x) + 0.5 - dx) / dw;
+            let q = (f64::from(y) + 0.5 - dy) / dh;
+            let (a, b) = common::turn(back, p, q);
+            let u = source.x + a * source.w;
+            let v = source.y + b * source.h;
+            let mut read = Vec::with_capacity(4);
+            for (tx, wx) in along(u, width) {
+                for (ty, wy) in along(v, height) {
+                    if wx * wy > 1e-9 && !read.contains(&(tx, ty)) {
+                        read.push((tx, ty));
+                    }
+                }
+            }
+            for texel in read {
+                reads.entry(texel).or_default().push((x, y));
+            }
+        }
+    }
+    reads
+}
+
+/// One surface the bilinear test shows: its place, its buffer's size, its source, its transform.
+struct Shown {
+    place: Rect,
+    buffer: (u32, u32),
+    source: Option<BufferSourceRect>,
+    transform: Transform,
+}
+
+/// A change of one texel at any place of a buffer, shown at any scale from a half to eight times
+/// its size, through a viewport's source or none, turned or not: every pixel whose colour a plain
+/// bilinear filter moves lies inside the entry's damage, and the view's. A linear filter enlarging
+/// k times spreads a texel about (k + 1) / 2 pixels each way: past a pixel from k = 3 on.
+#[test]
+fn a_changed_texel_stays_inside_its_damage_under_a_bilinear_filter_from_half_to_eight_times() {
+    let shown = [
+        // The reviewer's case: a buffer of 10 by 10 on 10 by 10 units, k the view's scale.
+        Shown {
+            place: Rect::new(1.0, 2.0, 10.0, 10.0),
+            buffer: (10, 10),
+            source: None,
+            transform: Transform::Normal,
+        },
+        // A viewport's source at fractions of a texel, turned a quarter, on a surface of other
+        // proportions: k differs on each axis.
+        Shown {
+            place: Rect::new(2.5, 1.25, 10.0, 6.0),
+            buffer: (16, 12),
+            source: Some(BufferSourceRect {
+                x: 3.5,
+                y: 2.25,
+                w: 7.0,
+                h: 5.5,
+            }),
+            transform: Transform::Rotate90,
+        },
+        // A source off the buffer's edges by half a texel, flipped and turned.
+        Shown {
+            place: Rect::new(0.4, 0.7, 7.3, 9.1),
+            buffer: (12, 9),
+            source: Some(BufferSourceRect {
+                x: 0.5,
+                y: 1.0,
+                w: 11.0,
+                h: 7.5,
+            }),
+            transform: Transform::Flipped270,
+        },
+    ];
+    let counts = [
+        60u16, 90, 120, 150, 180, 210, 240, 300, 360, 390, 420, 480, 600, 720, 840, 960,
+    ];
+    let mut outside = Vec::new();
+    for (index, case) in shown.iter().enumerate() {
+        for count in counts {
+            let mut stage = Stage::new();
+            let root = stage.root;
+            let surface = stage.surface(root, case.place, 1, case.buffer);
+            stage.batch.set_source(surface, case.source);
+            stage.batch.set_buffer_transform(surface, case.transform);
+            stage.apply();
+            let view = stage.view(128, 128, count);
+            let list = latch(&mut stage.scene, view, 1);
+            let reads = bilinear_reads(
+                entry_of(&list, surface).expect("drawn"),
+                case.buffer.0,
+                case.buffer.1,
+            );
+            give_back(&mut stage.scene, list);
+            let mut generation = 1;
+            for ty in 0..case.buffer.1 {
+                for tx in 0..case.buffer.0 {
+                    generation += 1;
+                    stage
+                        .batch
+                        .damage_surface(surface, generation, &[buffer_rect(tx, ty, 1, 1)]);
+                    stage.apply();
+                    let mut effects = yuna_scene::Effects::new();
+                    let list =
+                        match stage
+                            .scene
+                            .latch(view, yuna_types::FrameId(generation), &mut effects)
+                        {
+                            Ok(yuna_scene::Latch::List(list)) => Some(list),
+                            Ok(yuna_scene::Latch::Unchanged) => None,
+                            other => panic!("{other:?}"),
+                        };
+                    let damage = list
+                        .as_ref()
+                        .and_then(|list| entry_of(list, surface)?.damage);
+                    let view_damage = list.as_ref().map(damage_rects).unwrap_or_default();
+                    for &(x, y) in reads.get(&(tx, ty)).map_or(&[][..], Vec::as_slice) {
+                        let in_entry = damage.is_some_and(|rect| common::contains(&rect, x, y));
+                        if !in_entry || !common::in_rects(&view_damage, x, y) {
+                            outside.push(format!(
+                                "surface {index} at {count} 120ths: texel ({tx}, {ty}) moves \
+                                 pixel ({x}, {y}), outside {damage:?}"
+                            ));
+                        }
+                    }
+                    if let Some(list) = list {
+                        give_back(&mut stage.scene, list);
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        outside.is_empty(),
+        "{} pixels outside the damage, the first: {:#?}",
+        outside.len(),
+        &outside[..outside.len().min(8)]
+    );
+}
+
+/// A buffer the scene takes turned by `Rotate90`, a quarter turn counter-clockwise onto its
+/// surface: its top row runs up the surface's left side, its top-left texel at the bottom-left
+/// pixel and its top-right texel at the top-left one. A client's `wl_surface.set_buffer_transform`
+/// of a quarter turn names the opposite turn: the core passes `Rotate270` for it.
+#[test]
+fn a_buffer_turned_rotate90_as_the_scene_takes_it_turns_a_quarter_counter_clockwise() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let surface = stage.surface(root, Rect::new(0.0, 0.0, 2.0, 4.0), 1, (4, 2));
+    stage
+        .batch
+        .set_buffer_transform(surface, Transform::Rotate90);
+    stage.apply();
+    let view = stage.view(8, 8, 120);
+    let list = latch(&mut stage.scene, view, 1);
+    let entry = entry_of(&list, surface).expect("drawn");
+    assert_eq!(entry.transform, Transform::Rotate90);
+    assert_eq!(
+        (entry.destination.width, entry.destination.height),
+        (2, 4),
+        "the buffer's width runs down the surface"
+    );
+    give_back(&mut stage.scene, list);
+    let mut generation = 1;
+    // Texel (x, y) of the buffer, 4 by 2, and the pixel it lands on.
+    for ((x, y), landing) in [
+        ((0, 0), (0, 3)),
+        ((3, 0), (0, 0)),
+        ((0, 1), (1, 3)),
+        ((3, 1), (1, 0)),
+        ((1, 0), (0, 2)),
+    ] {
+        generation += 1;
+        stage
+            .batch
+            .damage_surface(surface, generation, &[buffer_rect(x, y, 1, 1)]);
+        stage.apply();
+        let list = latch(&mut stage.scene, view, generation);
+        assert_eq!(
+            entry_of(&list, surface).and_then(|entry| entry.damage),
+            Some(pixels(landing.0, landing.1, 1, 1)),
+            "texel ({x}, {y})"
+        );
+        give_back(&mut stage.scene, list);
+    }
 }

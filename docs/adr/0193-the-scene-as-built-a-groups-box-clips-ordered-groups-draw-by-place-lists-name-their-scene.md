@@ -12,7 +12,10 @@
 shape `yuna-scene`. Building it at M2.7a met questions they leave open: whether a group's size
 cuts what it holds, which child of an ordered group is in front, what an inert node does with an
 operation that moves it, how a list returned to the wrong scene is told apart, and when a view is
-busy. Two reviews of the crate found the bugs that the last three answers close: a move of an
+busy. M2.7a's closing review found three more: the scene placed a window's root surface by its
+edges, a pixel off ADR-0187's rule and today's captures at 1.25 and 1.5; a node put under an id
+past a bound outlived that id's destruction, its buffer never released; and a surface's damage,
+widened by one pixel, missed what a linear filter reaches past three times upscaled. Two reviews of the crate found the bugs that the last three answers close: a move of an
 inert node accepted by the batch's check but ignored when applied, which left a parent pointing
 at a freed slot; and a list of another scene ending a buffer's use here.
 
@@ -25,10 +28,21 @@ made at M2.7a within the ADRs above.
   whose box misses the view, and draws nothing of what lies outside its box. A window's
   subsurfaces are cut to its window, as today; a popup or a menu that overflows its window is put
   by the core in a group of its own, not under its window's. A group of no size draws nothing.
-- **A window's corner is a group's.** A group that snaps its corner (a window's) is snapped once
-  per view, from its position summed down the tree in `f64`, halves going up; what lies inside is
-  placed by its edges relative to that corner (ADR-0187). Nodes under no such group are placed by
-  their edges from the view's origin.
+- **A window's corner is a group's; its root surface is marked.** A group that snaps its corner
+  (a window's) is snapped once per view, from its position summed down the tree in `f64`, halves
+  going up. The core marks the window's root surface (`Placement::Root`): its corner is the
+  window's corner less its geometry offset in device pixels rounded up, its size its own, and the
+  nodes below it are placed by their edges from its corner (ADR-0187). An X11 window's root
+  (`Placement::X11`) takes the same corner and rounds each far edge once from the window's
+  corner, as today. Other nodes are placed by their edges from their group's corner, or the
+  view's origin under no snapping group. The group keeps which child is its root.
+- **A node under an id past a bound goes with it.** A node created or moved under an id handed
+  out past a node bound, which names no slot, is recorded under that id, so that destroying the
+  id destroys it; within the batch that destroys such an id, the id is unknown after.
+- **Damage covers what a linear filter reaches.** A surface's damage is mapped through its source
+  and its size, widened by a texel past the source and by half the scale on each axis, at least a
+  pixel where the mapping is not pixel for pixel, so that a renderer filtering linearly at any
+  scale from 0.5 to 8 changes nothing outside it.
 - **An ordered group draws its children by their place along its axis**, the last in front; the
   stacking a batch gives a child of an ordered group is ignored. A strip's columns do not overlap,
   so this costs nothing, and it keeps the order the binary search needs (ADR-0189).
@@ -58,6 +72,11 @@ made at M2.7a within the ADRs above.
 - **Inert nodes ignoring moves too**: the simplest; the check and the apply then disagree, and the
   review's three cases follow: a surface silently destroyed with its old parent, a parent naming
   a freed slot, a cycle accepted.
+- **A window's direct surface children all taken as its roots**: no mark to set; but a
+  subsurface placed above or left of the root, as libdecor's title bar is, would need a group of
+  its own, whose box would clip it.
+- **A node under an id past a bound made inert and slotless at once**: no record to keep; but a
+  live node moved there would lose its slot and its client's state with it.
 - **A list told apart by its view's place alone**: no number to keep; a list of another scene at
   the same place ends uses here.
 - **A pool of `n` lists**: one list less a view; ADR-0188's figure kept instead until M2.8's

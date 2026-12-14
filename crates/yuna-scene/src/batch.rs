@@ -29,6 +29,38 @@ pub enum ZOrder {
     At(usize),
 }
 
+/// How a surface is placed in the window it lies in, in each view's pixels
+/// ([ADR-0187](../../../docs/adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)).
+/// The corner it is placed from is the nearest above it: the root surface's corner when its group
+/// holds one, else the corner of the nearest group that snaps its own (a window's), else the
+/// view's origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Placement {
+    /// Each edge rounded to the nearest pixel, halves up, from that corner: a subsurface, so that
+    /// two side by side share their edge. The default.
+    #[default]
+    Edges,
+    /// A Wayland window's root surface: its corner at its group's corner plus its position,
+    /// rounded down, which is the window's corner less its geometry's offset rounded up; its size
+    /// its own, rounded. Its group's other children, and what they hold, are placed from its
+    /// corner, so that its subsurfaces lie by their edges relative to it. A group's root is its
+    /// child marked so; were several marked, the one marked or put there last, and once it
+    /// leaves, the backmost of the others.
+    ///
+    /// The core puts a window's surfaces in its window's group, each at its offset from the
+    /// window's corner: the root surface at its geometry's offset, negated; a subsurface there
+    /// plus its offsets from the root surface, summed down its parents.
+    Root,
+    /// An X11 window's surface: its corner as a root surface's, its far edges each rounded once
+    /// from that corner above it, so that the window keeps the width its rectangle gives it
+    /// whatever its offset (`crates/yuna/src/render/x11_surface.rs`). It places nothing else.
+    /// A far edge that lies exactly half way between two pixels rounds up here; today's
+    /// arithmetic in floats can land just under the half at some XWayland scales (140/120 on an
+    /// output at 1.25), and draws the window a pixel narrower there. At XWayland scales of 1,
+    /// 1.25, 1.5, 1.75 and 2 both agree.
+    X11,
+}
+
 /// A solid fill's colour: red, green, blue and alpha, not premultiplied, in the node's colour
 /// description's encoding (sRGB's when it has none). Each finite, alpha from 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -135,6 +167,10 @@ pub(crate) enum Op {
         node: NodeId,
         transform: Transform,
     },
+    Placement {
+        node: NodeId,
+        placement: Placement,
+    },
     Buffer {
         node: NodeId,
         buffer: Option<NewBuffer>,
@@ -167,6 +203,7 @@ impl Op {
             | Op::SnapsCorner { node, .. }
             | Op::Source { node, .. }
             | Op::Transform { node, .. }
+            | Op::Placement { node, .. }
             | Op::Buffer { node, .. }
             | Op::Damage { node, .. } => node,
         }
@@ -179,8 +216,8 @@ impl Op {
 ///
 /// A node is created with its position at the origin of its parent, its size empty, opacity 1, no
 /// corner radius, no clip, no opaque region and no colour description; a surface with no buffer,
-/// the whole buffer as its source and no transform; a fill transparent black; a group neither
-/// ordered nor snapping its corner. A group's box bounds what it holds
+/// the whole buffer as its source, no transform and placed by its edges; a fill transparent
+/// black; a group neither ordered nor snapping its corner. A group's box bounds what it holds
 /// ([`Scene`](crate::Scene)'s documentation): set its size.
 #[derive(Debug, Default)]
 pub struct Batch {
@@ -217,7 +254,8 @@ impl Batch {
     /// Creates a group: a node that holds others, its children, drawn back to front. `node` is an
     /// id from [`Scene::new_node_id`](crate::Scene::new_node_id) not yet created; `parent` a group,
     /// or `None` for a root, which a view may show. In an ordered group, `z` is not used: the
-    /// children are kept in order of position.
+    /// children are kept in order of position. Under an id handed out past a bound, the node hangs
+    /// undrawn until that id is destroyed.
     pub fn create_group(&mut self, node: NodeId, parent: Option<NodeId>, z: ZOrder) {
         self.create(node, parent, z, NewKind::Group);
     }
@@ -242,7 +280,7 @@ impl Batch {
     }
 
     /// Destroys a node and everything below it; their ids become stale. An id handed out and not
-    /// created is given back.
+    /// created is given back; one handed out past a bound destroys what hangs under it.
     pub fn destroy(&mut self, node: NodeId) {
         self.ops.push(Op::Destroy { node });
     }
@@ -318,8 +356,9 @@ impl Batch {
 
     /// Sets whether a group's corner is snapped to each view's pixels: a window's group
     /// ([ADR-0187](../../../docs/adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)).
-    /// What lies inside it is placed by its edges relative to that corner, so that nothing inside
-    /// a window changes size or shifts against it while it moves.
+    /// What lies inside it is placed relative to that corner, or to its root surface's when it
+    /// holds one ([`Placement`]), so that nothing inside a window changes size or shifts against
+    /// it while it moves.
     pub fn set_snaps_corner(&mut self, node: NodeId, snaps: bool) {
         self.ops.push(Op::SnapsCorner { node, snaps });
     }
@@ -333,9 +372,21 @@ impl Batch {
     }
 
     /// Sets how a surface's buffer is turned onto the surface: its source rectangle, turned by
-    /// it, fills the surface (the crate's documentation, *Transforms*).
+    /// it, fills the surface (the crate's documentation, *Transforms*). `Rotate90` turns the
+    /// buffer a quarter counter-clockwise: its top row runs up the surface's left side.
+    ///
+    /// This is the inverse of what `wl_surface.set_buffer_transform` names, the transform the
+    /// client applied to its content: for a client's `Rotate90` the core passes `Rotate270`, and
+    /// for its `Rotate270`, `Rotate90`; a half turn and each flipped transform are their own
+    /// inverse, passed as they are.
     pub fn set_buffer_transform(&mut self, node: NodeId, transform: Transform) {
         self.ops.push(Op::Transform { node, transform });
+    }
+
+    /// Sets how a surface is placed in its window: by its edges, as a Wayland window's root surface
+    /// or as an X11 window's ([`Placement`]).
+    pub fn set_placement(&mut self, node: NodeId, placement: Placement) {
+        self.ops.push(Op::Placement { node, placement });
     }
 
     /// Sets the buffer a surface shows, or none, as its content of `generation`, which must be

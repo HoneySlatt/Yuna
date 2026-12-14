@@ -11,7 +11,8 @@
 //! ```
 //!
 //! The scenes, on a 4K view at scale 1.5 with two frames in flight, each window a group that
-//! snaps its corner holding a surface and a subsurface, both with a buffer:
+//! snaps its corner holding a root surface, its geometry 3 by 2 units into it, and a subsurface,
+//! both with a buffer:
 //!
 //! - `grid-15`, `grid-150`, `grid-1500`: that many windows drawn, in a grid;
 //! - `strip-10000`: 10,000 windows on one ordered strip, about 15 drawn.
@@ -47,10 +48,15 @@
 use std::process::ExitCode;
 
 use yuna_scene::{
-    Axis, Batch, BufferSize, Effects, Latch, NewBuffer, NodeId, Owner, RenderList, Scene, SceneId,
-    ViewConfig, ViewId, ZOrder,
+    Axis, Batch, BufferSize, Effects, Latch, NewBuffer, NodeId, Owner, Placement, RenderList,
+    Scene, SceneId, ViewConfig, ViewId, ZOrder,
 };
 use yuna_types::{BufferId, BufferRect, ClientId, FrameId, Point, Rect, Scale, Size, Transform};
+
+/// Where a window's geometry lies in its root surface, and what its shadow adds to its size: 3 by
+/// 2 units around it, a toolkit's shadow, so that the root surface is placed at an offset.
+const SHADOW_AT: Point = Point { x: 3.0, y: 2.0 };
+const SHADOW: Size = Size { w: 6.0, h: 4.0 };
 
 /// The scenes, as the cases' names begin.
 pub const SCENES: [&str; 4] = ["grid-15", "grid-150", "grid-1500", "strip-10000"];
@@ -257,17 +263,36 @@ impl Bench {
             },
         );
         batch.set_size(group, place.size());
+        // The window's root surface, with a toolkit's shadow around its geometry (ADR-0187):
+        // placed from the window's corner less its offset rounded up, as a real window's is.
         batch.create_surface(surface, Some(group), ZOrder::Top);
-        batch.set_size(surface, place.size());
-        batch.set_opaque_region(surface, &[Rect::new(0.0, 0.0, place.w, place.h)]);
+        batch.set_placement(surface, Placement::Root);
+        batch.set_position(
+            surface,
+            Point {
+                x: -SHADOW_AT.x,
+                y: -SHADOW_AT.y,
+            },
+        );
+        batch.set_size(
+            surface,
+            Size {
+                w: place.w + SHADOW.w,
+                h: place.h + SHADOW.h,
+            },
+        );
+        batch.set_opaque_region(
+            surface,
+            &[Rect::new(SHADOW_AT.x, SHADOW_AT.y, place.w, place.h)],
+        );
         batch.create_surface(subsurface, Some(group), ZOrder::Top);
-        batch.set_position(subsurface, Point { x: 8.0, y: 8.0 });
+        batch.set_position(subsurface, Point { x: 5.0, y: 6.0 });
         let sub = Size {
             w: 37.0_f64.min(place.w),
             h: 20.0_f64.min(place.h),
         };
         batch.set_size(subsurface, sub);
-        let buffer = self.new_buffer(place.w, place.h);
+        let buffer = self.new_buffer(place.w + SHADOW.w, place.h + SHADOW.h);
         let sub_buffer = self.new_buffer(sub.w, sub.h);
         self.batch.set_buffer(surface, Some(buffer), 1, &[]);
         self.batch.set_buffer(subsurface, Some(sub_buffer), 1, &[]);
@@ -335,13 +360,21 @@ impl Bench {
                         w: window.place.w,
                         h: (window.place.h * grow).floor(),
                     };
-                    let buffer = self.new_buffer(size.w, size.h);
+                    let buffer = self.new_buffer(size.w + SHADOW.w, size.h + SHADOW.h);
                     let window = &mut self.windows[index];
                     window.generation += 1;
                     self.batch.set_size(window.group, size);
-                    self.batch.set_size(window.surface, size);
-                    self.batch
-                        .set_opaque_region(window.surface, &[Rect::new(0.0, 0.0, size.w, size.h)]);
+                    self.batch.set_size(
+                        window.surface,
+                        Size {
+                            w: size.w + SHADOW.w,
+                            h: size.h + SHADOW.h,
+                        },
+                    );
+                    self.batch.set_opaque_region(
+                        window.surface,
+                        &[Rect::new(SHADOW_AT.x, SHADOW_AT.y, size.w, size.h)],
+                    );
                     self.batch
                         .set_buffer(window.surface, Some(buffer), window.generation, &[]);
                 }

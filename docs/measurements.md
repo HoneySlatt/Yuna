@@ -30,20 +30,23 @@ On the Steam Deck (4 cores, 16 GiB), standing in for the desktop.
 - **The latch's instructions**, a repeat of each case of `crates/yuna-scene/examples/latch.rs`,
   the whole case counted (the batch written and applied, the latch, the list's return;
   [ADR-0194](adr/0194-the-latchs-counts-the-whole-case-in-instructions-the-latch-alone-in-allocations.md)),
-  by the parity script's callgrind runs at 20 and 40 repeats. Before: the scene as first built;
-  after: its rewrite (`2546e2a`). No case allocates in its latch or its return.
+  by the parity script's callgrind runs at 20 and 40 repeats. Before: the scene as first built,
+  each window's surface at its corner; after: its rewrite and the closing review's fixes, each
+  window's root surface marked and at an offset of 3 by 2 units, a toolkit's shadow, placed by
+  ADR-0187's rule (about 210 instructions a drawn window more than an unmarked surface at its
+  corner). No case allocates in its latch or its return.
 
   | Case | 15 windows | 150 | 1,500 | strip of 10,000 |
   |---|---:|---:|---:|---:|
   | nothing changed | 115 → 115 | 115 → 115 | 115 → 115 | 115 → 115 |
-  | one surface committed | 60,986 → 42,581 | 734,421 → 301,012 | 8,762,387 → 2,888,156 | 130,604 → 45,857 |
-  | the camera moved | 201,421 → 67,139 | 17,215,728 → 859,894 | 177,940,160 → 6,372,914 | 310,592 → 60,600 |
-  | a window opened, one closed | 151,602 → 68,568 | 554,309 → 320,999 | 4,515,134 → 2,820,399 | 531,650 → 77,908 |
-  | a column of three resized | 74,904 → 46,472 | 767,830 → 304,958 | 8,795,752 → 2,892,132 | 144,908 → 49,736 |
-  | 1,500 overlapping opaque windows | 45,735 → 29,233 | 431,244 → 268,885 | 4,326,325 → 2,668,315 | 4,384,779 → 2,674,831 |
-  | a list returned | 53,394 → 34,994 | 726,842 → 293,446 | 8,754,808 → 2,880,557 | 123,018 → 38,282 |
+  | one surface committed | 60,986 → 47,760 | 734,421 → 364,376 | 8,762,387 → 3,533,358 | 130,604 → 51,194 |
+  | the camera moved | 201,421 → 73,634 | 17,215,728 → 924,592 | 177,940,160 → 7,019,512 | 310,592 → 67,260 |
+  | a window opened, one closed | 151,602 → 76,230 | 554,309 → 386,908 | 4,515,134 → 3,468,097 | 531,650 → 85,865 |
+  | a column of three resized | 74,904 → 53,058 | 767,830 → 369,704 | 8,795,752 → 3,538,754 | 144,908 → 56,468 |
+  | 1,500 overlapping opaque windows | 45,735 → 35,937 | 431,244 → 333,774 | 4,326,325 → 3,315,066 | 4,384,779 → 3,321,572 |
+  | a list returned | 53,394 → 41,706 | 726,842 → 358,342 | 8,754,808 → 3,527,301 | 123,018 → 45,175 |
 
-  ADR-0189's strip check, the strip over the scene of 15, whole case: 0.90 to 1.14 after; 2.14,
+  ADR-0189's strip check, the strip over the scene of 15, whole case: 0.91 to 1.13 after; 2.14,
   3.51 and 2.30 before, on `commit`, `open-close` and `return`. Not in proportion to what
   changed: a latch walks every node its view shows ([debt](debt.md#the-scene)). Its time at 1,500
   drawn windows, against ADR-0133's 417 µs, waits for the owner's go.

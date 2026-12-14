@@ -7,8 +7,9 @@
 //! The runs vary what the scene meets: a small view, or a larger one (160 by 90) whose many
 //! entries pass the 32 rectangles of an age's damage and the 64 of the hidden region; one frame in
 //! flight, or two, with two lists out at once and returned in either order; colour descriptions;
-//! fills that are not wholly opaque; and, near the bounds, a chain of groups down to the depth
-//! bound and a table of descriptions one short of full, so that nodes become inert and the
+//! fills that are not wholly opaque; surfaces placed as windows' root surfaces, whose siblings
+//! then move with them, and as X11 windows'; and, near the bounds, a chain of groups down to the
+//! depth bound and a table of descriptions one short of full, so that nodes become inert and the
 //! operations go on acting on them.
 //!
 //! The rasteriser (`common::pixel`) is plain: each pixel composited from black through every
@@ -28,8 +29,8 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use yuna_scene::{
     Axis, Batch, BufferSize, Colour, Content, DAMAGE_RECTS, DESCRIPTIONS, Damage, Effects,
-    GROUP_DEPTH, Latch, NewBuffer, NodeId, Owner, RenderList, Scene, SceneId, ViewConfig, ViewId,
-    ZOrder,
+    GROUP_DEPTH, Latch, NewBuffer, NodeId, Owner, Placement, RenderList, Scene, SceneId,
+    ViewConfig, ViewId, ZOrder,
 };
 use yuna_types::{
     BufferId, BufferRect, BufferSourceRect, ClientId, FrameId, Point, Rect, Size, Transform,
@@ -106,6 +107,11 @@ enum Raw {
         pick: u8,
         transform: u8,
     },
+    /// A surface placed by its edges, as a window's root surface, or as an X11 window's.
+    Placement {
+        pick: u8,
+        which: u8,
+    },
     Axis {
         pick: u8,
         axis: u8,
@@ -169,6 +175,7 @@ fn raw() -> impl Strategy<Value = Raw> {
             .prop_map(|(pick, source)| Raw::Source { pick, source }),
         1 => (any::<u8>(), any::<u8>())
             .prop_map(|(pick, transform)| Raw::BufferTransform { pick, transform }),
+        2 => (any::<u8>(), any::<u8>()).prop_map(|(pick, which)| Raw::Placement { pick, which }),
         1 => (any::<u8>(), any::<u8>()).prop_map(|(pick, axis)| Raw::Axis { pick, axis }),
         1 => (any::<u8>(), any::<bool>()).prop_map(|(pick, snaps)| Raw::Snaps { pick, snaps }),
         2 => (any::<u8>(), any::<u8>()).prop_map(|(pick, colour)| Raw::Colour { pick, colour }),
@@ -682,6 +689,13 @@ impl Run {
                         self.nodes[index].id,
                         Transform::ALL[usize::from(transform) % 8],
                     );
+                }
+            }
+            Raw::Placement { pick, which } => {
+                if let Some(index) = self.pick(pick, &[KindOf::Surface], false) {
+                    let placement =
+                        [Placement::Edges, Placement::Root, Placement::X11][usize::from(which) % 3];
+                    self.batch.set_placement(self.nodes[index].id, placement);
                 }
             }
             Raw::Axis { pick, axis } => {

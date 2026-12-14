@@ -1193,7 +1193,7 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   cut one, squeezed. Only a viewport's destination near 2³¹ units can reach it. Paid at Stage 2a,
   M2.8, by cutting the entry's source with its destination.
 - A latch walks every visible node and compares each entry with its record, so that a change of
-  one window among 1,500 drawn costs about 2.9 million instructions, a moving camera 6.4 million
+  one window among 1,500 drawn costs about 3.5 million instructions, a moving camera 7.0 million
   ([measurements](measurements.md)): a cost in proportion to what is drawn, not to what changed
   ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
   item 4). Skipping a subtree nothing changed needs marks recorded when a batch applies, which

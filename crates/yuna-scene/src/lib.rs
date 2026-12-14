@@ -18,7 +18,8 @@
 //!   ([`Scene::apply`]). Ids come from [`Scene::new_node_id`] before a batch creates the nodes.
 //! - Nodes, of three kinds: groups, which hold others back to front, optionally ordered along an
 //!   [`Axis`] or snapping their corner to each view's pixels (a window's); surfaces, which show a
-//!   client's buffer; and solid fills. Each has a position relative to its parent, a size, an
+//!   client's buffer, placed as a subsurface, a window's root surface or an X11 window's
+//!   ([`Placement`]); and solid fills. Each has a position relative to its parent, a size, an
 //!   opacity and a clip; surfaces and fills also a corner radius, an opaque region and a colour
 //!   description.
 //! - Views ([`Scene::add_view`], [`ViewConfig`]): a root, a mapping to pixels (origin, [`Scale`]
@@ -42,26 +43,36 @@
 //!   overlap. Each view keeps its own record of its last list: the entry each node drew (where,
 //!   how, its content's generation), and the latest stamp of it and the nodes above it. The latch
 //!   compares, through a slot index, adds each surface's own damage since the record (from its
-//!   upload history, mapped through source, transform and destination), damages the old place of
-//!   what moved or went, and takes away what opaque entries in front hide, clipped by their
-//!   rounded corners; a group below opacity 1 hides nothing. An entry is unchanged when what the
-//!   renderer is given of it is: a place cut at the device limit that stays the same is not a
-//!   move. A node's damage is its own entry's and its view's: another view never sees it.
+//!   upload history, mapped through source, transform and destination, as far as a linear filter
+//!   spreads it), damages the old place of what moved or went, and takes away what opaque entries
+//!   in front hide, clipped by their rounded corners; a group below opacity 1 hides nothing. An
+//!   entry is unchanged when what the renderer is given of it is: a place cut at the device limit
+//!   that stays the same is not a move. A node's damage is its own entry's and its view's:
+//!   another view never sees it.
 //! - **Damage by buffer age.** A list gives what to draw again into a buffer of each age up to
 //!   [`BUFFER_AGES`]; older is drawn whole, as is a view's first list.
 //! - **Nothing changed, nothing done.** A latch with no batch applied since the view's last
 //!   returns [`Latch::Unchanged`] at once, and one whose walk finds nothing it shows changed
 //!   returns it too.
-//! - **Placement** (ADR-0187). Per view, a group that snaps its corner, a window's, is placed at
-//!   its position summed down the tree in `f64`, snapped once to the view's pixels, halves going
-//!   up (an exact half at a negative position too, where `f64::round` would go down). What lies
-//!   inside it is placed by its edges relative to that corner, so that two subsurfaces side by
-//!   side share their edge, and nothing inside a window changes size while it moves. Culling is
-//!   done in floats and 64-bit integers before a place is cut to 32 bits: a node's destination
-//!   in a list reaches at most 2^30 pixels from the view's top-left pixel, and its opaque region
-//!   and its content's damage are worked out on that destination, where the renderer draws it.
+//! - **Placement** (ADR-0187), as today's path places windows, which the held captures pin. Per
+//!   view, a group that snaps its corner, a window's, is placed at its position summed down the
+//!   tree in `f64`, snapped once to the view's pixels, halves going up (an exact half at a
+//!   negative position too, where `f64::round` would go down). A window's root surface
+//!   ([`Placement::Root`]) lies at that corner less its geometry's offset rounded up, at its own
+//!   size; what else the group holds is placed by its edges relative to the root surface's
+//!   corner, so that two subsurfaces side by side share their edge. An X11 window's surface
+//!   ([`Placement::X11`]) has its corner rounded so too, and each far edge rounded once from the
+//!   window's corner. Nothing inside a window changes size while it moves. Culling is done in
+//!   floats and 64-bit integers before a place is cut to 32 bits: a node's destination in a list
+//!   reaches at most 2^30 pixels from the view's top-left pixel, and its opaque region and its
+//!   content's damage are worked out on that destination, where the renderer draws it.
 //! - **A group's box bounds what it holds.** A group's position and size are its box: the walk
 //!   skips a group whose box misses the view whole, and nothing below it is drawn outside it.
+//! - **Damage wide enough for a linear filter.** A surface's change covers every pixel whose
+//!   centre lies within a texel's spacing of a changed texel's centre, those a texel past the
+//!   source included: about k / 2 + 1 / 2 pixels past the change when its buffer is shown k times
+//!   larger, and never less than a pixel when it is not shown pixel for pixel. A renderer that
+//!   filters a reduction through mipmaps may reach farther.
 //! - **Ordered groups** (ADR-0189). The children of a group ordered along an axis are kept in
 //!   order of position, re-sorted when one moves; they are drawn in that order, the last in front.
 //!   The latch finds the first that may show by binary search, so a strip costs the logarithm of
@@ -94,10 +105,12 @@
 //! [`OPAQUE_RECTS`], [`HIDDEN_RECTS`], [`UPLOAD_HISTORY`] and [`DESCRIPTIONS`]. A bound reached is
 //! load: the one node over it is made inert, never drawn, its buffer released at once, its later
 //! operations accepted and ignored but for those that shape the tree (its moves, its destruction,
-//! a child created under it) and its content's generation, which apply as to any node; a view
-//! past its bound is refused; a view with its frames in flight out does not latch; a list past
-//! its bound leaves its bottom entries out; damage past its bound merges; an opaque or hidden
-//! region past its bound keeps its largest rectangles, hiding less, never more.
+//! a child created under it) and its content's generation, which apply as to any node. An id
+//! handed out past a node bound names no slot, but a node created or moved under it hangs there,
+//! undrawn, until it is destroyed with it: the scene keeps a list of them for each such id, one
+//! slot a node. A view past its bound is refused; a view with its frames in flight out does not
+//! latch; a list past its bound leaves its bottom entries out; damage past its bound merges; an
+//! opaque or hidden region past its bound keeps its largest rectangles, hiding less, never more.
 //!
 //! # Its costs
 //!
@@ -105,10 +118,12 @@
 //! holds the figures; untimed.
 //!
 //! - **Not in proportion to what changed:** a latch that has a batch to show walks every node its
-//!   view shows and compares every entry with its record, a few hundred instructions an entry: at
-//!   1,500 drawn windows, 2.7 to 2.9 million instructions whatever changed. When it gives a list,
-//!   it copies every entry into it, and returning the list ends each entry's use of its buffer.
-//!   Only a group outside the view, and an ordered group's children outside it, are skipped.
+//!   view shows and compares every entry with its record, about 1,100 instructions an entry, the
+//!   case's batch and the list's return counted: at 1,500 drawn windows, 3,000 entries, each
+//!   window's root surface at an offset, 3.3 to 3.5 million instructions a case whatever changed,
+//!   7.0 million when the camera moves every entry (`docs/measurements.md`). When it gives a list, it copies every entry into it, and
+//!   returning the list ends each entry's use of its buffer. Only a group outside the view, and an
+//!   ordered group's children outside it, are skipped.
 //! - **In proportion to what changed:** the second pass reads the changed entries and the opaque
 //!   pieces in front of them; the region opaque entries hide takes only the pieces that overlap
 //!   some damage behind them, and it is not built once the damage covers the view. Each view's
@@ -120,9 +135,12 @@
 //!   several at the same place reads them. Two operations of an ordered group read every child:
 //!   giving it its axis, which sorts them, and a child of the greatest length leaving or
 //!   shrinking when no other has that length, which finds the longest again (a strip's one wide
-//!   column closed or narrowed). The check's map of the nodes a batch touched is kept from batch
-//!   to batch, and dropped only when one far larger batch grew it past four times what the last
-//!   batch used: steady batches of any size allocate nothing once warm.
+//!   column closed or narrowed). A window's root surface leaving its group, or no longer marked
+//!   so, reads the group's children for another. Destroying an id handed out past a bound, or
+//!   moving a node out from under one, reads what hangs under it. The check's map of the nodes a
+//!   batch touched is kept from batch to batch, and dropped only when one far larger batch grew
+//!   it past four times what the last batch used: steady batches of any size allocate nothing
+//!   once warm.
 //!
 //! # Its failure behaviour
 //!
@@ -142,7 +160,11 @@
 //! # Transforms
 //!
 //! A buffer's transform turns its source rectangle onto its surface, and a view's turns its image
-//! into its pixels; an entry's transform is the buffer's, then the view's. On normalised
+//! into its pixels; an entry's transform is the buffer's, then the view's. A client's
+//! `wl_surface.set_buffer_transform` names the transform it applied to its content, the inverse
+//! of the turn onto the surface: the core passes `Rotate270` for its `Rotate90` and `Rotate90`
+//! for its `Rotate270`; a half turn and each flipped transform are their own inverse
+//! ([`Batch::set_buffer_transform`]). On normalised
 //! coordinates `(a, b)`, each from 0 to 1, `a` across and `b` down: `Rotate90` takes `(a, b)` to
 //! `(b, 1 − a)`, a quarter turn counter-clockwise; `Rotate180` to `(1 − a, 1 − b)`; `Rotate270`
 //! to `(1 − b, a)`; `Flipped` to `(1 − a, b)`, and each flipped one flips first, then turns.
@@ -169,7 +191,7 @@ mod tests;
 mod transform;
 mod view;
 
-pub use batch::{Axis, Batch, BufferSize, Colour, NewBuffer, ZOrder};
+pub use batch::{Axis, Batch, BufferSize, Colour, NewBuffer, Placement, ZOrder};
 pub use bounds::{
     BUFFER_AGES, CLIENT_NODES, DAMAGE_RECTS, DESCRIPTIONS, ENTRIES_PER_LIST, FRAMES_IN_FLIGHT,
     GROUP_DEPTH, HIDDEN_RECTS, LISTS_PER_VIEW, NODES_PER_CLIENT, OPAQUE_RECTS, UPLOAD_HISTORY,

@@ -15,22 +15,23 @@
 //! may now be behind. Nodes in the record and no longer drawn damage their old place whole. When
 //! the latch gives a list, it fills it from the record, back to front.
 //!
-//! The walk costs every node the view shows, a few hundred instructions an entry, whatever
-//! changed; the second pass costs the changed entries and the opaque pieces in front of them.
+//! The walk costs every node the view shows whatever changed, about 1,100 instructions an entry
+//! counted with its case's batch and the list's return (the crate's documentation, *Its costs*);
+//! the second pass costs the changed entries and the opaque pieces in front of them.
 
 use std::ops::Range;
 
 use yuna_types::{BufferRect, BufferSourceRect, FrameId, Point, Transform};
 
 use crate::list::{Content, Entry, RenderList};
-use crate::nodes::{Kind, Node, NodeStore, changed_since};
+use crate::nodes::{Group, Kind, Node, NodeStore, changed_since};
 use crate::region::{Coalescer, DamageSet, Edges, Hidden, bounding_all, subtract_all};
 use crate::tables::{Buffers, Descriptions};
 use crate::transform::{apply_to_box, compose, inverse, map_rect};
 use crate::view::{NO_RECORD, Record, View, ViewConfig};
 use crate::{
-    BUFFER_AGES, DAMAGE_RECTS, DescriptionIndex, ENTRIES_PER_LIST, Effects, Scene, UnknownView,
-    ViewId,
+    BUFFER_AGES, DAMAGE_RECTS, DescriptionIndex, ENTRIES_PER_LIST, Effects, Placement, Scene,
+    UnknownView, ViewId,
 };
 
 /// What a latch gave.
@@ -129,7 +130,7 @@ enum Own {
 #[derive(Debug, Clone, Copy)]
 struct Frame {
     /// The device pixel, before the view's transform, of the nearest corner snapped above: a
-    /// window's, or the view's origin.
+    /// window's root surface's, a window's, or the view's origin.
     anchor: (i64, i64),
     /// The node's origin relative to that corner, in logical units, summed down from it.
     rel: (f64, f64),
@@ -176,6 +177,19 @@ fn ceil_to_i64(value: f64) -> i64 {
 /// A tolerance, in device pixels: a mapped edge this close to a whole pixel is taken as on it, the
 /// error of the few divisions that map it. A sliver this thin holds no pixel's centre.
 const ROUNDING_SLACK: f64 = 1e-6;
+
+/// `value` rounded down, a value within [`ROUNDING_SLACK`] below a whole number taken as it: a
+/// window's offset rounded up, which an X11 window gives in its own pixels divided by XWayland's
+/// scale, a division `f64` does not hold exactly (13 / 1.5 × 1.5 may fall short of 13).
+fn floor_settled(value: f64) -> i64 {
+    floor_to_i64(value + ROUNDING_SLACK)
+}
+
+/// `value` rounded to the nearest, halves up, a value within [`ROUNDING_SLACK`] below a half taken
+/// as it, for the same reason as [`floor_settled`]: an X11 window's far edge at 192.5 pixels.
+fn round_half_up_settled(value: f64) -> i64 {
+    floor_to_i64(value + 0.5 + ROUNDING_SLACK)
+}
 
 /// `value`, taken as the whole number it lies within [`ROUNDING_SLACK`] of, if it does.
 fn settle(value: f64) -> f64 {
@@ -503,6 +517,52 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    /// The corner from which a group at `rel` from `anchor` places what it holds when the node at
+    /// `root` is its root surface ([`Placement::Root`](crate::Placement::Root)), and where the
+    /// group's origin lies from it: the group's corner plus the root surface's position rounded
+    /// down, the window's corner less its geometry's offset rounded up. The root surface lands
+    /// there, at its own size.
+    fn root_corner(
+        &self,
+        anchor: (i64, i64),
+        rel: (f64, f64),
+        root: u32,
+    ) -> ((i64, i64), (f64, f64)) {
+        let Some(root) = self.nodes.at(root) else {
+            return (anchor, rel);
+        };
+        let at = root.position;
+        let s = self.scale;
+        // A root surface at its window's corner, a window with no margin, starts there: what the
+        // rounding gives, 0, without it.
+        let offset = |at: f64| if at == 0.0 { 0 } else { floor_settled(at * s) };
+        (
+            (
+                anchor.0.saturating_add(offset(rel.0 + at.x)),
+                anchor.1.saturating_add(offset(rel.1 + at.y)),
+            ),
+            (-at.x, -at.y),
+        )
+    }
+
+    /// An X11 window's surface at `rel` from the anchor, its window's corner, `width` by `height`
+    /// logical units, in device pixels before the view's transform: its corner the anchor less
+    /// its offset rounded up, each far edge rounded once from the anchor
+    /// ([`Placement::X11`](crate::Placement::X11)).
+    fn place_x11(&self, anchor: (i64, i64), rel: (f64, f64), width: f64, height: f64) -> Edges {
+        let s = self.scale;
+        Edges {
+            x0: anchor.0.saturating_add(floor_settled(rel.0 * s)),
+            y0: anchor.1.saturating_add(floor_settled(rel.1 * s)),
+            x1: anchor
+                .0
+                .saturating_add(round_half_up_settled((rel.0 + width) * s)),
+            y1: anchor
+                .1
+                .saturating_add(round_half_up_settled((rel.1 + height) * s)),
+        }
+    }
+
     /// A box at `rel` from the anchor, `width` by `height` logical units, in device pixels before
     /// the view's transform: each edge rounded relative to the anchor, so that two boxes sharing an
     /// edge share it in pixels, and a box keeps its size in pixels wherever its anchor goes.
@@ -557,7 +617,24 @@ impl Walk<'_> {
                 ),
             )
         };
-        let place = self.place(anchor, rel, node.size.w, node.size.h);
+        // Its place, and the corner what it holds is placed from: a group's root surface's, when
+        // it holds one.
+        let (place, inner) = match &node.kind {
+            Kind::Surface(surface) if surface.placement == Placement::X11 => (
+                self.place_x11(anchor, rel, node.size.w, node.size.h),
+                (anchor, rel),
+            ),
+            Kind::Group(Group {
+                root: Some(root), ..
+            }) => (
+                self.place(anchor, rel, node.size.w, node.size.h),
+                self.root_corner(anchor, rel, *root),
+            ),
+            _ => (
+                self.place(anchor, rel, node.size.w, node.size.h),
+                (anchor, rel),
+            ),
+        };
         let mut clip = parent.clip.intersection(&place);
         if let Some(own) = node.clip {
             let own = self.place(anchor, (rel.0 + own.x, rel.1 + own.y), own.w, own.h);
@@ -571,8 +648,8 @@ impl Walk<'_> {
             return;
         }
         let frame = Frame {
-            anchor,
-            rel,
+            anchor: inner.0,
+            rel: inner.1,
             abs,
             clip,
             opacity,
@@ -898,20 +975,27 @@ impl Walk<'_> {
     }
 }
 
-/// Where a change `rect` of a buffer shows in the view's pixels: through the source, the
-/// transform and the destination, rounded outward, and one pixel wider on each side unless the
-/// mapping is pixel for pixel, for a renderer that filters linearly. The destination is cut to the
-/// device limit, so that its sides, at most 2^31, are subtracted without overflow.
+/// Where a change `rect` of a buffer shows in the view's pixels, through the source, the
+/// transform and the destination, for a renderer that samples the buffer with a linear filter:
+/// every pixel whose centre lies less than a texel's spacing from a changed texel's centre, along
+/// each axis. Shown k times larger, a texel's centre lies k pixels from its neighbours': the
+/// pixels whose centre lies within k / 2 of the change move, up to k / 2 + 1 / 2 pixels past its
+/// edges, more than a pixel once k passes 3. The pixels on the source's edges read a texel past
+/// it, so a change there counts. Where the mapping is not pixel for pixel, the damage is never
+/// less than the change rounded outward and a pixel wider each way, which also covers a reduction
+/// filtered by area. The destination is cut to the device limit, so that its sides, at most 2^31,
+/// are subtracted without overflow.
 fn map_damage(
     rect: BufferRect,
     source: &BufferSourceRect,
     transform: Transform,
     destination: Edges,
 ) -> Edges {
-    let x0 = f64::from(rect.x).max(source.x);
-    let y0 = f64::from(rect.y).max(source.y);
-    let x1 = (f64::from(rect.x) + f64::from(rect.width)).min(source.x + source.w);
-    let y1 = (f64::from(rect.y) + f64::from(rect.height)).min(source.y + source.h);
+    // A linear filter reads at most one texel past the source on each side.
+    let x0 = f64::from(rect.x).max(source.x - 1.0);
+    let y0 = f64::from(rect.y).max(source.y - 1.0);
+    let x1 = (f64::from(rect.x) + f64::from(rect.width)).min(source.x + source.w + 1.0);
+    let y1 = (f64::from(rect.y) + f64::from(rect.height)).min(source.y + source.h + 1.0);
     if x1 <= x0 || y1 <= y0 || source.w <= 0.0 || source.h <= 0.0 {
         return Edges::default();
     }
@@ -936,25 +1020,26 @@ fn map_damage(
         && shown_width == width
         && shown_height == height;
     let margin = i64::from(!exact);
-    let outward_low = |value: f64| floor_to_i64(settle(value));
-    let outward_high = |value: f64| ceil_to_i64(settle(value));
+    // From the change's edges in the destination, `low` and `high` pixels from its corner, where
+    // a texel spans `k` pixels: its edges rounded outward, a pixel wider unless pixel for pixel,
+    // and the pixels whose centre lies within k / 2 of the change's edges, past its edge texels'
+    // centres by less than k, which a linear filter reads.
+    let low = |low: f64, k: f64| {
+        let outward = floor_to_i64(settle(low)).saturating_sub(margin);
+        let filtered = floor_to_i64(settle(low - k / 2.0 - 0.5)).saturating_add(1);
+        outward.min(filtered)
+    };
+    let high = |high: f64, k: f64| {
+        let outward = ceil_to_i64(settle(high)).saturating_add(margin);
+        let filtered = ceil_to_i64(settle(high + k / 2.0 - 0.5));
+        outward.max(filtered)
+    };
+    let (across, down) = (width / shown_width, height / shown_height);
     Edges {
-        x0: destination
-            .x0
-            .saturating_add(outward_low(first0 * width))
-            .saturating_sub(margin),
-        y0: destination
-            .y0
-            .saturating_add(outward_low(second0 * height))
-            .saturating_sub(margin),
-        x1: destination
-            .x0
-            .saturating_add(outward_high(first1 * width))
-            .saturating_add(margin),
-        y1: destination
-            .y0
-            .saturating_add(outward_high(second1 * height))
-            .saturating_add(margin),
+        x0: destination.x0.saturating_add(low(first0 * width, across)),
+        y0: destination.y0.saturating_add(low(second0 * height, down)),
+        x1: destination.x0.saturating_add(high(first1 * width, across)),
+        y1: destination.y0.saturating_add(high(second1 * height, down)),
     }
 }
 
@@ -1014,6 +1099,74 @@ mod tests {
                 y1: 20 + 50 - 6
             }
         );
+    }
+
+    /// Four times larger, a texel's change reaches the pixels whose centre lies within four
+    /// pixels of its centre, those that read it with a neighbour: two pixels past each of its
+    /// edges, where a pixel's margin would miss one on each side.
+    #[test]
+    fn a_change_shown_four_times_larger_widens_by_what_a_linear_filter_reaches() {
+        let source = BufferSourceRect {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+        };
+        let destination = Edges {
+            x0: 0,
+            y0: 0,
+            x1: 40,
+            y1: 40,
+        };
+        let rect = BufferRect {
+            x: 5,
+            y: 5,
+            width: 1,
+            height: 1,
+        };
+        assert_eq!(
+            map_damage(rect, &source, Transform::Normal, destination),
+            Edges {
+                x0: 18,
+                y0: 18,
+                x1: 26,
+                y1: 26
+            }
+        );
+    }
+
+    /// A change of the texel just past a source's edge shows on the edge's pixels, which a
+    /// linear filter reads it into; shown pixel for pixel, it does not.
+    #[test]
+    fn a_change_just_past_the_source_shows_on_its_edge_unless_pixel_for_pixel() {
+        let source = BufferSourceRect {
+            x: 4.0,
+            y: 0.0,
+            w: 8.0,
+            h: 8.0,
+        };
+        let rect = BufferRect {
+            x: 3,
+            y: 2,
+            width: 1,
+            height: 1,
+        };
+        let doubled = Edges {
+            x0: 0,
+            y0: 0,
+            x1: 16,
+            y1: 16,
+        };
+        let damage = map_damage(rect, &source, Transform::Normal, doubled);
+        assert!(damage.x0 < 0 && damage.x1 >= 1, "{damage:?}");
+        let pixel_for_pixel = Edges {
+            x0: 0,
+            y0: 0,
+            x1: 8,
+            y1: 8,
+        };
+        let damage = map_damage(rect, &source, Transform::Normal, pixel_for_pixel);
+        assert!(damage.x1 <= 0, "{damage:?}");
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! Release in two steps (ADR-0188): each buffer released exactly once, when its last use ends:
 //! a list returned; a buffer replaced while a list drawing it is out; a node destroyed with lists
 //! out; a view removed with lists out; a GPU reset returning every list at once; an output turned
-//! off. A list of another scene ends no use, even one at the place of a list out or of a removed
-//! view's. A property test checks "exactly once" over random sequences against a plain counting
-//! model.
+//! off; a session paused with lists out, returned once it resumes. A list of another scene ends
+//! no use, even one at the place of a list out or of a removed view's. A property test checks
+//! "exactly once" over random sequences against a plain counting model.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,7 +12,7 @@ use proptest::test_runner::{Config, TestRunner};
 use yuna_scene::{BufferSize, Content, Effects, Latch, NewBuffer, NodeId, RenderList, ViewId};
 use yuna_types::{BufferId, FrameId, Rect};
 
-use crate::common::{self, Stage, give_back, latch, latch_and_return};
+use crate::common::{self, Stage, entry_of, give_back, latch, latch_and_return};
 
 fn buffer(id: u64) -> Option<NewBuffer> {
     Some(NewBuffer {
@@ -150,6 +150,88 @@ fn an_output_turned_off_leaves_its_buffers_to_the_tree() {
     stage.batch.destroy(surface);
     stage.apply();
     assert_eq!(stage.effects.released(), &[BufferId(1)]);
+}
+
+/// A session paused, the outputs kept, with both of a view's frames in flight out: the core
+/// stops latching, clients keep committing and closing, and the renderer, its device taken away,
+/// gives the lists back only once the session resumes; then the view latches again. Every buffer
+/// is released exactly once, when its last use ends. A second view turned off while paused, its
+/// lists out, ends its uses the same way.
+#[test]
+fn a_paused_session_returns_its_lists_later_and_each_buffer_is_released_once() {
+    let (mut stage, surface, view) = one_surface();
+    let root = stage.root;
+    let second = stage.surface(root, Rect::new(10.0, 0.0, 10.0, 10.0), 2, (4, 4));
+    stage.apply();
+    let mut config = common::config(root, 20, 20, 150);
+    config.frames_in_flight = 2;
+    let other = stage.scene.add_view(config).expect("a view");
+    let mut out = vec![
+        latch(&mut stage.scene, view, 1),
+        latch(&mut stage.scene, other, 1),
+    ];
+    stage.batch.set_opacity(surface, 0.5);
+    stage.apply();
+    out.push(latch(&mut stage.scene, view, 2));
+    out.push(latch(&mut stage.scene, other, 2));
+    assert_eq!(stage.scene.lists_out(view), Some(2));
+
+    // Paused: nothing latches. The clients go on: a buffer replaced twice, a surface closed; the
+    // second view's output is turned off.
+    let mut released = Vec::new();
+    stage.batch.set_buffer(surface, buffer(3), 2, &[]);
+    stage.apply();
+    released.extend_from_slice(stage.effects.released());
+    stage.batch.set_buffer(surface, buffer(4), 3, &[]);
+    stage.batch.destroy(second);
+    stage.apply();
+    released.extend_from_slice(stage.effects.released());
+    stage.scene.remove_view(other).expect("the second view");
+    assert_eq!(
+        released,
+        [BufferId(3)],
+        "buffer 3 was never drawn; 1 and 2 are drawn by the lists out"
+    );
+    assert_eq!(stage.scene.buffer_uses(BufferId(1)), 4);
+    assert_eq!(stage.scene.buffer_uses(BufferId(2)), 4);
+
+    // Resumed: the renderer returns the lists, the oldest first, then the view draws again.
+    for list in out {
+        released.extend(give_back(&mut stage.scene, list));
+    }
+    assert_eq!(stage.scene.lists_out(view), Some(0));
+    let list = latch(&mut stage.scene, view, 3);
+    assert_eq!(
+        entry_of(&list, surface).map(|entry| entry.content),
+        Some(Content::Buffer {
+            buffer: BufferId(4),
+            size: BufferSize {
+                width: 4,
+                height: 4
+            },
+            generation: 3,
+            source: yuna_types::BufferSourceRect {
+                x: 0.0,
+                y: 0.0,
+                w: 4.0,
+                h: 4.0
+            },
+        })
+    );
+    released.extend(give_back(&mut stage.scene, list));
+    stage.batch.destroy(surface);
+    stage.apply();
+    released.extend_from_slice(stage.effects.released());
+    let mut sorted = released.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        [BufferId(1), BufferId(2), BufferId(3), BufferId(4)],
+        "each once: {released:?}"
+    );
+    for id in 1..=4 {
+        assert_eq!(stage.scene.buffer_uses(BufferId(id)), 0);
+    }
 }
 
 #[test]

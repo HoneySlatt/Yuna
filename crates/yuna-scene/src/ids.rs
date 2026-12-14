@@ -9,7 +9,8 @@ use yuna_types::ClientId;
 /// The scene hands ids out ([`Scene::new_node_id`](crate::Scene::new_node_id)) before a batch
 /// creates the nodes, so that one batch can create a group and its children. An id handed out
 /// while its owner's bound was reached names no slot: it is inert for its life
-/// ([`NodeState::Inert`](crate::NodeState::Inert)).
+/// ([`NodeState::Inert`](crate::NodeState::Inert)), and what a batch hangs under it goes when it
+/// is destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId {
     pub(crate) slot: u32,

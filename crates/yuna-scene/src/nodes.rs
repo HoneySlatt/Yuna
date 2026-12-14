@@ -4,16 +4,26 @@
 use rustc_hash::FxHashMap;
 use yuna_types::{BufferRect, BufferSourceRect, ClientId, Point, Rect, Size, Transform};
 
-use crate::batch::{Axis, BufferSize, Colour};
+use crate::batch::{Axis, BufferSize, Colour, Placement};
 use crate::{Bound, CLIENT_NODES, NODES_PER_CLIENT, NodeId, Owner, UPLOAD_HISTORY, YUNA_NODES};
+
+/// What a node hangs from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Parent {
+    /// The group at this slot.
+    Slot(u32),
+    /// An id handed out past a bound, which names no slot: the node hangs there, undrawn, listed
+    /// in the store's record of what hangs under such ids, and goes when that id is destroyed.
+    Slotless(NodeId),
+}
 
 /// A node of the tree.
 #[derive(Debug, Clone)]
 pub(crate) struct Node {
     pub(crate) owner: Owner,
-    /// Its parent's slot, or none for a root.
-    pub(crate) parent: Option<u32>,
-    /// Its levels below its root: 0 for a root.
+    /// What it hangs from, or none for a root.
+    pub(crate) parent: Option<Parent>,
+    /// Its levels below its root: 0 for a root, 1 under an id past a bound.
     pub(crate) depth: u32,
     /// Past a bound: never drawn, its operations ignored until it is destroyed, but for its moves
     /// in the tree and its content's generation.
@@ -42,6 +52,10 @@ pub(crate) struct Group {
     pub(crate) children: Children,
     pub(crate) axis: Option<Axis>,
     pub(crate) snaps_corner: bool,
+    /// The slot of its child marked as a window's root surface ([`Placement::Root`]), whose
+    /// corner its children are placed from; kept by every change of its children or of a
+    /// child's placement, so that the latch reads it without looking for it.
+    pub(crate) root: Option<u32>,
     /// In an ordered group, at least the largest length of a child along its axis: what the
     /// binary search reaches back by. Raised at once; lowered when the last child that long
     /// shrinks or leaves, found again then from every child.
@@ -69,6 +83,7 @@ pub(crate) struct Surface {
     pub(crate) generation: u64,
     pub(crate) source: Option<BufferSourceRect>,
     pub(crate) transform: Transform,
+    pub(crate) placement: Placement,
     pub(crate) history: UploadHistory,
 }
 
@@ -83,6 +98,16 @@ pub(crate) struct ShownBuffer {
 pub(crate) struct Fill {
     pub(crate) drawing: Drawing,
     pub(crate) colour: Colour,
+}
+
+impl Node {
+    /// The slot of the group it hangs from, if it hangs from one.
+    pub(crate) fn parent_slot(&self) -> Option<u32> {
+        match self.parent {
+            Some(Parent::Slot(slot)) => Some(slot),
+            _ => None,
+        }
+    }
 }
 
 impl Kind {
@@ -436,6 +461,10 @@ pub(crate) struct NodeStore {
     per_client: FxHashMap<ClientId, usize>,
     /// Numbers the ids handed out past a bound.
     slotless_sequence: u32,
+    /// The slots of the nodes hung under each id handed out past a bound, in no order: what
+    /// destroying that id destroys. A node is in one list at most, and an empty list goes, so
+    /// that it holds at most as many slots as there are nodes.
+    hung: FxHashMap<NodeId, Vec<u32>>,
 }
 
 impl NodeStore {
@@ -455,8 +484,7 @@ impl NodeStore {
             }
         };
         if let Some(bound) = past {
-            self.slotless_sequence = self.slotless_sequence.wrapping_add(1);
-            return NodeId::slotless(bound, self.slotless_sequence);
+            return self.slotless_id(bound);
         }
         let slot = match self.free.pop() {
             Some(slot) => slot,
@@ -472,8 +500,7 @@ impl NodeStore {
             }
         };
         let Some(entry) = self.slots.get_mut(slot as usize) else {
-            self.slotless_sequence = self.slotless_sequence.wrapping_add(1);
-            return NodeId::slotless(Bound::ClientNodes, self.slotless_sequence);
+            return self.slotless_id(Bound::ClientNodes);
         };
         entry.state = SlotState::Handed(owner);
         let generation = entry.generation;
@@ -577,6 +604,54 @@ impl NodeStore {
         self.count(owner, false);
     }
 
+    /// A new id past `bound`, naming no slot. Its number wraps after 2^32 such ids; one that still
+    /// has nodes hung under it is skipped, so that no id names another's nodes. The skip ends:
+    /// the ids with nodes under them are no more than the nodes.
+    fn slotless_id(&mut self, bound: Bound) -> NodeId {
+        loop {
+            self.slotless_sequence = self.slotless_sequence.wrapping_add(1);
+            let id = NodeId::slotless(bound, self.slotless_sequence);
+            if !self.hung.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    /// Records the node at `child` as hung under `parent`, an id past a bound.
+    pub(crate) fn hang(&mut self, parent: NodeId, child: u32) {
+        self.hung.entry(parent).or_default().push(child);
+    }
+
+    /// Takes the node at `child` out of what hangs under `parent`: it reads that list, which a
+    /// client fills at most to its bound.
+    pub(crate) fn unhang(&mut self, parent: NodeId, child: u32) {
+        let Some(children) = self.hung.get_mut(&parent) else {
+            return;
+        };
+        if let Some(at) = children.iter().position(|&held| held == child) {
+            children.swap_remove(at);
+        }
+        if children.is_empty() {
+            self.hung.remove(&parent);
+        }
+    }
+
+    /// Takes out everything hung under `parent`, an id past a bound being destroyed.
+    pub(crate) fn take_hung(&mut self, parent: NodeId) -> Vec<u32> {
+        self.hung.remove(&parent).unwrap_or_default()
+    }
+
+    /// The slots of what hangs under `parent`, an id past a bound.
+    pub(crate) fn hung(&self, parent: NodeId) -> &[u32] {
+        self.hung.get(&parent).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every id past a bound with what hangs under it, for the tests of the store's invariants.
+    #[cfg(test)]
+    pub(crate) fn all_hung(&self) -> impl Iterator<Item = (&NodeId, &Vec<u32>)> {
+        self.hung.iter()
+    }
+
     /// The nodes handed out or created for `owner`.
     pub(crate) fn count_of(&self, owner: Owner) -> usize {
         match owner {
@@ -594,7 +669,7 @@ impl NodeStore {
 /// A node as a batch creates it.
 pub(crate) fn new_node(
     owner: Owner,
-    parent: Option<u32>,
+    parent: Option<Parent>,
     depth: u32,
     stamp: u64,
     kind: Kind,
@@ -621,6 +696,7 @@ pub(crate) fn new_surface() -> Surface {
         generation: 0,
         source: None,
         transform: Transform::Normal,
+        placement: Placement::Edges,
         history: UploadHistory::default(),
     }
 }
@@ -628,6 +704,28 @@ pub(crate) fn new_surface() -> Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_past_a_bound_never_takes_the_number_of_one_with_nodes_under_it() {
+        let mut store = NodeStore {
+            slotless_sequence: u32::MAX - 1,
+            ..NodeStore::default()
+        };
+        let held = store.slotless_id(Bound::ClientNodes);
+        store.hang(held, 0);
+        // 2^32 ids later the sequence is back where it was: the number with nodes under it is
+        // skipped, the next one given.
+        store.slotless_sequence = u32::MAX - 1;
+        let next = store.slotless_id(Bound::ClientNodes);
+        assert_ne!(next, held);
+        assert_eq!(next, NodeId::slotless(Bound::ClientNodes, 0));
+        // A number no node hangs under is given again.
+        store.slotless_sequence = u32::MAX - 1;
+        assert_eq!(
+            store.slotless_id(Bound::YunaNodes),
+            NodeId::slotless(Bound::YunaNodes, u32::MAX)
+        );
+    }
 
     fn step(from: u64, to: u64, x: u32) -> HistoryStep {
         HistoryStep {

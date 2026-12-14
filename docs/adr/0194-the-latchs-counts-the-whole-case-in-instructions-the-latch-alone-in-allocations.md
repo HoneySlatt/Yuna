@@ -61,7 +61,7 @@ was settled at M2.7a within ADR-0142 and ADR-0189.
 
 - The strip's upkeep is judged at each push. M2.7a brought it within the check: a group's
   children are kept in chunks of 128, so that a child inserted among 10,000 shifts no more; the
-  strip costs 0.90 to 1.14 times the scene of 15, case by case.
+  strip costs 0.91 to 1.13 times the scene of 15, case by case.
 - `CONTRIBUTING.md`'s parity section says how the latch is counted and how a move gains a new
   program's figures.
 - Nothing injects a slowdown or an allocation into the latch: its checks' failures are tested on

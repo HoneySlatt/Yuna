@@ -9,10 +9,10 @@ use yuna_types::{
     BufferId, BufferRect, BufferSourceRect, ClientId, FrameId, Point, Rect, Scale, Size, Transform,
 };
 
-use crate::nodes::{Kind, SlotState};
+use crate::nodes::{Kind, Parent, SlotState};
 use crate::{
     Axis, Batch, BufferSize, Colour, Effects, GROUP_DEPTH, Latch, NewBuffer, NodeId, NodeState,
-    Owner, Scene, SceneId, ViewConfig, ViewId, ZOrder,
+    Owner, Placement, Scene, SceneId, ViewConfig, ViewId, ZOrder,
 };
 
 /// Checks every invariant of the scene's tree and tables; `lists_out_uses` counts the buffers'
@@ -37,7 +37,26 @@ fn check_invariants(
         };
         *owners.entry(node.owner).or_default() += 1;
         match node.parent {
-            Some(parent) => {
+            Some(Parent::Slotless(parent)) => {
+                let times = scene
+                    .nodes
+                    .hung(parent)
+                    .iter()
+                    .filter(|&&held| held == index)
+                    .count();
+                if times != 1 {
+                    return Err(format!(
+                        "{index} is {times} times in what hangs under {parent:?}"
+                    ));
+                }
+                if node.depth != 1 {
+                    return Err(format!(
+                        "{index}, under an id past a bound, has depth {}",
+                        node.depth
+                    ));
+                }
+            }
+            Some(Parent::Slot(parent)) => {
                 let parent_node = scene
                     .nodes
                     .at(parent)
@@ -70,7 +89,7 @@ fn check_invariants(
             }
         }
         // No cycle: the walk up ends.
-        let mut current = node.parent;
+        let mut current = node.parent_slot();
         let mut steps = 0;
         let mut inert_above = node.inert;
         while let Some(at) = current {
@@ -80,7 +99,7 @@ fn check_invariants(
             }
             let above = scene.nodes.at(at).ok_or("a missing ancestor")?;
             inert_above |= above.inert;
-            current = above.parent;
+            current = above.parent_slot();
         }
         if node.depth as usize > GROUP_DEPTH && !inert_above {
             return Err(format!(
@@ -94,9 +113,27 @@ fn check_invariants(
                     .nodes
                     .at(child)
                     .ok_or(format!("{index}'s child {child} is not created"))?;
-                if child_node.parent != Some(index) {
+                if child_node.parent != Some(Parent::Slot(index)) {
                     return Err(format!("{index}'s child {child} names another parent"));
                 }
+            }
+            let marked_root = |slot: u32| {
+                matches!(
+                    scene.nodes.at(slot).map(|node| &node.kind),
+                    Some(Kind::Surface(surface)) if surface.placement == Placement::Root
+                )
+            };
+            match group.root {
+                Some(root) if !group.children.iter().any(|&child| child == root) => {
+                    return Err(format!("{index}'s root {root} is not its child"));
+                }
+                Some(root) if !marked_root(root) => {
+                    return Err(format!("{index}'s root {root} is not marked so"));
+                }
+                None if group.children.iter().any(|&child| marked_root(child)) => {
+                    return Err(format!("{index} holds a root it does not name"));
+                }
+                _ => {}
             }
             if let Some(axis) = group.axis {
                 let leads: Vec<f64> = group
@@ -166,6 +203,25 @@ fn check_invariants(
                 "{owner:?} holds {count}, counted {}",
                 scene.nodes.count_of(*owner)
             ));
+        }
+    }
+    for (parent, hung) in scene.nodes.all_hung() {
+        if parent.slotless_bound().is_none() {
+            return Err(format!("{parent:?}, with a slot, holds hung nodes"));
+        }
+        if hung.is_empty() {
+            return Err(format!("{parent:?} keeps an empty list"));
+        }
+        for &child in hung {
+            let held = scene
+                .nodes
+                .at(child)
+                .ok_or(format!("{child}, hung under {parent:?}, is not created"))?;
+            if held.parent != Some(Parent::Slotless(*parent)) {
+                return Err(format!(
+                    "{child}, hung under {parent:?}, names another parent"
+                ));
+            }
         }
     }
     for (id, uses) in &buffer_uses {
@@ -279,6 +335,10 @@ enum Raw {
         node: u8,
         transform: u8,
     },
+    Placement {
+        node: u8,
+        which: u8,
+    },
     Buffer {
         node: u8,
         buffer: Option<(u8, u32, u32)>,
@@ -359,6 +419,7 @@ fn raw() -> impl Strategy<Value = Raw> {
         1 => (any::<u8>(), proptest::option::of(rect()))
             .prop_map(|(node, source)| Raw::Source { node, source }),
         1 => (any::<u8>(), any::<u8>()).prop_map(|(node, transform)| Raw::Transform { node, transform }),
+        2 => (any::<u8>(), any::<u8>()).prop_map(|(node, which)| Raw::Placement { node, which }),
         3 => (any::<u8>(), proptest::option::of((any::<u8>(), 0u32..20, 1u32..20)), any::<u8>())
             .prop_map(|(node, buffer, generation)| Raw::Buffer { node, buffer, generation }),
         1 => (any::<u8>(), any::<u8>()).prop_map(|(node, generation)| Raw::Damage { node, generation }),
@@ -536,6 +597,13 @@ fn write(batch: &mut Batch, scene: &mut Scene, ids: &mut Ids, raw: &Raw) {
                 batch.set_buffer_transform(node, Transform::ALL[usize::from(*transform % 8)]);
             }
         }
+        Raw::Placement { node, which } => {
+            if let Some(node) = ids.pick(scene, *node, NodeState::Live) {
+                let placement =
+                    [Placement::Edges, Placement::Root, Placement::X11][usize::from(*which % 3)];
+                batch.set_placement(node, placement);
+            }
+        }
         Raw::Buffer {
             node,
             buffer,
@@ -669,7 +737,9 @@ fn target() -> BlendTarget {
 /// each group's children in their order, back to front. Replaying a batch that applied on it gives
 /// the tree the batch's check took, operation by operation; the scene's tree must be that one.
 /// An ordered group's children are drawn by their place, not their stacking (ADR-0193): their
-/// order is not compared.
+/// order is not compared. A parent may be an id handed out past a bound, which names no slot:
+/// what hangs under it goes when it is destroyed, and its children are compared as a set, since
+/// they are never drawn.
 #[derive(Debug, Default)]
 struct TreeModel {
     parents: std::collections::HashMap<NodeId, Option<NodeId>>,
@@ -679,14 +749,12 @@ struct TreeModel {
 
 impl TreeModel {
     fn replay(&mut self, batch: &Batch) {
-        let with_slot = |id: Option<NodeId>| id.filter(|id| id.slotless_bound().is_none());
         for op in &batch.ops {
             match *op {
                 crate::batch::Op::Create {
                     node, parent, z, ..
                 } => {
-                    if with_slot(Some(node)).is_some() {
-                        let parent = with_slot(parent);
+                    if node.slotless_bound().is_none() {
                         self.parents.insert(node, parent);
                         self.insert(parent, node, z);
                     }
@@ -694,7 +762,6 @@ impl TreeModel {
                 crate::batch::Op::Move { node, parent, z } => {
                     if let Some(&old) = self.parents.get(&node) {
                         self.remove(old, node);
-                        let parent = with_slot(parent);
                         self.parents.insert(node, parent);
                         self.insert(parent, node, z);
                     }
@@ -714,6 +781,8 @@ impl TreeModel {
                         self.children.remove(&held);
                         self.ordered.remove(&held);
                     }
+                    // An id past a bound holds no place of its own among the parents.
+                    self.children.remove(&node);
                 }
                 crate::batch::Op::Axis {
                     node,
@@ -781,6 +850,18 @@ impl TreeModel {
             }
         }
         for (&parent, children) in &self.children {
+            if parent.slotless_bound().is_some() {
+                let mut held: Vec<NodeId> = scene.children(parent).collect();
+                let mut stacked = children.clone();
+                held.sort_by_key(|id| (id.slot, id.generation));
+                stacked.sort_by_key(|id| (id.slot, id.generation));
+                if held != stacked {
+                    return Err(format!(
+                        "{parent:?}, past a bound, holds {held:?}, the batches put {stacked:?}"
+                    ));
+                }
+                continue;
+            }
             if self.ordered.contains(&parent) || !self.parents.contains_key(&parent) {
                 continue;
             }
@@ -804,6 +885,10 @@ enum Start {
     /// and the descriptions' table one short of its bound: nodes become inert past either while
     /// keeping their slots, and the operations then act on them.
     NearTheBounds,
+    /// A root, and a client holding every id its bound allows, handed out and not created, the
+    /// last few among the run's: its next ids name no slot, and the operations hang nodes under
+    /// them, until one of its ids is given back or created and destroyed.
+    PastTheNodeBound,
 }
 
 /// Random batches, valid and invalid, applied from `start`: none panics, the invariants hold after
@@ -823,6 +908,8 @@ fn random_batches(start: Start) {
     // `Fn`.
     let made_inert = std::cell::Cell::new(0usize);
     let inert_moved = std::cell::Cell::new(0usize);
+    let hung_under_slotless = std::cell::Cell::new(0usize);
+    let slotless_destroyed_holding = std::cell::Cell::new(0usize);
     let huge_drawn = std::cell::Cell::new(0usize);
     runner
         .run(&strategy, |batches| {
@@ -854,6 +941,13 @@ fn random_batches(start: Start) {
                     batch.create_fill(fill, Some(root), ZOrder::Top);
                     batch.set_description(fill, Some(&description(1_000 + peak)));
                 }
+            }
+            if start == Start::PastTheNodeBound {
+                let full = Owner::Client(ClientId(1));
+                let held: Vec<NodeId> = (0..crate::NODES_PER_CLIENT)
+                    .map(|_| scene.new_node_id(full))
+                    .collect();
+                ids.ids.extend_from_slice(&held[held.len() - 8..]);
             }
             scene.apply(&batch, &mut effects).expect("the start");
             model.replay(&batch);
@@ -888,11 +982,33 @@ fn random_batches(start: Start) {
                                 && scene.node_state(*node) == NodeState::Inert)
                     })
                     .count();
+                let hung = batch
+                    .ops
+                    .iter()
+                    .filter(|op| {
+                        matches!(op, crate::batch::Op::Create { node, parent: Some(parent), .. }
+                            | crate::batch::Op::Move { node, parent: Some(parent), .. }
+                            if node.slotless_bound().is_none()
+                                && parent.slotless_bound().is_some())
+                    })
+                    .count();
+                // Ids past a bound destroyed while nodes hang under them.
+                let holding = batch
+                    .ops
+                    .iter()
+                    .filter(|op| {
+                        matches!(op, crate::batch::Op::Destroy { node }
+                            if node.slotless_bound().is_some()
+                                && scene.children(*node).next().is_some())
+                    })
+                    .count();
                 match scene.apply(&batch, &mut effects) {
                     Ok(()) => {
                         model.replay(&batch);
                         made_inert.set(made_inert.get() + effects.inert().len());
                         inert_moved.set(inert_moved.get() + moves_of_inert);
+                        hung_under_slotless.set(hung_under_slotless.get() + hung);
+                        slotless_destroyed_holding.set(slotless_destroyed_holding.get() + holding);
                     }
                     Err(refusal) => {
                         prop_assert!(refusal.index() < batch.len());
@@ -931,11 +1047,20 @@ fn random_batches(start: Start) {
     // How often the runs reached what they are for.
     eprintln!(
         "{start:?}, {cases} runs: {} nodes made inert, {} moves of an inert node with a slot \
-         applied, {} entries drawn a billion pixels or more across",
+         applied, {} nodes hung under an id past a bound, {} such ids destroyed with nodes under \
+         them, {} entries drawn a billion pixels or more across",
         made_inert.get(),
         inert_moved.get(),
+        hung_under_slotless.get(),
+        slotless_destroyed_holding.get(),
         huge_drawn.get()
     );
+    if start == Start::PastTheNodeBound {
+        assert!(
+            hung_under_slotless.get() > 0,
+            "no run hung a node under an id past a bound"
+        );
+    }
 }
 
 #[test]
@@ -946,6 +1071,11 @@ fn random_batches_never_panic_keep_the_invariants_and_a_refusal_changes_nothing(
 #[test]
 fn random_batches_near_the_bounds_act_on_inert_nodes_as_the_check_takes_them() {
     random_batches(Start::NearTheBounds);
+}
+
+#[test]
+fn random_batches_past_the_node_bound_keep_what_hangs_under_an_id_without_a_slot() {
+    random_batches(Start::PastTheNodeBound);
 }
 
 // ----- What the walk visits -----
