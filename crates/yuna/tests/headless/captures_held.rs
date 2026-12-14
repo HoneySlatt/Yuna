@@ -2,10 +2,11 @@
 //! ([ADR-0139](../../../../docs/adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)): each
 //! scene (`captures_held/scenes.rs`) is captured by a client of its seat through
 //! `ext-image-copy-capture-v1`, and its pixels read from that client's own `wl_shm` buffer, which
-//! Yuna fills from its readback (`render::read_pixels`, then `screencopy::copy_into_shm`). The
-//! image is compared with a PNG held in `crates/yuna/tests/captures/`, class by class
-//! (`captures_held/compare.rs`), so that a new scene or renderer must draw what today's GLES path
-//! draws.
+//! Yuna fills from its readback (`render::read_pixels`, then `screencopy::copy_into_shm`). An X11
+//! window's scene, on an agent's seat, captures its output itself, as an agent does, from the
+//! same readback. The image is compared with a PNG held in `crates/yuna/tests/captures/`, class
+//! by class (`captures_held/compare.rs`), so that a new scene or renderer must draw what today's
+//! GLES path draws.
 //!
 //! A mismatch fails with one line per class: how many pixels changed, by how much on average and
 //! at most, and how many are beyond the class's tolerance, the first named. So a change made on
@@ -20,8 +21,8 @@ mod scenes;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use compare::{Differences, Image};
-use scenes::Scene;
+use compare::{Differences, Image, Region};
+use scenes::{Captured, Scene};
 use yuna::OWNER_SEAT;
 
 use crate::capture_client::{CaptureClient, Format};
@@ -63,6 +64,21 @@ fn assert_held(name: &str, build: impl FnOnce() -> Scene) {
     let started = Instant::now();
     let mut scene = build();
     let image = capture(&mut scene);
+    compare_with_held(name, started, &image, &scene.regions);
+}
+
+/// As [`assert_held`], for a scene that captures itself: an X11 window's, which waits on
+/// Xwayland's own time.
+fn assert_captured_held(name: &str, build: impl FnOnce() -> Captured) {
+    let started = Instant::now();
+    let captured = build();
+    compare_with_held(name, started, &captured.image, &captured.regions);
+}
+
+/// Compares `image`, a capture of scene `name` whose pixels' classes are `regions`, with the
+/// image held as `name`; or rewrites that image when `YUNA_WRITE_CAPTURES` is set. `started` is
+/// when the scene began to be built.
+fn compare_with_held(name: &str, started: Instant, image: &Image, regions: &[Region]) {
     let path = held_path(name);
     if std::env::var_os("YUNA_WRITE_CAPTURES").is_some() {
         image.write_png(&path);
@@ -76,7 +92,7 @@ fn assert_held(name: &str, build: impl FnOnce() -> Scene) {
         )
     });
     if (held.width, held.height) != (image.width, image.height) {
-        let folder = write_failure(name, &image, None);
+        let folder = write_failure(name, image, None);
         panic!(
             "the capture of scene `{name}` is {} × {} pixels, its held image {} × {} ({}); \
              the capture is in {}",
@@ -88,7 +104,7 @@ fn assert_held(name: &str, build: impl FnOnce() -> Scene) {
             folder.display()
         );
     }
-    let differences = Differences::of(&held, &image, &scene.regions);
+    let differences = Differences::of(&held, image, regions);
     if differences.hold() {
         // Each run's figures, seen with `--nocapture`: the spread of the renderer itself.
         print!(
@@ -97,8 +113,8 @@ fn assert_held(name: &str, build: impl FnOnce() -> Scene) {
         );
         return;
     }
-    let difference = compare::difference_image(&held, &image, &scene.regions);
-    let folder = write_failure(name, &image, Some(&difference));
+    let difference = compare::difference_image(&held, image, regions);
+    let folder = write_failure(name, image, Some(&difference));
     panic!(
         "the capture of scene `{name}` differs from its held image {} beyond a class's \
          tolerance:\n{differences}The image captured and the difference (magenta: beyond the \
@@ -172,4 +188,46 @@ fn fullscreen_at_1() {
 #[test]
 fn fullscreen_at_1_5() {
     assert_held("fullscreen_at_1_5", || scenes::fullscreen(1.5));
+}
+
+#[test]
+fn subsurfaces_side_by_side_at_1_25() {
+    assert_held("subsurfaces_side_by_side_at_1_25", || {
+        scenes::subsurfaces_side_by_side(1.25)
+    });
+}
+
+#[test]
+fn subsurfaces_side_by_side_at_1_5() {
+    assert_held("subsurfaces_side_by_side_at_1_5", || {
+        scenes::subsurfaces_side_by_side(1.5)
+    });
+}
+
+#[test]
+fn a_wayland_window_with_a_geometry_offset_at_1_25() {
+    assert_held("a_wayland_window_with_a_geometry_offset_at_1_25", || {
+        scenes::a_wayland_window_with_a_geometry_offset(1.25)
+    });
+}
+
+#[test]
+fn a_wayland_window_with_a_geometry_offset_at_1_5() {
+    assert_held("a_wayland_window_with_a_geometry_offset_at_1_5", || {
+        scenes::a_wayland_window_with_a_geometry_offset(1.5)
+    });
+}
+
+#[test]
+fn an_x11_window_with_a_geometry_offset_at_1_25() {
+    assert_captured_held("an_x11_window_with_a_geometry_offset_at_1_25", || {
+        scenes::an_x11_window_with_a_geometry_offset(1.25)
+    });
+}
+
+#[test]
+fn an_x11_window_with_a_geometry_offset_at_1_5() {
+    assert_captured_held("an_x11_window_with_a_geometry_offset_at_1_5", || {
+        scenes::an_x11_window_with_a_geometry_offset(1.5)
+    });
 }

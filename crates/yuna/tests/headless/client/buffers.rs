@@ -54,6 +54,13 @@ impl Client {
         window_state.viewport = Some(viewporter.get_viewport(&window_state.surface, &qh, ()));
     }
 
+    /// Creates a `wp_viewport` for `surface`, a subsurface's, and returns it.
+    pub fn viewport_of(&mut self, surface: &wl_surface::WlSurface) -> wp_viewport::WpViewport {
+        let qh = self.queue.handle();
+        let viewporter = self.state.viewporter.as_ref().expect("wp_viewporter");
+        viewporter.get_viewport(surface, &qh, ())
+    }
+
     /// Sets the destination of the window's viewport, for the next commit.
     pub fn set_viewport_destination(&mut self, window: usize, width: i32, height: i32) {
         self.viewport(window).set_destination(width, height);

@@ -27,8 +27,8 @@ pub const FILTERED_TOLERANCE: u8 = 2;
 ///   buffer at its physical size and a viewport to its logical size, as `scale.rs` checks.
 /// - *Blended*: a translucent buffer over what is below it; within [`BLENDED_TOLERANCE`].
 /// - *Filtered*: a buffer drawn at a size other than its own, which the renderer resamples;
-///   within [`FILTERED_TOLERANCE`]. ADR-0139's *area-filtered* class; here the renderer's own
-///   bilinear filter, since X11 windows are not captured.
+///   within [`FILTERED_TOLERANCE`]. ADR-0139's *area-filtered* class: the renderer's own bilinear
+///   filter, and Yuna's area filter for an X11 window below XWayland's scale.
 ///
 /// A pixel in no region of its scene is opaque; a pixel in several takes the most tolerant of
 /// their classes.
@@ -89,6 +89,18 @@ impl Region {
             y: whole_pixels(y, scale),
             width: whole_pixels(width, scale),
             height: whole_pixels(height, scale),
+            class,
+        }
+    }
+
+    /// The output's pixels from (`x`, `y`), `width` × `height` of them: for what a scene draws
+    /// between whole pixels, at the edges today's rounding gives it.
+    pub fn pixels((x, y, width, height): (u32, u32, u32, u32), class: Class) -> Region {
+        Region {
+            x,
+            y,
+            width,
+            height,
             class,
         }
     }

@@ -56,6 +56,7 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE_POPUP_MENU,
         _NET_WM_WINDOW_TYPE_TOOLTIP,
         _XWAYLAND_ALLOW_COMMITS,
+        _GTK_FRAME_EXTENTS,
         WL_SURFACE_SERIAL,
         WM_STATE,
         WM_CHANGE_STATE,
@@ -167,6 +168,9 @@ pub(crate) struct WindowSpec {
     /// Whether it lists `_NET_WM_SYNC_REQUEST`, with a counter of its own in
     /// `_NET_WM_SYNC_REQUEST_COUNTER` ([`X11Client::counter_of`]).
     pub syncs: bool,
+    /// Its `_GTK_FRAME_EXTENTS`, a toolkit's shadow around its window geometry, in X11 pixels:
+    /// left, right, top and bottom.
+    pub frame_extents: Option<[u32; 4]>,
 }
 
 impl WindowSpec {
@@ -184,6 +188,7 @@ impl WindowSpec {
             startup_id: None,
             pings: false,
             syncs: false,
+            frame_extents: None,
         }
     }
 
@@ -406,6 +411,17 @@ impl X11Client {
                     atoms._NET_WM_WINDOW_TYPE,
                     AtomEnum::ATOM,
                     &[window_type],
+                )
+                .map_err(fail)?;
+        }
+        if let Some(extents) = spec.frame_extents {
+            connection
+                .change_property32(
+                    PropMode::REPLACE,
+                    window,
+                    atoms._GTK_FRAME_EXTENTS,
+                    AtomEnum::CARDINAL,
+                    &extents,
                 )
                 .map_err(fail)?;
         }

@@ -1180,14 +1180,19 @@ and each test file's documentation says what the file covers.
   `every_trace_is_the_same_five_times_in_a_row` keeps them deterministic.
 - **Captures held for parity**
   ([ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)):
-  `headless/captures_held.rs` builds eight scenes (`captures_held/scenes.rs`) and captures each
+  `headless/captures_held.rs` builds fourteen scenes (`captures_held/scenes.rs`) and captures each
   output through `ext-image-copy-capture-v1` into the test client's own `wl_shm` buffer, which Yuna
   fills from its readback; each capture is compared with a PNG in `crates/yuna/tests/captures/`.
+  Six pin today's placement at scales 1.25 and 1.5 before the scene draws
+  ([ADR-0187](adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)):
+  subsurfaces side by side at odd offsets, a Wayland window and an X11 window each with a geometry
+  offset.
   Each pixel has a class from its scene's geometry (`captures_held/compare.rs`): *opaque*, one
   buffer pixel to one output pixel, compared exactly; *blended* and *filtered*, within 2 on each
   channel. A failure says how far each class moved, so that a change made on purpose, such as a
-  new blending, can be told from a regression. Yuna draws no cursor and no border; X11 windows
-  are not captured.
+  new blending, can be told from a regression. Yuna draws no cursor and no border. An X11 window
+  is captured below XWayland's scale (the area filter) and at it (copied); not above it, and not
+  its menus.
 
 To add a test:
 
