@@ -18,7 +18,7 @@ use yuna::mcp::{
 };
 use yuna::{ClockMode, Compositor, Config, OutputMode};
 use yuna_ipc::{Caller, Command};
-use yuna_types::SeatId;
+use yuna_types::{OutputId, SeatId};
 
 use crate::RED;
 use crate::client::Client;
@@ -1619,6 +1619,139 @@ fn an_events_reply_stops_before_1_mib_and_reads_on() {
     assert!(told.windows(2).all(|pair| pair[0] < pair[1]), "{told:?}");
 }
 
+/// The `n`th of the costliest names an agent may give a workspace: `MAX_WORKSPACE_NAME` control
+/// characters that JSON writes in six bytes, `\u00XX`, each 7 in a reply's line, its first three
+/// telling it apart.
+fn costliest_workspace_name(n: usize) -> String {
+    // Every control character but NUL and the five JSON writes in two bytes.
+    let costly: Vec<char> = (1..0x20_u8)
+        .filter(|byte| !matches!(byte, 0x08 | b'\t' | b'\n' | 0x0C | b'\r'))
+        .map(char::from)
+        .collect();
+    assert!(n < costly.len().pow(3), "{n}");
+    let mut name = String::new();
+    let mut rest = n;
+    for _ in 0..3 {
+        name.push(costly[rest % costly.len()]);
+        rest /= costly.len();
+    }
+    name.extend(std::iter::repeat_n('\u{1}', MAX_WORKSPACE_NAME - 3));
+    name
+}
+
+/// `workspaces` answers every action with the seat's workspaces, which stop before the one that
+/// would take its text block past 1 MiB, those left out counted in `left_out_workspaces`
+/// (ADR-0179): 4,200 workspaces of the costliest names, some 1,850 bytes each in the line, would
+/// pass the 7 MiB a reply may take, and an action applied would be answered by the backstop's
+/// failure. A workspace created, then shown, past the cut is created, then shown, each answer
+/// giving the layout's first workspaces and counting the rest; a list within the bound has no
+/// count.
+#[test]
+fn a_workspaces_reply_stops_before_1_mib_and_its_action_is_applied() {
+    use yuna::mcp::{MAX_REPLY, MAX_TEXT_REPLY};
+    let mut mcp = Mcp::new(ClockMode::Manual);
+    let seat = mcp.seat();
+    let listed = mcp.call("workspaces", json!({"action": "list", "seat": seat}));
+    assert_eq!(listed["isError"], json!(false), "{listed}");
+    assert_eq!(listed["json"].get("left_out_workspaces"), None, "{listed}");
+    let output = OutputId(
+        listed["json"]["outputs"][0]["output"]
+            .as_u64()
+            .expect("the seat's output"),
+    );
+    let count = 4_200;
+    for n in 0..count {
+        mcp.server
+            .compositor()
+            .command(
+                Caller::on_seat(SeatId(seat)),
+                Command::AddWorkspace {
+                    name: costliest_workspace_name(n),
+                    output: None,
+                },
+            )
+            .expect("a workspace");
+    }
+    // The layout's workspaces of the seat's one output: their ids, and the id of the one named
+    // `name` with whether it is shown.
+    let layout = |mcp: &mut Mcp, name: &str| -> (Vec<u64>, Option<(u64, bool)>) {
+        let workspaces = mcp
+            .server
+            .compositor()
+            .layout()
+            .workspaces(output)
+            .expect("the output's workspaces");
+        let named = workspaces
+            .iter()
+            .find(|workspace| workspace.name.as_deref() == Some(name))
+            .map(|workspace| (workspace.id.0, workspace.shown));
+        (
+            workspaces.iter().map(|workspace| workspace.id.0).collect(),
+            named,
+        )
+    };
+    // A reply's workspaces, its text block's bytes in the line, its count left out, and what
+    // its last workspace costs in the line.
+    let read = |result: &Value| -> (Vec<u64>, usize, usize, usize) {
+        assert_eq!(result["isError"], json!(false), "{result:.300}");
+        let text = result["content"][0]["text"].as_str().expect("a text block");
+        let cost = serde_json::to_string(text).expect("a string").len() - 2;
+        let outputs = result["json"]["outputs"].as_array().expect("outputs");
+        assert_eq!(outputs.len(), 1, "{result:.300}");
+        let workspaces = outputs[0]["workspaces"].as_array().expect("a list");
+        let ids = workspaces
+            .iter()
+            .map(|workspace| workspace["id"].as_u64().expect("an id"))
+            .collect();
+        let last = workspaces.last().expect("a workspace").to_string();
+        let last_cost = last.len() + last.matches(['"', '\\']).count();
+        let left_out = result["json"]["left_out_workspaces"]
+            .as_u64()
+            .map_or(0, |count| count as usize);
+        (ids, cost, left_out, last_cost)
+    };
+
+    let added = costliest_workspace_name(count);
+    let created = mcp.call(
+        "workspaces",
+        json!({"action": "create", "seat": seat, "name": added}),
+    );
+    let (given, cost, left_out, per_workspace) = read(&created);
+    let (all, named) = layout(&mut mcp, &added);
+    let (added_id, shown) = named.expect("the workspace was created");
+    assert!(!shown);
+    eprintln!(
+        "{} workspaces of {}, a text block of {cost} bytes, {per_workspace} a workspace",
+        given.len(),
+        all.len()
+    );
+    assert!(all.len() > count, "{}", all.len());
+    assert!(all.len() * per_workspace > MAX_REPLY, "{per_workspace}");
+    assert!(cost <= MAX_TEXT_REPLY, "{cost}");
+    // Not one workspace more, its comma included, would have fitted beside the widest count the
+    // cut keeps room for.
+    let count_room = u64::MAX.to_string().len() - left_out.to_string().len();
+    assert!(
+        cost + count_room + 1 + per_workspace > MAX_TEXT_REPLY,
+        "{cost}"
+    );
+    assert_eq!(given[..], all[..given.len()]);
+    assert_eq!(left_out, all.len() - given.len());
+    assert!(!given.contains(&added_id));
+
+    let focused = mcp.call(
+        "workspaces",
+        json!({"action": "focus", "seat": seat, "name": added}),
+    );
+    let (given, cost, left_out, _) = read(&focused);
+    // Read again: an unnamed workspace left empty and no longer shown goes.
+    let (all, named) = layout(&mut mcp, &added);
+    assert_eq!(named, Some((added_id, true)));
+    assert!(cost <= MAX_TEXT_REPLY, "{cost}");
+    assert_eq!(given[..], all[..given.len()]);
+    assert_eq!(left_out, all.len() - given.len());
+}
+
 /// `events`' answer to `arguments`, which must not fail.
 fn events(mcp: &mut Mcp, arguments: Value) -> Value {
     let result = mcp.call("events", arguments);
@@ -2568,14 +2701,25 @@ fn an_output_past_its_side_or_the_pixels_of_16_4k_outputs_is_refused() {
     assert_eq!(retimed["isError"], json!(false), "{retimed}");
 }
 
-/// The answers of calls that waited respect the replies that may wait: while
-/// `MAX_QUEUED_OUTPUT` of replies wait for a client that does not read them, the 24 `windows`
-/// calls a window answers are held, none written, their lines counted, in place of the 1 MiB
-/// each reserved, among what Yuna holds for its client, and come once the client reads, in the
-/// order they were answered, with every other reply.
-#[test]
-fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
-    let mut mcp = Mcp::new(ClockMode::Manual);
+/// A server holding the answers of calls that waited, made by [`hold_answers`].
+struct HeldAnswers {
+    /// The ids of the `windows` calls answered and held, in the order they were sent.
+    waiting: Vec<u64>,
+    /// How many requests for the list of tools were written, their ids from 1,000 up.
+    count: usize,
+    /// The bytes held for the answers, as `Server::promised` counts them.
+    held: usize,
+    /// The thread that writes those requests.
+    writing: std::thread::JoinHandle<std::io::Result<()>>,
+    /// The client whose window answered the calls, kept open.
+    client: Client,
+}
+
+/// Makes `mcp`'s server hold answers, by `until`: 24 `windows` calls of a new seat wait for a
+/// window; requests for the list of tools, twice as many as their replies take to fill
+/// `MAX_QUEUED_OUTPUT`, are written on a thread of their own, never read, until the server stops
+/// reading them; then a window opens that answers the calls, held, none queued.
+fn hold_answers(mcp: &mut Mcp, until: Instant) -> HeldAnswers {
     let seat = mcp.seat();
     let waiting: Vec<u64> = (500..524).collect();
     for id in &waiting {
@@ -2600,7 +2744,6 @@ fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
         })
         .collect();
     let writing = std::thread::spawn(move || writer.write_all(lines.as_bytes()));
-    let until = Instant::now() + Duration::from_secs(30);
     while !mcp.server.input_paused() {
         assert!(Instant::now() < until, "the input was never paused");
         mcp.server
@@ -2609,7 +2752,7 @@ fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
     }
     let queued = mcp.server.queued_output();
     let mut client = Client::connect_to(mcp.server.compositor(), SeatId(seat));
-    open_placed_window(&mut mcp, &mut client, "org.example.Held", "Held");
+    open_placed_window(mcp, &mut client, "org.example.Held", "Held");
     for _ in 0..10 {
         mcp.server
             .dispatch(Some(Duration::from_millis(1)))
@@ -2621,6 +2764,31 @@ fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
         "the waiting calls' answers were queued past the bound"
     );
     let held = mcp.server.promised();
+    HeldAnswers {
+        waiting,
+        count,
+        held,
+        writing,
+        client,
+    }
+}
+
+/// The answers of calls that waited respect the replies that may wait: while
+/// `MAX_QUEUED_OUTPUT` of replies wait for a client that does not read them, the 24 `windows`
+/// calls a window answers are held, none written, their lines counted, in place of the 1 MiB
+/// each reserved, among what Yuna holds for its client, and come once the client reads, in the
+/// order they were answered, with every other reply.
+#[test]
+fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
+    let mut mcp = Mcp::new(ClockMode::Manual);
+    let until = Instant::now() + Duration::from_secs(30);
+    let HeldAnswers {
+        waiting,
+        count,
+        held,
+        writing,
+        client: _client,
+    } = hold_answers(&mut mcp, until);
     assert!((1..waiting.len() * 2_000).contains(&held), "{held}");
 
     let mut answered = Vec::new();
@@ -2652,6 +2820,61 @@ fn the_answers_of_waiting_calls_wait_while_16_mib_of_replies_wait() {
         .join()
         .expect("the writer")
         .expect("every request was written");
+}
+
+/// The answers held when Yuna stops are written then (`Server::finish`), though the client has
+/// read nothing: after the replies queued before them, each a whole line, in the order they were
+/// answered, with the bytes Yuna counted for them.
+#[test]
+fn the_answers_held_are_written_in_order_when_yuna_stops() {
+    let mut mcp = Mcp::new(ClockMode::Manual);
+    let until = Instant::now() + Duration::from_secs(30);
+    let HeldAnswers {
+        waiting,
+        held,
+        writing,
+        client: _client,
+        ..
+    } = hold_answers(&mut mcp, until);
+    assert!((1..waiting.len() * 2_000).contains(&held), "{held}");
+    let Mcp {
+        server, replies, ..
+    } = mcp;
+    // The client reads only now, as Yuna stops: everything it is sent, to the end.
+    replies.set_nonblocking(false).expect("blocking");
+    let reader = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        (&replies).read_to_end(&mut all).expect("the replies");
+        all
+    });
+    assert_eq!(server.finish(), Stop::Signal);
+    let all = reader.join().expect("the reader");
+    assert_eq!(all.last(), Some(&b'\n'), "the last line was cut short");
+    let replies: Vec<Value> = all
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).expect("a reply is one JSON line"))
+        .collect();
+    let ids: Vec<u64> = replies
+        .iter()
+        .map(|reply| reply["id"].as_u64().expect("an id"))
+        .collect();
+    let listed = ids.iter().take_while(|&&id| id >= 1_000).count();
+    assert!(listed > 0, "{ids:?}");
+    let in_order: Vec<u64> = (1_000..1_000 + listed as u64)
+        .chain(waiting.iter().copied())
+        .collect();
+    assert_eq!(ids, in_order);
+    let mut answered_bytes = 0;
+    for reply in &replies[listed..] {
+        let windows = &crate::tool_result::result_json(&reply["result"])["windows"].clone();
+        assert_eq!(windows[0]["app_id"], json!("org.example.Held"), "{reply}");
+        // serde_json writes a value one way: the line Yuna wrote.
+        answered_bytes += reply.to_string().len() + 1;
+    }
+    assert_eq!(held, answered_bytes);
+    // Its requests were left unread: the writer ends once Yuna's end of them closes.
+    let _ = writing.join().expect("the writer");
 }
 
 /// `frames` reads the frame that followed a pointer call and a client's new buffer: its causes,

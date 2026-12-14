@@ -35,16 +35,19 @@ use crate::mcp::protocol::Revision;
 
 /// The most bytes Yuna holds for its client's calls that wait: the reservations of the calls
 /// waiting and the answers held, 32 MiB, six captures or 31 waits of 1 MiB at once. With the
-/// output queue's [`MAX_QUEUED_OUTPUT`](crate::mcp::MAX_QUEUED_OUTPUT), 16 MiB, passed by one
-/// reply of [`MAX_REPLY`](super::MAX_REPLY) at most, and the seats' closings, which count in the
-/// sum but are never refused, it bounds the replies Yuna holds for a client that does not read:
-/// 16 + 7 + 32 MiB and the closings. A closing is answered within
-/// [`END_GRACE`](crate::mcp::END_GRACE) and [`KILL_WAIT`](crate::mcp::KILL_WAIT), 3 s, once its
-/// seat's init answers. While it waits for a program's tree, that tree is one of the 64 that run
-/// at once for every seat together ([`MAX_RUNNING`](crate::mcp::MAX_RUNNING)): 64 closings,
-/// 4,216,448 bytes with ids of 7 digits, wait for trees at most. One that waits for processes no
-/// program holds, or for its seat's accessibility daemon alone, holds no tree: those are bounded
-/// by the seats an agent closes within those 3 s.
+/// output queue's [`MAX_QUEUED_OUTPUT`](crate::mcp::MAX_QUEUED_OUTPUT), 16 MiB, passed by 7 MiB
+/// at most, and the seats' closings, which count in the sum but are never refused, it bounds the
+/// replies Yuna holds for a client that does not read: 16 + 7 + 32 MiB and the closings. The
+/// queue is passed by one reply or one answer, [`MAX_REPLY`](super::MAX_REPLY) at most; or, when
+/// a request closes a seat, by one of its calls' failures and its own reply, a sentence and a
+/// closing's 65,876 bytes, with ids under [`MAX_LINE`](crate::mcp::MAX_LINE) (`../mod.rs`). A
+/// closing is answered within [`END_GRACE`](crate::mcp::END_GRACE) and
+/// [`KILL_WAIT`](crate::mcp::KILL_WAIT), 3 s, once its seat's init answers. While it waits for a
+/// program's tree, that tree is one of the 64 that run at once for every seat together
+/// ([`MAX_RUNNING`](crate::mcp::MAX_RUNNING)): 64 closings, 4,216,448 bytes with ids of 7
+/// digits, wait for trees at most. One that waits for processes no program holds, or for its
+/// seat's accessibility daemon alone, holds no tree: those are bounded by the seats an agent
+/// closes within those 3 s.
 pub const MAX_PROMISED: usize = 32 << 20;
 
 /// The widest number serde_json writes for an `f64`: 24 bytes, a sign, 17 significant digits, a
@@ -162,8 +165,10 @@ pub fn clipboard_reservation(id: &Value, mime_types: &[String], max_bytes: usize
 /// the envelope, the id, and a program's description at its widest ([`widest_program`]),
 /// 57,766 bytes: its command cut at [`MAX_COMMAND_BYTES`], one argument of control characters at
 /// 7 bytes each, 28,671; its log's path of [`PATH_MAX`] control characters, 28,676; its other
-/// fields, 419. Its failures, Yuna's own sentences, show 64 characters of a request's text at
-/// most and a path once (`programs/`).
+/// fields, 419. Its failures are sentences: Yuna's own show 64 characters of a request's text at
+/// most and a path once (`programs/`); a program's guardian that cannot start it names the
+/// program whole, its sentence cut to 1,024 bytes (`yuna-process`'s `REASON_MAX`), which the
+/// reservation holds many times over.
 pub fn spawn_reservation(id: &Value) -> usize {
     spawn_size() + json_length(id)
 }
@@ -221,18 +226,23 @@ fn widest_closing() -> Value {
 /// ([`past_reservation`]). Yuna's answers fit their reservations, but for the case
 /// `docs/debt.md` names, a `windows` wait with `colour` whose one window passes 1 MiB: one past
 /// it is logged as a warning. The failure fits every reservation ([`past_reservation_size`]).
+///
+/// The line takes no more memory than its length: an answer held while the client does not read
+/// is counted by its length (`Server::promised`), where the buffer serde_json grew as it wrote
+/// may take up to twice that, 10 MB for a capture's 5 MB line.
 pub fn reserved_line(result: ToolResult, id: Value, revision: Revision, reserved: usize) -> String {
-    let line = result.into_line(id.clone(), revision);
+    let mut line = result.into_line(id.clone(), revision);
     let length = line.len() + 1;
-    if length <= reserved {
-        return line;
+    if length > reserved {
+        tracing::warn!(
+            bytes = length,
+            reserved,
+            "an answer passes what its call reserved: replaced by a failure"
+        );
+        line = ToolResult::failed(past_reservation(length, reserved)).into_line(id, revision);
     }
-    tracing::warn!(
-        bytes = length,
-        reserved,
-        "an answer passes what its call reserved: replaced by a failure"
-    );
-    ToolResult::failed(past_reservation(length, reserved)).into_line(id, revision)
+    line.shrink_to_fit();
+    line
 }
 
 /// What an answer that would take `length` bytes, past the `reserved` its call reserved, is

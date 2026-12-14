@@ -18,3 +18,6 @@
   `left_out_apps` counting the programs left out, when some are; `rest` stops its lists of
   programs, clients and X11 clients so, in that order, and counts those left out in
   `left_out_programs`, `left_out_clients` and `left_out_x11_clients` (ADR-0179).
+- `yuna mcp`'s `workspaces` stops its list, in its outputs' order, before the workspace that would
+  take its reply past 1 MiB, every output still listed, and counts those left out in
+  `left_out_workspaces`, so that an action applied is never answered as a failure (ADR-0179).

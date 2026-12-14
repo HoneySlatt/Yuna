@@ -13,8 +13,9 @@
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use yuna_layout::WorkspaceInfo;
 use yuna_process::Containment;
-use yuna_types::{SeatId, WindowId};
+use yuna_types::{OutputId, SeatId, WindowId};
 
 use super::arguments::Button;
 use super::bounds::{MAX_REPLY, MAX_TEXT_REPLY, TextBudget, text_block_cost, too_long};
@@ -482,6 +483,43 @@ pub fn rest_json(
         if left_out > 0 {
             answer[left_out_key] = json!(left_out);
         }
+    }
+    answer
+}
+
+/// What `workspaces` answers, every action's: `outputs`, the IPC socket's answer
+/// (`crate::ipc::workspaces_json`), each of the seat's outputs with its workspaces.
+///
+/// The workspaces stop, in the outputs' order, before the one that would take the text block
+/// past [`MAX_TEXT_REPLY`], the outputs after it listing none ([`TextBudget`]), and
+/// `left_out_workspaces` then counts those left out. Their number has no bound (`docs/debt.md`):
+/// a workspace named with 256 control characters costs some 1,850 bytes in the line, so that
+/// 4,000 of them would pass [`MAX_REPLY`], and an action applied would be answered by the
+/// backstop's failure. Every output is listed, Yuna's 16 at most, its workspaces or none.
+pub fn workspaces_json(outputs: &[(OutputId, Vec<WorkspaceInfo>)]) -> Value {
+    let mut answer = crate::ipc::workspaces_json(outputs);
+    // Each output's workspaces, taken out of the answer: what is left is what they add to.
+    let lists: Vec<Value> = answer["outputs"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .map(|output| std::mem::replace(&mut output["workspaces"], json!([])))
+        .collect();
+    let mut widest = answer.clone();
+    widest["left_out_workspaces"] = json!(u64::MAX);
+    let mut budget = TextBudget::new(text_block_cost(&widest));
+    let mut left_out = 0;
+    let described = answer["outputs"].as_array_mut().into_iter().flatten();
+    for (output, list) in described.zip(lists) {
+        let Value::Array(workspaces) = list else {
+            continue;
+        };
+        let (given, left) = budget.take_list(workspaces.into_iter());
+        output["workspaces"] = Value::Array(given);
+        left_out += left;
+    }
+    if left_out > 0 {
+        answer["left_out_workspaces"] = json!(left_out);
     }
     answer
 }

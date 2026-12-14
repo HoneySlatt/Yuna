@@ -9,8 +9,8 @@
 //! ([ADR-0183](../../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md));
 //! a refusal's text is the call's failure. `seat create`'s first output (`seats.rs`) is read and
 //! bounded here with the dispatch's own functions. Their results are the IPC socket's shapes
-//! (`crate::ipc`). Its neighbours: `mod.rs` holds the server; `tools/` the tools' schemas,
-//! arguments and results.
+//! (`crate::ipc`), `workspaces`' list cut by bytes (`tools::workspaces_json`). Its neighbours:
+//! `mod.rs` holds the server; `tools/` the tools' schemas, arguments and results.
 
 use serde_json::{Map, Value, json};
 use yuna_ipc::{Caller, Command, Done};
@@ -189,6 +189,8 @@ impl Server {
         if let Err(error) = changed {
             return ToolResult::failed(error.to_string());
         }
-        ToolResult::done(ipc::workspaces_json(&self.compositor.seat_workspaces(seat)))
+        ToolResult::done(tools::workspaces_json(
+            &self.compositor.seat_workspaces(seat),
+        ))
     }
 }

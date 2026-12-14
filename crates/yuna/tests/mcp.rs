@@ -5160,6 +5160,36 @@ fn an_encoders_panic_fails_its_capture_alone() {
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
 
+/// A capture whose encoder panicked gives back the 5 MB it reserved for its answer (ADR-0179):
+/// once it has failed, the 31 `rest` waits of 1 MiB that fill the 32 MiB Yuna may hold for its
+/// client all wait, where its reservation kept would leave room for 27, and a 32nd is refused,
+/// counting the 31 waits alone.
+#[cfg(debug_assertions)]
+#[test]
+fn an_encoders_panic_gives_its_captures_reservation_back() {
+    use yuna::mcp::PANIC_IN_ENCODERS;
+    let mut yuna = Yuna::launch(
+        "encoder-panic-reserved",
+        None,
+        &[(PANIC_IN_ENCODERS, "1"), ("RUST_BACKTRACE", "0")],
+    );
+    let created = yuna.call("seat", json!({"action": "create"}));
+    assert_eq!(created["json"]["seat"], json!(SEAT), "{created}");
+    let failed = yuna.call("capture", json!({"seat": SEAT}));
+    assert_eq!(
+        failed["content"][0]["text"],
+        json!("the capture's encoder failed"),
+        "{failed}"
+    );
+    for _ in 0..31 {
+        yuna.send("rest", json!({"wait_ms": 40_000}));
+    }
+    let (_, calls) = taken(&yuna.call("rest", json!({"wait_ms": 40_000})));
+    assert_eq!(calls, 31, "{}", yuna.log());
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
 /// A folder another put at the homes' folder's name, once Yuna's was removed, is not Yuna's: a
 /// panic of Yuna's state leaves it, as a stop does.
 #[cfg(debug_assertions)]

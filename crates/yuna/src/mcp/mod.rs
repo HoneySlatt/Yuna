@@ -18,12 +18,16 @@
 //!
 //! - A line over [`MAX_LINE`] ends the connection.
 //! - A reply line takes [`MAX_REPLY`] at most, each tool's bounded by construction: every reply
-//!   is written once, as its line, through one of two places that replace one past it by a
-//!   failure that says so (`Server::queue_reply`, `Server::queue_tool_reply`).
+//!   is written once, as its line, through one of three places that replace one past it by a
+//!   failure that says so: `Server::queue_reply` for a reply that is not a tool's result,
+//!   `Server::queue_tool_reply` for a call answered at once, and `Server::answer_waited` for a
+//!   call that waited, whose line `tools::reserved_line` checks against its reservation too.
 //! - While more than [`MAX_QUEUED_OUTPUT`] of replies wait, because the client does not read
 //!   them, no further request is answered and its input is not read, and the answer of a call
 //!   that waited is held, as its line, until the client has read enough
-//!   (`Server::answer_waited`): the replies waiting pass the bound by one reply at most.
+//!   (`Server::answer_waited`). The replies waiting pass the bound by one answer of a call that
+//!   waited and one request's own reply at most: a request that closes a seat answers that
+//!   seat's calls that waited, failed, before its own reply.
 //! - A call that may wait reserves its answer's worst line when it starts, and the calls waiting
 //!   and the answers held take [`MAX_PROMISED`] at most; a call that would pass it is refused at
 //!   once, a seat's closing apart (`waits.rs`, `tools/reservations.rs`). An answer past its
@@ -201,8 +205,9 @@ pub struct Server {
     queue: OutputQueue,
     /// The answers of calls that waited, held as their lines, their newlines apart, oldest
     /// first, while too many replies wait. No request is answered while one is held, so that no
-    /// call starts meanwhile. Each fits what its call reserved, and they count with the calls
-    /// waiting against [`MAX_PROMISED`] (`Server::promised`).
+    /// call starts meanwhile. Each fits what its call reserved, takes no more memory than its
+    /// length ([`tools::reserved_line`]), and they count with the calls waiting against
+    /// [`MAX_PROMISED`] (`Server::promised`).
     held: VecDeque<String>,
     events: Rc<RefCell<Events>>,
     waits: Vec<WindowWait>,
@@ -716,7 +721,7 @@ impl Server {
     /// its line is written once, checked against its reservation ([`tools::reserved_line`]), and
     /// queued now when there is room, else held until the client has read enough. A burst of
     /// answers, 64 waiting calls answered in one round, never passes the replies that may wait
-    /// by more than one.
+    /// by more than one answer.
     pub(super) fn answer_waited(
         &mut self,
         id: Value,

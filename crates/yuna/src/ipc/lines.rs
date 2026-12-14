@@ -59,6 +59,12 @@ impl LineReader {
     }
 }
 
+/// The most memory an [`OutputQueue`] keeps once all it held is written: 1 MiB, more than a
+/// burst of ordinary replies takes. A larger buffer, grown by a capture's 5 MB line or by
+/// MCP's 16 MiB of replies a client did not read, is freed then, rather than held for the
+/// connection's life.
+const KEPT_CAPACITY: usize = 1 << 20;
+
 /// The replies waiting to be written, in order.
 #[derive(Debug, Default)]
 pub struct OutputQueue {
@@ -80,6 +86,9 @@ impl OutputQueue {
     /// Queues `line` as it is: JSON in compact form, written by serde_json, which holds no raw
     /// newline.
     pub fn push_line(&mut self, line: &str) {
+        // Room for the newline too, reserved with the line: pushed after it, it would double a
+        // buffer that the line alone filled, 5 MB more for a capture's line in an empty queue.
+        self.bytes.reserve(line.len() + 1);
         self.bytes.extend_from_slice(line.as_bytes());
         self.bytes.push(b'\n');
     }
@@ -94,8 +103,8 @@ impl OutputQueue {
         self.len() == 0
     }
 
-    /// Writes what waits to `fd`, which must not block, until it is all written or `fd` is full.
-    /// Fails when the reader has gone.
+    /// Writes what waits to `fd`, which must not block, until it is all written or `fd` is full;
+    /// once all is written, frees a buffer past [`KEPT_CAPACITY`]. Fails when the reader has gone.
     pub fn write_to(&mut self, fd: impl AsFd) -> io::Result<()> {
         while self.written < self.bytes.len() {
             match rustix::io::write(&fd, &self.bytes[self.written..]) {
@@ -107,7 +116,11 @@ impl OutputQueue {
             }
         }
         if self.written == self.bytes.len() {
-            self.bytes.clear();
+            if self.bytes.capacity() > KEPT_CAPACITY {
+                self.bytes = Vec::new();
+            } else {
+                self.bytes.clear();
+            }
             self.written = 0;
         } else if self.written > self.bytes.len() / 2 {
             // Keeps the buffer from growing with what was written already.
@@ -203,5 +216,41 @@ mod tests {
             })
             .collect();
         assert_eq!(indices, (0..64).collect::<Vec<u64>>());
+    }
+
+    /// A line past 1 MiB, a capture's, takes its length and its newline alone in an empty
+    /// queue, and once written the queue frees its buffer; a small one keeps it.
+    #[test]
+    fn a_large_buffer_is_freed_once_written_and_a_small_one_kept() {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+        ours.set_nonblocking(true).expect("non-blocking");
+        let reader = std::thread::spawn(move || {
+            let mut all = Vec::new();
+            io::Read::read_to_end(&mut &theirs, &mut all).expect("read");
+            all
+        });
+        let mut queue = OutputQueue::default();
+        let line = "y".repeat(5_000_000);
+        queue.push_line(&line);
+        assert_eq!(queue.bytes.capacity(), line.len() + 1);
+        while !queue.is_empty() {
+            queue.write_to(&ours).expect("written");
+            std::thread::yield_now();
+        }
+        assert!(
+            queue.bytes.capacity() <= KEPT_CAPACITY,
+            "{}",
+            queue.bytes.capacity()
+        );
+        queue.push(&json!({"text": "short"}));
+        // The reader may not have emptied the socket yet.
+        while !queue.is_empty() {
+            queue.write_to(&ours).expect("written");
+            std::thread::yield_now();
+        }
+        assert!(queue.bytes.capacity() > 0, "a small buffer is kept");
+        drop(ours);
+        let all = reader.join().expect("the reader");
+        assert_eq!(all.len(), line.len() + 1 + "{\"text\":\"short\"}\n".len());
     }
 }

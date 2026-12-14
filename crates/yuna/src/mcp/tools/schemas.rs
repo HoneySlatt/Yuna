@@ -128,7 +128,10 @@ pub fn definitions() -> Value {
             "description": "List a seat's workspaces by output, with their ids and windows; \
                 create or remove a named one; show one; or move a window to one, created if \
                 needed. A removed workspace keeps its windows and its id, unnamed: a workspace \
-                keeps its id for its life, as windows' and events' workspace_id give it.",
+                keeps its id for its life, as windows' and events' workspace_id give it. Every \
+                action answers with the seat's workspaces by output, which stop before the \
+                workspace that would take the reply past 1 MiB, the outputs after it listing \
+                none, left_out_workspaces then counting those left out.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

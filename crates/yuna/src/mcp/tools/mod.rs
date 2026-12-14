@@ -45,7 +45,7 @@ pub use reservations::{
 pub use results::{
     ClipboardData, CopiedCapture, MAX_CLOSING_PIDS, ToolResult, capture_json, clipboard_json,
     containment_name, events_json, frames_json, log_json, log_text_budget, pointer_json,
-    program_exited_json, program_json, rest_json, seat_closed_json, window_json,
+    program_exited_json, program_json, rest_json, seat_closed_json, window_json, workspaces_json,
 };
 // An output's shape is the IPC socket's (ADR-0180), as a window's and a workspace's are.
 pub(crate) use crate::ipc::output_json;
@@ -1233,5 +1233,40 @@ mod tests {
             "left_out_x11_clients": u64::MAX,
         }));
         assert!(text_block_cost(&every) + x11_client + counts_room > MAX_TEXT_REPLY);
+    }
+
+    /// `workspaces`' list stops before the workspace that would take its text past 1 MiB, in its
+    /// outputs' order: an output after the cut is listed with none, and `left_out_workspaces`
+    /// counts every workspace left out, of every output. A list within it is whole, without the
+    /// count. The figure its documentation gives is this.
+    #[test]
+    fn a_workspaces_answer_stops_before_1_mib_across_its_outputs() {
+        let named = |n: u64| yuna_layout::WorkspaceInfo {
+            id: WorkspaceId(n),
+            name: Some("\u{1}".repeat(crate::mcp::MAX_WORKSPACE_NAME)),
+            shown: false,
+            tiling: yuna_types::Tiling::Scrolling,
+            windows: Vec::new(),
+        };
+        let first: Vec<_> = (1_000..1_600).map(named).collect();
+        let second: Vec<_> = (2_000..2_010).map(named).collect();
+        let small = workspaces_json(&[(OutputId(1), first[..10].to_vec())]);
+        assert_eq!(small.get("left_out_workspaces"), None, "{small:.300}");
+        assert_eq!(
+            small["outputs"][0]["workspaces"].as_array().map(Vec::len),
+            Some(10)
+        );
+        let workspace = text_block_cost(&small["outputs"][0]["workspaces"][1]);
+        assert_eq!(workspace, 1_850);
+
+        let cut = workspaces_json(&[(OutputId(1), first), (OutputId(2), second)]);
+        assert!(text_block_cost(&cut) <= MAX_TEXT_REPLY);
+        let given = |index: usize| cut["outputs"][index]["workspaces"].as_array().map(Vec::len);
+        let first_given = given(0).expect("the first output's workspaces");
+        assert!((1..600).contains(&first_given), "{first_given}");
+        assert_eq!(cut["outputs"][1]["output"], json!(2));
+        assert_eq!(given(1), Some(0));
+        assert_eq!(cut["left_out_workspaces"], json!(600 + 10 - first_given));
+        eprintln!("{first_given} workspaces of {workspace} bytes fit in 1 MiB");
     }
 }

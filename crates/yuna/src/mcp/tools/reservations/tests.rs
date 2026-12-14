@@ -118,6 +118,27 @@ fn a_captures_reservation_holds_its_image_at_its_bound() {
     fits("a capture's failure", &failed, capture_reservation);
 }
 
+/// The line of an answer that waited, which may be held while the client does not read and is
+/// counted by its length, takes no more memory than that: a capture's at its bound, and the
+/// failure that replaces an answer past its reservation.
+#[test]
+fn an_answers_line_takes_its_length_alone() {
+    let id = json!(1);
+    let capture = ToolResult::done_with_image(widest_capture(), "A".repeat(MAX_IMAGE_BYTES));
+    let line = reserved_line(
+        capture,
+        id.clone(),
+        Revision::Modern,
+        capture_reservation(&id),
+    );
+    assert!(line.len() > MAX_IMAGE_BYTES, "{}", line.len());
+    assert_eq!(line.capacity(), line.len());
+    let huge = ToolResult::done(json!({ "a": "x".repeat(2 << 20) }));
+    let replaced = reserved_line(huge, id.clone(), Revision::Modern, listing_reservation(&id));
+    assert!(replaced.contains("reserved"), "{replaced}");
+    assert_eq!(replaced.capacity(), replaced.len());
+}
+
 #[test]
 fn the_widest_f64_takes_24_bytes() {
     assert_eq!(json!(WIDEST_F64).to_string().len(), 24);

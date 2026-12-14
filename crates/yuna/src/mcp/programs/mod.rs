@@ -99,10 +99,12 @@ pub const MAX_RUNNING: usize = 64;
 /// is forgotten, and its log deleted.
 pub const MAX_KEPT: usize = 128;
 
-/// How many characters of an argument, a variable's name or its value a refusal of a start
-/// shows: its first 64, so that a refusal stays a sentence whatever the request, and fits what
-/// a `spawn` that waits for its seat's bus reserved for its answer
-/// (`tools::spawn_reservation`).
+/// How many characters of an argument, a variable's name or its value Yuna's own refusals of a
+/// start show: its first 64, so that a refusal stays a sentence whatever the request, and fits
+/// what a `spawn` that waits for its seat's bus reserved for its answer
+/// (`tools::spawn_reservation`). A program's guardian that cannot start it names the program
+/// whole, its sentence cut to 1,024 bytes (`yuna-process`'s `REASON_MAX`), which fits that
+/// reservation too.
 const SHOWN_CHARACTERS: usize = 64;
 
 /// `text` as a refusal shows it: its first [`SHOWN_CHARACTERS`], escaped, `…` after them when
