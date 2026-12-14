@@ -2165,7 +2165,7 @@ mod tests {
         };
         // Named by their kinds: the four figures of the two cases are new, the checks the head's
         // alone, nothing unnamed.
-        let check = sorted(&["instructions a latch", "allocations a latch"]);
+        let check = sorted(&["instructions a latch's case", "allocations a latch"]);
         assert_eq!(check.added.len(), 4, "{check:?}");
         assert!(check.unnamed.is_empty(), "{check:?}");
         assert!(check.worse.is_empty());
@@ -2173,8 +2173,11 @@ mod tests {
         let check = sorted(&[]);
         assert!(check.added.is_empty());
         assert_eq!(check.unnamed.len(), 4, "{check:?}");
-        let check = sorted(&["latch: grid-15/commit, instructions a latch"]);
-        assert_eq!(check.added, ["latch: grid-15/commit, instructions a latch"]);
+        let check = sorted(&["latch: grid-15/commit, instructions a latch's case"]);
+        assert_eq!(
+            check.added,
+            ["latch: grid-15/commit, instructions a latch's case"]
+        );
         assert_eq!(check.unnamed.len(), 3, "{check:?}");
         // Where the old baseline has the program, a void figure is never gained by naming it.
         let mut failed = finished.clone();
@@ -2196,7 +2199,7 @@ mod tests {
         );
         let mut check = record::MoveCheck {
             named: vec![
-                "instructions a latch".to_owned(),
+                "instructions a latch's case".to_owned(),
                 "allocations a latch".to_owned(),
             ],
             ..record::MoveCheck::default()
@@ -2210,7 +2213,7 @@ mod tests {
         broken.info.error = Some("cargo build failed".to_owned());
         let mut check = record::MoveCheck {
             named: vec![
-                "instructions a latch".to_owned(),
+                "instructions a latch's case".to_owned(),
                 "allocations a latch".to_owned(),
             ],
             ..record::MoveCheck::default()

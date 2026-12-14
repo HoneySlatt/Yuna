@@ -4,17 +4,19 @@
 //! Each case of a build's `operations`, `motion_operations` and `latch` programs
 //! (`crates/yuna-layout/examples/operations.rs`, `crates/yuna-motion/examples/motion_operations.rs`,
 //! `crates/yuna-scene/examples/latch.rs`) is run twice under each of its tools, `n` and `2n`
-//! repeats, so that the difference over `n` is one operation's or one latch's instructions and
-//! allocations, the setup left out.
+//! repeats, so that the difference over `n` is one operation's, or one repeat of a latch's case,
+//! instructions and allocations, the setup left out.
 //!
 //! Each run's digest says what the operations did; two builds whose digests differ did not do
 //! the same work, and the figure is void.
 //!
-//! The latch's program leaves its function `latch::uncounted`, a repeat's batch and digest, out
-//! of its counts: callgrind's collection is toggled off while it runs, and DHAT's blocks allocated
-//! under it are left out (`valgrind.rs`). Applying a batch may allocate, and ADR-0189's checks are
-//! on the latch. A build whose program lacks that function, or whose stacks do not show it,
-//! counts its batch too: more, never less.
+//! The latch's program names two functions whose work is not counted whole. Its digest, in
+//! `latch::uncounted`, is counted by neither tool: callgrind's collection is toggled off while it
+//! runs, and DHAT's blocks allocated under it are left out (`valgrind.rs`). Its batch, written and
+//! applied in `latch::allocations_uncounted`, is counted in instructions, a repeat's being the
+//! whole case, but its allocations are left out: applying a batch may allocate, and ADR-0189's
+//! first check is on the latch and the list's return. A build whose program lacks either
+//! function, or whose stacks do not show it, counts that work too: more, never less.
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -49,9 +51,15 @@ pub fn tools(program: &str) -> Vec<Tool> {
         .collect()
 }
 
-/// The function of `program` whose work is not counted, as valgrind names it.
+/// The function of `program` whose work neither tool counts, as valgrind names it.
 fn uncounted(program: &str) -> Option<&'static str> {
     (program == "latch").then_some("latch::uncounted")
+}
+
+/// The function of `program` whose instructions callgrind counts and whose allocations DHAT
+/// leaves out, as valgrind names it.
+fn allocations_uncounted(program: &str) -> Option<&'static str> {
+    (program == "latch").then_some("latch::allocations_uncounted")
 }
 
 /// The cases `program` lists.
@@ -101,6 +109,10 @@ pub fn run(
     let started = Instant::now();
     let mut outcome = Outcome::default();
     let uncounted = uncounted(name);
+    let left_out_of_dhat: Vec<&str> = uncounted
+        .into_iter()
+        .chain(allocations_uncounted(name))
+        .collect();
     let result = (|| -> Result<(), String> {
         fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let mut command = valgrind::command(valgrind, tool, folder);
@@ -146,7 +158,8 @@ pub fn run(
                     }
                 }
                 Tool::Dhat => {
-                    let counted = valgrind::read_dhat(&text, program, uncounted).map_err(read)?;
+                    let counted =
+                        valgrind::read_dhat(&text, program, &left_out_of_dhat).map_err(read)?;
                     if valgrind::runs(&counted.command, program) {
                         outcome
                             .readings
@@ -180,12 +193,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_latch_is_counted_by_both_tools_its_batch_left_out() {
+    fn the_latch_is_counted_by_both_tools_its_batch_left_out_of_allocations_alone() {
         assert_eq!(tools("latch"), [Tool::Callgrind, Tool::Dhat]);
         assert_eq!(tools("operations"), [Tool::Callgrind]);
         assert_eq!(tools("motion_operations"), [Tool::Callgrind]);
         assert_eq!(uncounted("latch"), Some("latch::uncounted"));
         assert_eq!(uncounted("operations"), None);
+        // The batch's instructions are counted: callgrind toggles the digest's function alone.
+        assert_eq!(
+            allocations_uncounted("latch"),
+            Some("latch::allocations_uncounted")
+        );
+        assert_eq!(allocations_uncounted("operations"), None);
+        assert_eq!(allocations_uncounted("motion_operations"), None);
         // callgrind's toggle starts with collection off unless the flag after it says on.
         let callgrind = leaving_out(Tool::Callgrind, "latch::uncounted");
         assert_eq!(

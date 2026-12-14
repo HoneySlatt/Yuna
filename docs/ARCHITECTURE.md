@@ -1373,12 +1373,15 @@ A run of the CI tier:
    absorb (a filled shader cache does not spare that work). A timer on real time would distort
    every valgrind figure in proportion to the machine's slowness; none runs in a parity run
    today. A counted program's figure is likewise its run of `2n` repeats less its run of `n`,
-   over `n`: one operation's instructions, or one latch's instructions and allocations, its
-   list's return included. The latch's program leaves out what runs in its function
-   `latch::uncounted`, each repeat's batch and digest: callgrind toggles its collection off
-   there (`--toggle-collect`), and DHAT's blocks whose stack passes through it are left out.
-   Applying a batch may allocate; the latch must not. A build whose stacks do not show that
-   function counts its batch too, more and never less.
+   over `n`: one operation's instructions; or, for the latch, one repeat of a case's
+   instructions, the whole case (its batch written and applied, the latch, the list's return),
+   and one latch's allocations, its list's return included and its batch left out. The latch's
+   program names two functions. What runs in `latch::uncounted`, each repeat's digest, neither
+   tool counts: callgrind toggles its collection off there (`--toggle-collect`), and DHAT's
+   blocks whose stack passes through it are left out. What runs in
+   `latch::allocations_uncounted`, each repeat's batch, callgrind counts and DHAT leaves out:
+   applying a batch may allocate; the latch must not. A build whose stacks do not show either
+   function counts that work too, more and never less.
 5. **Equal work, then the rule** (`rule.rs`, `thresholds.rs`). A scenario's figures are compared
    only if every run of it, on both sides, drew the same frames for the same causes, took the
    same commits, and gave its client the same frame callbacks, pointer events and configures,
@@ -1425,8 +1428,9 @@ print a digest of the work they did; two builds whose digests differ are not com
 latch's cases are ADR-0189's seven on its four scenes: 15, 150 and 1,500 windows drawn in a grid,
 and 10,000 on one strip with about 15 drawn. Its two checks are budgets, judged on the head's
 figures alone whatever the base's: the most a warm latch allocates in any case, none; and, case
-by case, the strip's instructions a latch within twice the 15 windows'. `overlap` is not
-compared: on the strip it stacks 1,500 drawn windows, on the scene of 15 its 15.
+by case, the strip's instructions a repeat, the whole case, within twice the 15 windows', so
+that the strip's upkeep in its batches counts too. `overlap` is not compared: on the strip it
+stacks 1,500 drawn windows, on the scene of 15 its 15.
 
 **The baseline.** [`crates/yuna-bench/parity-baseline.toml`](../crates/yuna-bench/parity-baseline.toml),
 the head's, names the commit every push is compared with, and each of its moves: the commit, an

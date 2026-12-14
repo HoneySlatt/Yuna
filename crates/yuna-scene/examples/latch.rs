@@ -26,19 +26,22 @@
 //! - `overlap`: up to 1,500 windows stacked opaque on the same place, the bottom one committing;
 //! - `return`: one surface commits a new buffer, which returning the last list releases.
 //!
-//! Each repeat calls [`uncounted`], which feeds the digest and writes and applies the case's
-//! batch, then latches the view and returns its oldest list out. The parity script counts
-//! nothing that runs inside `uncounted`, which it finds by that name: callgrind toggles its
-//! collection off on entering it, and DHAT's blocks allocated under it are left out. Applying a
-//! batch may allocate (a new node, a new group's children); what is counted is the latch and the
-//! list's return. A case's setup, its warm-up included, is the same whatever the repeats, so that
-//! the difference between two runs of `n` and `2n` repeats is `n` latches.
+//! Each repeat calls [`uncounted`], which feeds the digest, then [`allocations_uncounted`], which
+//! writes and applies the case's batch, then latches the view and returns its oldest list out.
+//! The parity script finds both functions by their names. It counts nothing that runs inside
+//! `uncounted`: callgrind toggles its collection off on entering it, and DHAT's blocks allocated
+//! under it are left out. It counts the instructions of `allocations_uncounted`, but not its
+//! allocations: applying a batch may allocate (a new node, a new group's children), and
+//! ADR-0189's first check is on the latch. So a repeat's instructions are the whole case, the
+//! batch written and applied, the latch and the list's return; its allocations are the latch's
+//! and the return's. A case's setup, its warm-up included, is the same whatever the repeats, so
+//! that the difference between two runs of `n` and `2n` repeats is `n` repeats.
 //!
 //! Each run prints `digest <16 hexadecimal digits>`, an FNV-1a hash of what each latch gave (its
 //! entries, its damage for each buffer age) and of the buffers each return released: two builds
 //! whose digests differ did not do the same work, and their counts are not compared. Nothing
-//! timed is printed. Its output, its arguments and the name `uncounted` are the parity script's
-//! contract with this program.
+//! timed is printed. Its output, its arguments and the names `uncounted` and
+//! `allocations_uncounted` are the parity script's contract with this program.
 
 #[cfg(not(test))]
 use std::process::ExitCode;
@@ -484,13 +487,23 @@ impl Digest {
     }
 }
 
-/// What a repeat does that the parity script does not count, found by this function's name:
-/// the digest fed with the last latch, then `case`'s batch written and applied. Never inlined,
-/// so that callgrind and DHAT see it enter and leave.
+/// What a repeat does that the parity script counts with neither tool, found by this function's
+/// name: the digest fed with the last latch. Never inlined, so that callgrind sees it enter and
+/// leave.
 #[cfg(not(test))]
 #[inline(never)]
-fn uncounted(bench: &mut Bench, case: &str, digest: &mut Digest) {
+fn uncounted(bench: &Bench, digest: &mut Digest) {
     digest.feed_latch(bench);
+    // Something after the digest, so that it is never a tail call.
+    std::hint::black_box(());
+}
+
+/// What a repeat does whose instructions the parity script counts and whose allocations it does
+/// not, found by this function's name: `case`'s batch written and applied. Never inlined, so that
+/// DHAT's stacks show it.
+#[cfg(not(test))]
+#[inline(never)]
+fn allocations_uncounted(bench: &mut Bench, case: &str) {
     bench.change(case);
     // Something after the batch, so that it is never a tail call: one would leave this
     // function's frame before the batch runs, and DHAT's stacks would not show it.
@@ -511,7 +524,8 @@ fn run(name: &str, repeats: u64) -> Option<u64> {
     }
     let mut digest = Digest(0xcbf2_9ce4_8422_2325);
     for _ in 0..repeats {
-        uncounted(&mut bench, case, &mut digest);
+        uncounted(&bench, &mut digest);
+        allocations_uncounted(&mut bench, case);
         bench.latch();
         bench.give_back();
     }

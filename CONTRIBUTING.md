@@ -425,10 +425,12 @@ move of the baseline names that figure. Measure a spread with `--base-path . --h
 --repeat 5`, and set the threshold at about three times it, with a floor. A budget figure is
 judged on the head's value alone, whatever the base's: so are the two checks of
 [ADR-0189](docs/adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)
-on the scene's latch, counted at each push like its instructions and allocations a latch
-(`crates/yuna-scene/examples/latch.rs`): a warm latch allocates nothing in any case, and the
-strip of 10,000 windows costs within twice the scene of 15 drawn windows, in instructions, case
-by case but `overlap`, which draws 1,500 windows on the strip.
+on the scene's latch (`crates/yuna-scene/examples/latch.rs`), counted at each push like its
+instructions a repeat of each case, the whole case (its batch written and applied, the latch,
+the list's return), and its allocations a latch, the batch left out: a warm latch allocates
+nothing in any case, and the strip of 10,000 windows costs within twice the scene of 15 drawn
+windows, in instructions on the whole case, case by case but `overlap`, which draws 1,500
+windows on the strip.
 
 A figure the head makes worse on purpose (Vulkan in place of GLES, a bound that costs memory)
 moves the baseline. A commit cannot name itself, so the new baseline is an earlier commit that

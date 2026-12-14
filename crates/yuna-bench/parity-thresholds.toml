@@ -460,14 +460,15 @@ absolute = 100
 basis = "3 × 0.561 %, its spread; the layout's and motion's hash maps take random keys at each start"
 
 # The scene's latch (ADR-0189), from crates/yuna-scene/examples/latch.rs: each case's
-# instructions and allocations a latch, its list's return included and its batch left out; then
+# instructions a repeat, the whole case (its batch written and applied, the latch, the list's
+# return), and its allocations a latch, the list's return included and the batch left out; then
 # ADR-0189's two checks, budgets judged on the head's figures alone. The spreads: the tree against
 # itself, five measurements a side, on the Steam Deck standing in for the desktop (AMD Custom APU
 # 0932), 2026-12-14 (.delegation/, local): every figure the same in all ten, the scene's tables
 # keyed by no random seed.
 
 [[threshold]]
-figure = "instructions a latch"
+figure = "instructions a latch's case"
 group = "*"
 class = "parity"
 relative = 0.001
@@ -490,7 +491,7 @@ budget = 0
 basis = "ADR-0189: a warm latch allocates nothing, in any case"
 
 [[threshold]]
-figure = "instructions a latch, the strip over 15 windows"
+figure = "instructions a latch's case, the strip over 15 windows"
 group = "*"
 class = "budget"
 budget = 2

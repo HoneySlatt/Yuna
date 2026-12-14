@@ -15,10 +15,12 @@
 //!
 //! The counted programs' figures (`operations.rs`) are differences too: a case's run of `2n`
 //! repeats less its run of `n`, over `n`, compared only where every run of the case printed the
-//! same digest. The latch's program gives two a case, its instructions and its allocations a
-//! latch, and ADR-0189's two checks, budgets judged on the head's figures alone. Unlike Yuna, that
-//! program names the work it does not want counted, its batches, by a function of its own, which
-//! callgrind's toggle and DHAT's stacks leave out (`operations.rs`).
+//! same digest. The latch's program gives two a case: its instructions a repeat of the case, the
+//! batch written and applied, the latch and the list's return; and its allocations a latch, the
+//! latch and the list's return alone. Then ADR-0189's two checks, budgets judged on the head's
+//! figures alone. Unlike Yuna, that program names the work it does not count, by functions of its
+//! own: its digest, which callgrind's toggle and DHAT's stacks leave out, and its batches, which
+//! DHAT's stacks alone leave out (`operations.rs`).
 //!
 //! The GPU tier's figures ([`GPU_KINDS`]) are judged here as the CI tier's are ([`judge_gpu`]);
 //! the timed tier's kinds ([`TIMED_KINDS`]) are named here, and judged over pairs in `timed.rs`.
@@ -325,9 +327,10 @@ pub const MOTION_OPERATION: Kind = Kind {
     },
 };
 
-/// A latch's instructions, its list's return included, from the latch's program.
+/// The instructions of one repeat of a case of the latch's program: its batch written and
+/// applied, the latch, and the list's return.
 pub const LATCH: Kind = Kind {
-    name: "instructions a latch",
+    name: "instructions a latch's case",
     unit: "instructions",
     from: From::Difference {
         tool: Tool::Callgrind,
@@ -336,7 +339,8 @@ pub const LATCH: Kind = Kind {
     },
 };
 
-/// A latch's heap allocations, its list's return included, from the latch's program.
+/// A latch's heap allocations, its list's return included, from the latch's program: the
+/// batch's are left out, since applying one may allocate.
 pub const LATCH_ALLOCATIONS: Kind = Kind {
     name: "allocations a latch",
     unit: "blocks",
@@ -359,11 +363,11 @@ pub const LATCH_ALLOCATIONS_MOST: Kind = Kind {
     },
 };
 
-/// ADR-0189's second check, on the head alone: a case's instructions a latch on the strip of
-/// 10,000 windows over the same case's on the scene of 15 drawn windows, against a budget of
-/// twice.
+/// ADR-0189's second check, on the head alone: a case's instructions on the strip of 10,000
+/// windows, the whole case (its batch, the latch and the return), over the same case's on the
+/// scene of 15 drawn windows, against a budget of twice.
 pub const LATCH_STRIP_OVER_FIFTEEN: Kind = Kind {
-    name: "instructions a latch, the strip over 15 windows",
+    name: "instructions a latch's case, the strip over 15 windows",
     unit: "times",
     from: From::Difference {
         tool: Tool::Callgrind,
@@ -804,9 +808,9 @@ fn judge_operations(finished: &[Finished], built: &[&Built; 2], judging: Judging
 
 /// ADR-0189's two checks, each a figure of class budget, judged on the head's runs alone
 /// whatever the base's: the most a latch allocates in any case, and for each case but those
-/// [`NOT_COMPARED`], the strip's instructions a latch over the scene of 15's. None where no case
-/// of the latch's ran on either side: the counted programs were not asked for, or neither tree
-/// has the program, which is a void figure of its own.
+/// [`NOT_COMPARED`], the strip's instructions a repeat of the case over the scene of 15's. None
+/// where no case of the latch's ran on either side: the counted programs were not asked for, or
+/// neither tree has the program, which is a void figure of its own.
 fn judge_latch_checks(finished: &[Finished], built: &[&Built; 2], judging: Judging) -> Vec<Judged> {
     let program = LATCH_PROGRAM;
     let ran = finished
@@ -1605,7 +1609,7 @@ mod tests {
         }
     }
 
-    /// Both sides' runs of the latch's `cases`, each `(case, instructions a latch, blocks a
+    /// Both sides' runs of the latch's `cases`, each `(case, instructions a repeat, blocks a
     /// latch)` over 20 repeats, a setup of 10,000 instructions and 100 blocks; and a build that
     /// lists them.
     fn latch_runs(cases: &[(&str, f64, f64)]) -> (Vec<Finished>, Built) {
@@ -1644,7 +1648,10 @@ mod tests {
     fn a_latch_case_gives_its_instructions_and_its_allocations() {
         let (finished, with) = latch_runs(&[("grid-15/commit", 60_000.0, 0.0)]);
         let judged = judge(&finished, &[&with, &with]);
-        let instructions = figure(&judged, "latch: grid-15/commit, instructions a latch");
+        let instructions = figure(
+            &judged,
+            "latch: grid-15/commit, instructions a latch's case",
+        );
         assert_eq!(instructions.medians, [Some(60_000.0), Some(60_000.0)]);
         assert_eq!(instructions.verdict, Verdict::NoWorse);
         let allocations = figure(&judged, "latch: grid-15/commit, allocations a latch");
@@ -1804,7 +1811,7 @@ mod tests {
         // Neither tree has it: the program's own figures are void, the checks not judged.
         let judged = judge(&[], &[&without, &without]);
         assert!(matches!(
-            figure(&judged, "latch: *, instructions a latch").verdict,
+            figure(&judged, "latch: *, instructions a latch's case").verdict,
             Verdict::Void(_)
         ));
         assert!(!judged.iter().any(|f| f.kind == LATCH_ALLOCATIONS_MOST));

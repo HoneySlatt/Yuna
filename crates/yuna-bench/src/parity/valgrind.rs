@@ -164,13 +164,10 @@ pub struct Allocations {
 /// Reads a DHAT file's JSON `text`. A call went through `binary`'s own code when a frame of its
 /// stack is in it: the frame names it, or names a Rust source file, which only the build's own
 /// binary, compiled with line tables, gives here (Mesa and glibc are stripped). The blocks whose
-/// stack passes through the function named `uncounted`, as valgrind names it, are left out of
-/// [`Allocations::blocks`]: a program's work it does not want counted (`operations.rs`).
-pub fn read_dhat(
-    text: &str,
-    binary: &Path,
-    uncounted: Option<&str>,
-) -> Result<Allocations, String> {
+/// stack passes through a function named in `uncounted`, as valgrind names it, are left out of
+/// [`Allocations::blocks`]: a program's work whose allocations it does not want counted
+/// (`operations.rs`).
+pub fn read_dhat(text: &str, binary: &Path, uncounted: &[&str]) -> Result<Allocations, String> {
     let data: Value = serde_json::from_str(text).map_err(|e| format!("DHAT's file: {e}"))?;
     let frames: Vec<&str> = data
         .get("ftbl")
@@ -186,7 +183,7 @@ pub fn read_dhat(
         .collect();
     let left_out: Vec<bool> = frames
         .iter()
-        .map(|frame| is_llvm(frame) || uncounted.is_some_and(|name| names(frame, name)))
+        .map(|frame| is_llvm(frame) || uncounted.iter().any(|name| names(frame, name)))
         .collect();
     let mut result = Allocations {
         command: data
@@ -376,15 +373,15 @@ totals: 1175
                 "0x3: lp_scene_new (in /nix/store/m-mesa/lib/libgallium.so)",
                 "0x4: main (in /w/bin/base/yuna)",
                 "0x5: SmallVectorBase::grow_pod (in /nix/store/l-llvm/lib/libLLVM.so.21.1)"]}"#;
-        let read = read_dhat(text, Path::new("/w/bin/base/yuna"), None).unwrap();
+        let read = read_dhat(text, Path::new("/w/bin/base/yuna"), &[]).unwrap();
         assert_eq!(read.command, "/w/bin/base/yuna mcp");
         // LLVM's 5 blocks are left out of the blocks, not of the bytes.
         assert_eq!(read.blocks, 13);
         assert_eq!(read.bytes, 4124);
         assert_eq!(read.own_blocks, 3);
         assert_eq!(read.end_bytes, 4072);
-        assert!(read_dhat("{}", Path::new("/y"), None).is_err());
-        assert!(read_dhat("not json", Path::new("/y"), None).is_err());
+        assert!(read_dhat("{}", Path::new("/y"), &[]).is_err());
+        assert!(read_dhat("not json", Path::new("/y"), &[]).is_err());
     }
 
     #[test]
@@ -403,12 +400,15 @@ totals: 1175
                 "0x5: <latch::Bench>::latch (latch.rs:390)",
                 "0x6: latch::uncounted_other (latch.rs:12)"]}"#;
         let binary = Path::new("/w/bin/base/latch");
-        let read = read_dhat(text, binary, Some("latch::uncounted")).unwrap();
+        let read = read_dhat(text, binary, &["latch::uncounted"]).unwrap();
         // The batch's 7 blocks, under `latch::uncounted`, are left out; a function whose name
         // only starts the same is counted.
         assert_eq!(read.blocks, 3);
         assert_eq!(read.bytes, 88);
-        assert_eq!(read_dhat(text, binary, None).unwrap().blocks, 10);
+        assert_eq!(read_dhat(text, binary, &[]).unwrap().blocks, 10);
+        // Each function named is left out: these two leave 1 block, under `latch::main` alone.
+        let both = ["latch::uncounted", "latch::uncounted_other"];
+        assert_eq!(read_dhat(text, binary, &both).unwrap().blocks, 1);
         assert!(names(
             "0x3: latch::uncounted (latch.rs:494)",
             "latch::uncounted"

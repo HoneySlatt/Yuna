@@ -499,7 +499,7 @@ fn read_valgrind(
             }
             Tool::Dhat => {
                 let read =
-                    valgrind::read_dhat(&text, yuna, None).map_err(|e| format!("{named}: {e}"))?;
+                    valgrind::read_dhat(&text, yuna, &[]).map_err(|e| format!("{named}: {e}"))?;
                 if !valgrind::runs(&read.command, yuna) {
                     outcome
                         .notes
