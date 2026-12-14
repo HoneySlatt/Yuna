@@ -292,6 +292,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   decays to 0 on a spring ([ADR-0052](adr/0052-motion-in-a-pure-crate.md)).
 - **Oracle test**: a test that checks one way of computing a result against another trusted one;
   the events folded into a state are compared with what the compositor describes (ADR-0153).
+- **Ordered group** (scene): a group whose children lie along one axis, a strip of columns, kept
+  ordered by position, so that a latch finds the first visible one by binary search
+  ([ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)).
 - **Override-redirect**: said of an X11 window its client places itself, past its manager:
   menus, tooltips, a drag's icon.
 - **Owed commands** (X11): the commands Yuna sent a seat's X11 window manager that its thread

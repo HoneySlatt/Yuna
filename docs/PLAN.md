@@ -16,7 +16,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   2026-12-14 (0178, 0179).
   Waiting for the owner's go: the timed parity runs of M2.4b to M2.6c, `events_look`'s release
   figures, M2.6's worst cases at the bounds, and the namespace's cost at a seat's first `spawn`.
-- **Next: M2.7**; M2.18c may run beside it.
+- **Next: M2.7a**, designed on 2026-12-14; M2.18c may run beside it.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -34,9 +34,8 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 
 - **M2.1 Baselines.** A parity script (ADR-0142, ADR-0143): at each push in CI, figures the load
   does not move; once per milestone, timed runs interleaved, with a build against itself and an
-  injected slowdown as controls; protocol traces on the manual clock; captures; the tests the
-  debt says are missing. *Done when* the script flags the injected slowdown and passes main
-  against itself.
+  injected slowdown as controls; traces; captures; the tests the debt says are missing.
+  *Done when* the script flags the injected slowdown and passes main against itself.
 - **M2.2 The interface.** `yuna-types`; the `Compositor` interface free of Smithay's types;
   `yuna-ipc`'s command type in place of `change_layout`; direct dependencies in place of
   Smithay's re-exports; the tests' helpers made one; `bool::toggle` and the one `DropGuard`
@@ -45,32 +44,25 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   *Done when* no test or example names a Smithay type and M2.1's figures hold.
 - **M2.3 WLCS.** `yuna-wlcs`, WLCS in CI, its passing tests recorded as a list. *Done when* CI
   fails if a passing test fails.
-- **M2.4a The map's checks and the contracts.** ADR-0151: `unsafe_code` denied, expected per
-  module; `crates/map.toml` and `scripts/crate-map.py` check the edges, the outside libraries'
-  owners, the `unsafe` counts and every global by name; `thread_local!` refused by clippy; `yuna`
-  transitional, its lists and its files naming Smithay only shrinking; `forbid(unsafe_code)` in
-  every pure crate; the two debug `OnceLock`s gone. Every public contract listed with its version
-  (ADR-0079); `Refusal` a variant per reason, the layout's included. *Done when* a wrong edge, a
-  second owner of an outside library, `unsafe` added to a listed module or in an unlisted one, an
-  unlisted `static` or `static mut`, an aliased `thread_local!` and rustix in a level-1 crate each
-  fail the check, and no `Refusal` holds text.
-- **M2.4b The table of tasks.** ADR-0152: one spawner, every thread `yuna-…` in 15 bytes, the
-  table with each task's owner, inbox, bound, stop order, failure, class (normal) and clock;
-  encoders capped at the cores less one; joins and reaps bounded; the X11 manager on Yuna's manual
-  time, its inline running and the two retry stories at M2.17. *Done when* an unregistered thread
+- **M2.4a The map's checks and the contracts.** ADR-0151: `crates/map.toml` and
+  `scripts/crate-map.py` check the edges, the outside libraries' owners, the `unsafe` counts and
+  every global; `yuna` transitional, its lists only shrinking. Every public contract listed with
+  its version (ADR-0079); `Refusal` a variant per reason. *Done when* each breach of the map
+  fails the check and no `Refusal` holds text.
+- **M2.4b The table of tasks.** ADR-0152: one spawner, the table with each task's owner, inbox,
+  bound, stop order, failure, class and clock; joins and reaps bounded; the X11 manager on Yuna's
+  manual time, its inline running and the two retry stories at M2.17. *Done when* an unregistered thread
   fails the check and the X11 drag and transfer stories step the manual clock past their limits.
 - **M2.4c One event stream and the pidfd.** ADR-0153 and ADR-0157: marks at the change points,
   `yuna_ipc::Event` built once a round, MCP's log on it numbered per seat, `windows` paged, the
   comparison a test oracle. ADR-0156: `SO_PEERPIDFD` at accept, the program resolved from its
-  record. *Done when* a window opened and closed in one round is told, a title changed a thousand
-  times in a round is one event, `missed` is exact, `windows` pages, and a client's program comes
-  from its pidfd, or from today's walk marked inexact when the kernel refuses it.
+  record. *Done when* a window opened and closed in one round is told, a thousand titles in a round
+  are one event, `missed` is exact, `windows` pages, and a client's program comes from its pidfd.
 - **M2.4d A frame's identity.** ADR-0155: an opaque `FrameId`, rings of inputs, commits and
   frames, the `frames` tool, exact causes, hidden windows by due time, wakes naming their task or
   X11 client, the GPU priority granted logged. *Done when* a story reads a frame's inputs,
-  commits, causes and presentation through `frames`, a re-aimed refresh keeps its id, a `Waker`'s
-  and an X11 wake name their task or client, the priority granted is logged, and the parity
-  figures hold or the baseline moves by a named commit.
+  commits, causes and presentation through `frames`, a re-aimed refresh keeps its id, wakes name
+  their task or client, and the parity figures hold.
 - **M2.5 The boundary.** Its contract first, an ADR, put to the owner: roles, each module's
   double-buffered state applied at commit, checks before a commit, notices after, a read-only
   view and typed requests; the queue's crate placed in the map. Implemented over Smithay's cached
@@ -86,13 +78,23 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   events, commands. *Done when* a story of SlimeEngine's `resized` passes through `yuna msg`, and
   uwui's and Pluto's queries through `yuna msg --json`. SlimeEngine's own `resized` is pinned
   once its session rewrites it.
-- **M2.7 The scene, alone.**
-  [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md) whole: batches,
-  views, latches, the lock, cursors and drag icons, output transforms, the colour steps' shape.
-  *Done when* each requirement is a test and the latch is measured at 15, 150 and 1,500 drawn
-  windows and 10,000 on one strip.
+- **M2.7a The scene's core, alone.**
+  [ADR-0186](adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md) to
+  [ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md):
+  `Scale` in 120ths and the spaces' types in `yuna-types`, each moved in its own commit;
+  `yuna-colour`; `yuna-scene`: nodes, batches and their refusal, output views, latches, recycled
+  lists, damage per entry and per age, occlusion, ordered groups; held captures at 1.25 and 1.5.
+  *Done when* each is a test, a property test against a reference rasteriser passes, and the
+  latch is counted at 15, 150 and 1,500 drawn windows and 10,000 on one strip, a warm latch
+  allocating nothing.
+- **M2.7b Captures, snapshots and the lock.** The rest of
+  [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md): captures and their
+  filters, the cursor, a copy of the output's image; views rooted at a window; snapshots, their
+  bounds set first; the lock shown on every output; cursors and drag icons. *Done when* each
+  requirement of ADR-0133 is a test.
 - **M2.8 The Vulkan renderer, behind a switch.** The binding and the shader compiler put to the
-  owner first. It draws the scene, blends as
+  owner first. First, in tests, today's state feeds the scene, its damage covering Smithay's on
+  every scenario. It draws the scene, blends as
   [ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md) says,
   uploads damaged regions, counts GPU memory, names each buffer's device, precompiles its
   pipelines, takes its queue priority as a parameter and leads its deadline from the GPU's
@@ -146,7 +148,7 @@ M2.18c may run any time. A milestone that turns out too large is split with the 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6c, M2.18a and M2.18b done; M2.7 next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6c, M2.18a and M2.18b done; M2.7a next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas
