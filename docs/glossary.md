@@ -38,6 +38,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   [ADR-0142](adr/0142-parity-a-pinned-baseline-figures-in-classes-three-verdicts.md)).
 - **Bench shell**: `nix develop .#bench`, the development shell with the compositors and clients
   the rivals' bench runs, which CI's shell leaves out.
+- **Blank** (the scene): the opaque black fill a capture draws in place of a node marked never
+  captured, cut as the node is, nothing below it drawn
+  ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md)).
 - **Boundary** (Stage 2a): the contract between the protocol modules and the surfaces: each module
   keeps its state of a surface in a record of its own, pending then current, applied as Smithay
   applies the surface's state, then as Yuna's own queue does (`surfaces.rs`,
@@ -261,6 +264,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Mark**: what the core notes where state changes, a window and the fields that changed, an
   output, the focus, a client gone; the round's marks become its events
   ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)).
+- **Marks** (the scene): what a batch sets on a node, covering all it holds: never captured, a
+  cursor or a drag icon, shown while locked; a view's filter and the lock read them (ADR-0199).
+  Not the core's *mark* above.
 - **Master override** (amdgpu): the kernel's `AMDGPU_SCHED` ioctl, allowed to the DRM master alone,
   whose process operation raises the priority of every context of an amdgpu file it is given by
   descriptor, with no capability; the way the session's Yuna can raise its composition from Stage 2b
@@ -427,6 +433,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Soak** (parity): the timed tier's ten `yuna mcp` of each side, a seat and a lockstep client
   each, held at rest for 10 minutes; its figure is the slope of their `Pss_Anon`, against no
   growth.
+- **Shown while locked** (the scene): the mark of a node of Yuna's own, directly under a view's
+  root, that the view draws while the scene is locked: an output's lock group, the cursors' group
+  (ADR-0199).
 - **Special workspace**: a hidden workspace shown over the current one by a key.
 - **State thread**: the thread that runs Yuna's event loop and owns its state; a panic there is
   fatal, unlike one on the X11 manager's or an encoder's thread.

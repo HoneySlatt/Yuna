@@ -28,8 +28,8 @@ scene; niri and jay draw the lock at render time.
 Made at M2.7b within ADR-0133 and ADR-0108:
 
 - **Marks on nodes.** A batch marks a node, with all it holds, never captured, a cursor (or a drag
-  icon), or shown while locked. Only Yuna's own nodes may be shown while locked: a batch that marks
-  a client's node is refused whole, a bug of the core.
+  icon), or shown while locked. Only Yuna's own nodes may be marked shown while locked: a batch
+  that marks a client's node so is refused whole, a bug of the core.
 - **The lock.** A batch locks or unlocks the scene. While locked, a view draws only the marked
   nodes directly under its root, or its whole root if the root is marked; the rest is black. The
   core keeps the output's lock group and the cursors' group there. A view rooted at a window shows
@@ -49,7 +49,11 @@ Made at M2.7b within ADR-0133 and ADR-0108:
   frame to copy. A view never copies itself. Its entries and its damage
   stay its own, so that a renderer without that frame's image draws it.
 - **A view sees its root in the root's own space**: a view rooted at a window shows it at the same
-  place wherever the window moves, and a move damages nothing in it. A view is reconfigured in
+  place wherever the window moves, and a move, a raise or a new parent damages nothing in it. The
+  root's own size, opacity and clip count; the nodes above it count only by their marks of the
+  filter, so that a window inside a group never captured is blanked in its own capture too. The
+  lock reads the root and its children alone: a view rooted inside the lock group, unmarked
+  itself, shows black while locked. A view is reconfigured in
   place: a new scale, transform, size, steps or target draws it whole; a new origin, root, filter
   or copy is found by comparison. New frames in flight hold from the next latch; the lists out stay
   counted until they return.
@@ -76,9 +80,23 @@ Made at M2.7b within ADR-0133 and ADR-0108:
 
 - The core places the output's lock group and the cursors' group directly under each output
   view's root, marks them, and puts the locker's surfaces and the dead-locker screen in the lock
-  group; a window's popups stay out of its group (ADR-0193), so a window's capture shows none.
-- A capture's rate, its priority and skipping it when the renderer is behind are the core's, at
-  M2.10, which wires captures to the scene; the scene keeps no clock.
+  group. A client's node under a marked group shows while locked: the locker's surfaces must;
+  the core keeps every other client's nodes out of it.
+- A window's popups lie in groups of their own (ADR-0193): a view rooted at the window shows none,
+  and one rooted at a group holding the window and its popups shows them. Which a window's capture
+  shows is decided with M2.10, which wires captures, and put to the owner then.
+- Every capture blanks the windows never captured
+  ([ADR-0061](0061-yunas-uses.md)): only a view whose image stays on Yuna's own outputs, an
+  output or a picture in picture, may show them. The core sets the filter by that rule; the scene
+  draws what the filter says.
+- From Stage 2b, the cursor on its own plane
+  ([ADR-0137](0137-planes-yunas-own-allocator-scanout-and-the-cursor-plane-at-2b.md)) leaves the
+  output's list without it: a capture that shows cursors then draws itself rather than copy. A
+  drag icon the core puts in the cursors' group shows while locked; the core keeps drag icons out
+  of it while the session is locked.
+- A view holds no rate or priority yet, which ADR-0133 gives it: nothing reads them before M2.10,
+  where the core latches captures at their consumer's rate and skips them when the renderer is
+  behind ([debt](../debt.md#the-scene)); the scene keeps no clock.
 - The KMS crate, at M2.8 and Stage 2b, reads `locked` to never show a buffer drawn unlocked while
   the session is locked.
 - Snapshots carry their window's never-captured mark at M2.7c

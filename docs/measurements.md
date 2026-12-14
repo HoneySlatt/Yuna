@@ -11,28 +11,34 @@ the owner's go ([ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-
 On the Steam Deck (4 cores, 16 GiB).
 
 - **The latch's instructions**, a repeat of each case of `crates/yuna-scene/examples/latch.rs`,
-  the whole case counted as the parity script counts it (callgrind at 40 and 20 repeats, the
-  difference over 20, `latch::uncounted` toggled off), release builds of `6b94d5c` (before: the
-  API of M2.7b with no behaviour) and of M2.7b's code. Every case gave the same digests before
-  and after: both did the same work. An output's walk reads no mark and no lock below its root.
+  the whole case, built and counted as the parity job does: one codegen unit, line tables,
+  callgrind at 40 and 20 repeats, the difference over 20, `latch::uncounted` toggled off. Before:
+  `9683372`, whose `yuna-scene` is the pinned baseline's; after: M2.7b's code. Both trees counted
+  from paths of the same length, which moves a few cases by up to 40 instructions. Every case gave
+  the same digests before and after. The parity threshold is 0.1 % or 100 instructions, whichever
+  is more; the most any case uses is 53 % of it.
 
   | Case | 15 windows | 150 | 1,500 | strip of 10,000 |
   |---|---:|---:|---:|---:|
-  | nothing changed | 116 → 119 | 116 → 119 | 116 → 119 | 116 → 119 |
-  | one surface committed | 48,945 → 48,600 | 373,526 → 369,131 | 3,622,158 → 3,577,263 | 52,529 → 52,165 |
-  | the camera moved | 75,179 → 74,887 | 934,628 → 930,826 | 7,148,904 → 7,110,002 | 68,951 → 68,632 |
-  | a window opened, one closed | 78,020 → 77,627 | 397,087 → 392,665 | 3,562,004 → 3,517,056 | 88,065 → 87,639 |
-  | a column of three resized | 54,329 → 53,949 | 378,910 → 374,481 | 3,627,663 → 3,582,733 | 57,885 → 57,463 |
-  | 1,500 overlapping opaque windows | 37,153 → 36,793 | 345,925 → 341,515 | 3,436,567 → 3,391,657 | 3,444,639 → 3,399,729 |
-  | a list returned | 42,962 → 42,622 | 367,563 → 363,161 | 3,616,172 → 3,571,270 | 46,557 → 46,186 |
+  | nothing changed | 115 → 122 | 115 → 122 | 115 → 122 | 115 → 122 |
+  | one surface committed | 47,760 → 47,783 | 364,376 → 364,399 | 3,533,358 → 3,533,381 | 51,194 → 51,229 |
+  | the camera moved | 73,634 → 73,685 | 924,592 → 924,913 | 7,019,511 → 7,022,532 | 67,260 → 67,313 |
+  | a window opened, one closed | 76,229 → 76,254 | 386,907 → 386,938 | 3,468,097 → 3,468,122 | 85,865 → 85,890 |
+  | a column of three resized | 53,058 → 53,090 | 369,703 → 369,735 | 3,538,753 → 3,538,785 | 56,467 → 56,487 |
+  | 1,500 overlapping opaque windows | 35,937 → 35,967 | 333,774 → 333,804 | 3,315,066 → 3,315,096 | 3,321,572 → 3,321,602 |
+  | a list returned | 41,706 → 41,728 | 358,342 → 358,376 | 3,527,301 → 3,527,335 | 45,175 → 45,197 |
 
-  0.4 to 1.3 % fewer, from a transform's composition inlined into each entry's emission; the walk
-  itself costs 2 instructions a latch more. "Nothing changed" costs 3 more, in the latch's early
-  return, under the parity job's floor of 100.
+  About 25 instructions more a latch, and one more an entry when every entry moves (the camera).
+  The first build counted 1.35 to 3.17 % more: helpers that `emit` shares with a capture's blank
+  were no longer inlined. Counting with the release profile's default sixteen codegen units, as
+  first done, showed 0.4 to 1.3 % fewer: only the parity job's build is a reference.
 - **The reference rasteriser's property test**, extended with never-captured and cursor marks, the
   lock, and a capture beside the output, copying it: with `PROPTEST_CASES=2000` in release, all
-  passed, reaching 11,759 capture lists, 2,537 blanks, 2,904 lists latched locked and 8,072 copies
-  whose image was compared with the output's frame it names.
+  passed, reaching 2,217 blanks, 3,593 lists latched locked and 8,306 copies whose image was
+  compared with the output's frame it names.
+- **Allocations**: none in a warm latch and return of an output, a blanking capture, a copying
+  capture and a window's view, the lock flipping, at one and two frames in flight
+  (`crates/yuna-scene/tests/allocations.rs`).
 
 ## M2.7a — The scene's core, alone (2026-12-14)
 
