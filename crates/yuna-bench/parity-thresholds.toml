@@ -462,10 +462,10 @@ basis = "3 × 0.561 %, its spread; the layout's and motion's hash maps take rand
 # The scene's latch (ADR-0189), from crates/yuna-scene/examples/latch.rs: each case's
 # instructions a repeat, the whole case (its batch written and applied, the latch, the list's
 # return), and its allocations a latch, the list's return included and the batch left out; then
-# ADR-0189's two checks, budgets judged on the head's figures alone. The spreads: the tree against
-# itself, five measurements a side, on the Steam Deck standing in for the desktop (AMD Custom APU
-# 0932), 2026-12-14 (.delegation/, local): every figure the same in all ten, the scene's tables
-# keyed by no random seed.
+# ADR-0189's two checks, budgets judged on the head's figures alone (ADR-0194). The spreads: the
+# tree against itself on the Steam Deck standing in for the desktop (AMD Custom APU 0932),
+# 2026-12-14: with the batch left out, five measurements a side; with the whole case counted, three
+# a side; every figure the same in every measurement, the scene's tables keyed by no random seed.
 
 [[threshold]]
 figure = "instructions a latch's case"
