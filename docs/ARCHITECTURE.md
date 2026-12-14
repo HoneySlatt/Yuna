@@ -95,6 +95,7 @@ One Cargo workspace; its crates live in `crates/`.
 | `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
 | `yuna-colour` | the colour vocabulary: image descriptions as `color-management-v1` carries them, with no Wayland object; a view's final steps and its blend target, as data ([ADR-0186](adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md)) | nothing |
+| `yuna-scene` | the retained scene, not yet wired: nodes changed by batches, refused whole; views that latch recycled render lists and find their damage per entry and per buffer age; occlusion, ordered groups and the release of buffers in two steps ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md), [ADR-0188](adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md), [ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md)) | `yuna-types`, `yuna-colour`, rustc-hash |
 | `yuna-surfaces` | the queue of commits and the surfaces' store, not yet wired ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) to [ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)) | `yuna-types`, rustc-hash |
 | `yuna-process` | what every program Yuna starts shares, a seat's programs under their init, `yuna-init`, its second executable ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)), what Yuna reads of a process in `/proc`, its limit of open files, the bounded reap of a process it killed, the signal handlers' pipes, the variables everything Yuna starts keeps, and random bytes ([ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)); level 2 of the map, with `unsafe` code | rustix, tracing |
 | `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-types`, and the crates below |
@@ -117,7 +118,7 @@ One Cargo workspace; its crates live in `crates/`.
   on `PATH`; and `dbus-daemon` for the seats' accessibility and session buses, named by
   `YUNA_DBUS_DAEMON`, else found on `PATH`. The development shell and Yuna's package give all
   four (`flake.nix`).
-- The rules: `yuna-types`, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion` and `yuna-surfaces` hold no
+- The rules: `yuna-types`, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-scene` and `yuna-surfaces` hold no
   Wayland or Smithay object;
   `yuna-types` depends on nothing; no crate re-exports another's types: each names the crate
   that defines them (ADR-0146); `yuna-bench` depends on nothing of `yuna`, so that it measures Yuna as it measures the

@@ -1,0 +1,547 @@
+//! The scene's nodes and their store: slots with generations, handed out before a batch creates
+//! them, counted by owner against the bounds.
+
+use rustc_hash::FxHashMap;
+use yuna_types::{BufferRect, BufferSourceRect, ClientId, Point, Rect, Size, Transform};
+
+use crate::batch::{Axis, BufferSize, Colour};
+use crate::{Bound, CLIENT_NODES, NODES_PER_CLIENT, NodeId, Owner, UPLOAD_HISTORY, YUNA_NODES};
+
+/// A node of the tree.
+#[derive(Debug, Clone)]
+pub(crate) struct Node {
+    pub(crate) owner: Owner,
+    /// Its parent's slot, or none for a root.
+    pub(crate) parent: Option<u32>,
+    /// Its levels below its root: 0 for a root.
+    pub(crate) depth: u32,
+    /// Past a bound: never drawn, its operations ignored until it is destroyed, but for its moves
+    /// in the tree and its content's generation.
+    pub(crate) inert: bool,
+    /// When it last moved in the tree, re-parented or restacked: a value of the scene's counter.
+    /// The latch compares it, with its ancestors', against its record, since a change of order
+    /// changes what is drawn where the node overlaps its neighbours.
+    pub(crate) stamp: u64,
+    pub(crate) position: Point,
+    pub(crate) size: Size,
+    pub(crate) opacity: f32,
+    pub(crate) clip: Option<Rect>,
+    pub(crate) kind: Kind,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Kind {
+    Group(Group),
+    Surface(Surface),
+    Fill(Fill),
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Group {
+    /// Its children's slots, back to front; in an ordered group, by position along its axis.
+    pub(crate) children: Vec<u32>,
+    pub(crate) axis: Option<Axis>,
+    pub(crate) snaps_corner: bool,
+    /// In an ordered group, at least the largest length of a child along its axis: what the
+    /// binary search reaches back by. Raised at once; lowered when the longest child shrinks or
+    /// leaves.
+    pub(crate) longest: f64,
+}
+
+/// What surfaces and fills share: the properties of what is drawn.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Drawing {
+    pub(crate) radius: f64,
+    /// Rectangles relative to its corner, at most `OPAQUE_RECTS`.
+    pub(crate) opaque: Vec<Rect>,
+    /// Its colour description's index in the scene's table.
+    pub(crate) description: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Surface {
+    pub(crate) drawing: Drawing,
+    pub(crate) buffer: Option<ShownBuffer>,
+    /// The generation of its content: 0 before its first.
+    pub(crate) generation: u64,
+    pub(crate) source: Option<BufferSourceRect>,
+    pub(crate) transform: Transform,
+    pub(crate) history: UploadHistory,
+}
+
+/// The buffer a surface shows: its slot in the scene's table of buffers, and its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShownBuffer {
+    pub(crate) slot: u32,
+    pub(crate) size: BufferSize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Fill {
+    pub(crate) drawing: Drawing,
+    pub(crate) colour: Colour,
+}
+
+impl Kind {
+    pub(crate) fn drawing(&self) -> Option<&Drawing> {
+        match self {
+            Kind::Group(_) => None,
+            Kind::Surface(surface) => Some(&surface.drawing),
+            Kind::Fill(fill) => Some(&fill.drawing),
+        }
+    }
+
+    pub(crate) fn drawing_mut(&mut self) -> Option<&mut Drawing> {
+        match self {
+            Kind::Group(_) => None,
+            Kind::Surface(surface) => Some(&mut surface.drawing),
+            Kind::Fill(fill) => Some(&mut fill.drawing),
+        }
+    }
+
+    pub(crate) fn group(&self) -> Option<&Group> {
+        match self {
+            Kind::Group(group) => Some(group),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn group_mut(&mut self) -> Option<&mut Group> {
+        match self {
+            Kind::Group(group) => Some(group),
+            _ => None,
+        }
+    }
+}
+
+impl Node {
+    /// Its position along `axis`: where it starts in an ordered group.
+    pub(crate) fn lead(&self, axis: Axis) -> f64 {
+        match axis {
+            Axis::Horizontal => self.position.x,
+            Axis::Vertical => self.position.y,
+        }
+    }
+
+    /// Its length along `axis`.
+    pub(crate) fn length(&self, axis: Axis) -> f64 {
+        match axis {
+            Axis::Horizontal => self.size.w,
+            Axis::Vertical => self.size.h,
+        }
+    }
+}
+
+/// A surface's content changes, newest last, a box each: what changed from one generation to the
+/// next, so that a renderer whose texture holds an older one uploads only what changed since.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UploadHistory {
+    steps: Vec<HistoryStep>,
+}
+
+/// One content change: from generation `from` to `to`, what changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HistoryStep {
+    pub(crate) from: u64,
+    pub(crate) to: u64,
+    pub(crate) changed: Changed,
+}
+
+/// What one content change changed of a buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Changed {
+    /// Nothing: a commit with no damage.
+    Nothing,
+    /// This box, in buffer pixels, not empty.
+    Rect(BufferRect),
+    /// The whole buffer: a buffer of another size, or the first after none.
+    Whole,
+}
+
+impl UploadHistory {
+    /// Records a change, dropping the oldest past `UPLOAD_HISTORY`.
+    pub(crate) fn push(&mut self, step: HistoryStep) {
+        if self.steps.len() == UPLOAD_HISTORY {
+            self.steps.remove(0);
+        }
+        self.steps.push(step);
+    }
+
+    pub(crate) fn steps(&self) -> &[HistoryStep] {
+        &self.steps
+    }
+}
+
+/// What changed from generation `since` to `now`, by the history `steps`, oldest first: `Some`
+/// with the box of what changed (`None` inside for nothing), or `None` when the history does not
+/// reach back to `since`, or a step changed the whole buffer.
+pub(crate) fn changed_since(
+    steps: &[HistoryStep],
+    since: u64,
+    now: u64,
+) -> Option<Option<BufferRect>> {
+    if since == now {
+        return Some(None);
+    }
+    let mut changed: Option<BufferRect> = None;
+    for step in steps.iter().rev() {
+        if step.to <= since {
+            break;
+        }
+        match step.changed {
+            Changed::Whole => return None,
+            Changed::Nothing => {}
+            Changed::Rect(rect) => {
+                changed = Some(match changed {
+                    None => rect,
+                    Some(held) => bounding_buffer_rect(held, rect),
+                });
+            }
+        }
+        if step.from == since {
+            return Some(changed);
+        }
+    }
+    None
+}
+
+/// The box of `rects`, cut to a buffer of `width` by `height`: what one commit's damage changed.
+pub(crate) fn damage_box(rects: &[BufferRect], width: u32, height: u32) -> Changed {
+    let mut changed: Option<BufferRect> = None;
+    for rect in rects {
+        let x0 = rect.x.min(width);
+        let y0 = rect.y.min(height);
+        let x1 = u32::try_from((u64::from(rect.x) + u64::from(rect.width)).min(u64::from(width)))
+            .unwrap_or(width);
+        let y1 = u32::try_from((u64::from(rect.y) + u64::from(rect.height)).min(u64::from(height)))
+            .unwrap_or(height);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let cut = BufferRect {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        };
+        changed = Some(match changed {
+            None => cut,
+            Some(held) => bounding_buffer_rect(held, cut),
+        });
+    }
+    changed.map_or(Changed::Nothing, Changed::Rect)
+}
+
+fn bounding_buffer_rect(a: BufferRect, b: BufferRect) -> BufferRect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = (u64::from(a.x) + u64::from(a.width)).max(u64::from(b.x) + u64::from(b.width));
+    let y1 = (u64::from(a.y) + u64::from(a.height)).max(u64::from(b.y) + u64::from(b.height));
+    BufferRect {
+        x: x0,
+        y: y0,
+        width: u32::try_from(x1 - u64::from(x0)).unwrap_or(u32::MAX),
+        height: u32::try_from(y1 - u64::from(y0)).unwrap_or(u32::MAX),
+    }
+}
+
+/// A slot of the store.
+#[derive(Debug, Clone)]
+pub(crate) struct Slot {
+    pub(crate) generation: u32,
+    pub(crate) state: SlotState,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum SlotState {
+    Free,
+    /// Its generation reached its end: never handed out again, so that no stale id names it.
+    Retired,
+    /// Handed out, not created yet.
+    Handed(Owner),
+    Created(Box<Node>),
+}
+
+/// The slots, their free list and the counts by owner.
+#[derive(Debug, Default)]
+pub(crate) struct NodeStore {
+    pub(crate) slots: Vec<Slot>,
+    free: Vec<u32>,
+    client_total: usize,
+    yuna_total: usize,
+    per_client: FxHashMap<ClientId, usize>,
+    /// Numbers the ids handed out past a bound.
+    slotless_sequence: u32,
+}
+
+impl NodeStore {
+    /// A new id for a node of `owner`: a slot, counted against the bounds, or, past one, an id that
+    /// names no slot, inert for its life.
+    pub(crate) fn hand_out(&mut self, owner: Owner) -> NodeId {
+        let past = match owner {
+            Owner::Yuna => (self.yuna_total >= YUNA_NODES).then_some(Bound::YunaNodes),
+            Owner::Client(client) => {
+                if self.client_total >= CLIENT_NODES {
+                    Some(Bound::ClientNodes)
+                } else if self.per_client.get(&client).copied().unwrap_or(0) >= NODES_PER_CLIENT {
+                    Some(Bound::NodesPerClient)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(bound) = past {
+            self.slotless_sequence = self.slotless_sequence.wrapping_add(1);
+            return NodeId::slotless(bound, self.slotless_sequence);
+        }
+        let slot = match self.free.pop() {
+            Some(slot) => slot,
+            None => {
+                // Live slots are at most CLIENT_NODES + YUNA_NODES and retired ones are added one
+                // per 2^32 reuses of a slot, so the count fits a u32 for any real run.
+                let slot = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+                self.slots.push(Slot {
+                    generation: 0,
+                    state: SlotState::Free,
+                });
+                slot
+            }
+        };
+        let Some(entry) = self.slots.get_mut(slot as usize) else {
+            self.slotless_sequence = self.slotless_sequence.wrapping_add(1);
+            return NodeId::slotless(Bound::ClientNodes, self.slotless_sequence);
+        };
+        entry.state = SlotState::Handed(owner);
+        let generation = entry.generation;
+        self.count(owner, true);
+        NodeId { slot, generation }
+    }
+
+    fn count(&mut self, owner: Owner, up: bool) {
+        match owner {
+            Owner::Yuna => {
+                self.yuna_total = if up {
+                    self.yuna_total + 1
+                } else {
+                    self.yuna_total.saturating_sub(1)
+                };
+            }
+            Owner::Client(client) => {
+                if up {
+                    self.client_total += 1;
+                    *self.per_client.entry(client).or_insert(0) += 1;
+                } else {
+                    self.client_total = self.client_total.saturating_sub(1);
+                    if let Some(count) = self.per_client.get_mut(&client) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            self.per_client.remove(&client);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The slot `id` names, if its generation matches.
+    pub(crate) fn slot(&self, id: NodeId) -> Option<&Slot> {
+        self.slots
+            .get(id.index()?)
+            .filter(|slot| slot.generation == id.generation)
+    }
+
+    /// The node `id` names, if created.
+    pub(crate) fn node(&self, id: NodeId) -> Option<&Node> {
+        match &self.slot(id)?.state {
+            SlotState::Created(node) => Some(node),
+            _ => None,
+        }
+    }
+
+    /// The node at `slot`, if created.
+    pub(crate) fn at(&self, slot: u32) -> Option<&Node> {
+        match &self.slots.get(slot as usize)?.state {
+            SlotState::Created(node) => Some(node),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn at_mut(&mut self, slot: u32) -> Option<&mut Node> {
+        match &mut self.slots.get_mut(slot as usize)?.state {
+            SlotState::Created(node) => Some(node),
+            _ => None,
+        }
+    }
+
+    /// The id of the node at `slot`.
+    pub(crate) fn id_at(&self, slot: u32) -> NodeId {
+        NodeId {
+            slot,
+            generation: self.slots.get(slot as usize).map_or(0, |s| s.generation),
+        }
+    }
+
+    /// Makes the handed-out slot of `id` a node.
+    pub(crate) fn create(&mut self, id: NodeId, node: Node) {
+        if let Some(index) = id.index()
+            && let Some(slot) = self.slots.get_mut(index)
+            && slot.generation == id.generation
+            && matches!(slot.state, SlotState::Handed(_))
+        {
+            slot.state = SlotState::Created(Box::new(node));
+        }
+    }
+
+    /// Frees `slot`, handed out or created, uncounting its owner. Its generation moves on, so that
+    /// its ids are stale; a slot whose generation reached its end is retired.
+    pub(crate) fn free(&mut self, slot: u32) {
+        let Some(entry) = self.slots.get_mut(slot as usize) else {
+            return;
+        };
+        let owner = match &entry.state {
+            SlotState::Handed(owner) => *owner,
+            SlotState::Created(node) => node.owner,
+            SlotState::Free | SlotState::Retired => return,
+        };
+        if entry.generation == u32::MAX {
+            entry.state = SlotState::Retired;
+        } else {
+            entry.generation += 1;
+            entry.state = SlotState::Free;
+            self.free.push(slot);
+        }
+        self.count(owner, false);
+    }
+
+    /// The nodes handed out or created for `owner`.
+    pub(crate) fn count_of(&self, owner: Owner) -> usize {
+        match owner {
+            Owner::Yuna => self.yuna_total,
+            Owner::Client(client) => self.per_client.get(&client).copied().unwrap_or(0),
+        }
+    }
+
+    /// The nodes handed out or created for every client.
+    pub(crate) fn client_total(&self) -> usize {
+        self.client_total
+    }
+}
+
+/// A node as a batch creates it.
+pub(crate) fn new_node(
+    owner: Owner,
+    parent: Option<u32>,
+    depth: u32,
+    stamp: u64,
+    kind: Kind,
+) -> Node {
+    Node {
+        owner,
+        parent,
+        depth,
+        inert: false,
+        stamp,
+        position: Point::default(),
+        size: Size::default(),
+        opacity: 1.0,
+        clip: None,
+        kind,
+    }
+}
+
+/// The empty surface a batch creates.
+pub(crate) fn new_surface() -> Surface {
+    Surface {
+        drawing: Drawing::default(),
+        buffer: None,
+        generation: 0,
+        source: None,
+        transform: Transform::Normal,
+        history: UploadHistory::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(from: u64, to: u64, x: u32) -> HistoryStep {
+        HistoryStep {
+            from,
+            to,
+            changed: Changed::Rect(BufferRect {
+                x,
+                y: 0,
+                width: 1,
+                height: 1,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_upload_history_says_what_changed_since_a_generation_it_reaches() {
+        let steps = [step(0, 3, 10), step(3, 5, 20), step(5, 9, 30)];
+        let since_three = changed_since(&steps, 3, 9).expect("reached");
+        assert_eq!(
+            since_three,
+            Some(BufferRect {
+                x: 20,
+                y: 0,
+                width: 11,
+                height: 1
+            })
+        );
+        assert_eq!(changed_since(&steps, 9, 9), Some(None));
+        // A generation the scene never held, and one older than the history: whole.
+        assert_eq!(changed_since(&steps, 4, 9), None);
+        assert_eq!(changed_since(&[step(5, 9, 0)], 3, 9), None);
+        let whole = HistoryStep {
+            from: 9,
+            to: 11,
+            changed: Changed::Whole,
+        };
+        assert_eq!(changed_since(&[step(5, 9, 0), whole], 5, 11), None);
+        let nothing = HistoryStep {
+            from: 9,
+            to: 11,
+            changed: Changed::Nothing,
+        };
+        assert_eq!(
+            changed_since(&[step(5, 9, 0), nothing], 9, 11),
+            Some(None),
+            "a commit without damage changed nothing"
+        );
+    }
+
+    #[test]
+    fn a_commits_damage_is_cut_to_its_buffer_and_boxed() {
+        let rect = |x, y, width, height| BufferRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(
+            damage_box(&[rect(2, 2, 3, 3), rect(90, 1, 100, 1)], 100, 50),
+            Changed::Rect(rect(2, 1, 98, 4))
+        );
+        assert_eq!(damage_box(&[rect(200, 0, 5, 5)], 100, 50), Changed::Nothing);
+        assert_eq!(damage_box(&[], 100, 50), Changed::Nothing);
+        assert_eq!(
+            damage_box(&[rect(u32::MAX, 0, u32::MAX, 1)], 100, 50),
+            Changed::Nothing
+        );
+    }
+
+    #[test]
+    fn a_full_history_drops_its_oldest_change() {
+        let mut history = UploadHistory::default();
+        for generation in 1..=(UPLOAD_HISTORY as u64 + 1) {
+            history.push(step(generation - 1, generation, 0));
+        }
+        assert_eq!(history.steps().len(), UPLOAD_HISTORY);
+        assert_eq!(history.steps()[0].from, 1);
+        assert_eq!(changed_since(history.steps(), 0, 9), None);
+        assert!(changed_since(history.steps(), 1, 9).is_some());
+    }
+}

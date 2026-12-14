@@ -1,0 +1,993 @@
+//! Applying a batch: every operation checked first against the scene as the batch would leave it,
+//! then all applied, or none
+//! ([ADR-0188](../../../docs/adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md)).
+//!
+//! The check needs the tree as earlier operations of the batch leave it: a group created and its
+//! children, a node moved then moved again, a node destroyed with everything below it. It keeps,
+//! for each node the batch touches, what the batch changed of it (`Sim`), and reads the scene for
+//! the rest. Applying then cannot fail; a bound reached makes the one node inert.
+//!
+//! What the check follows of a node, applying does to every node, inert ones included: its
+//! creation, its destruction, its moves in the tree (re-parenting, restacking) and its content's
+//! generation. The check's picture of the tree is so always the tree applying leaves. An inert
+//! node's other operations are ignored.
+
+use rustc_hash::FxHashMap;
+use yuna_types::Rect;
+
+use crate::batch::{Axis, NewKind, Op, ZOrder};
+use crate::nodes::{
+    Changed, Fill, Group, HistoryStep, Kind, ShownBuffer, SlotState, damage_box, new_node,
+    new_surface,
+};
+use crate::{Batch, Bound, Effects, GROUP_DEPTH, Inert, NodeId, OPAQUE_RECTS, Refusal, Scene};
+
+/// The kinds of node, as the check tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KindTag {
+    Group,
+    Surface,
+    Fill,
+}
+
+impl KindTag {
+    fn of(kind: &Kind) -> KindTag {
+        match kind {
+            Kind::Group(_) => KindTag::Group,
+            Kind::Surface(_) => KindTag::Surface,
+            Kind::Fill(_) => KindTag::Fill,
+        }
+    }
+
+    fn of_new(kind: NewKind) -> KindTag {
+        match kind {
+            NewKind::Group => KindTag::Group,
+            NewKind::Surface => KindTag::Surface,
+            NewKind::Fill => KindTag::Fill,
+        }
+    }
+}
+
+/// What the batch changed of one node, as far as the check has read it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sim {
+    created: Option<KindTag>,
+    destroyed: bool,
+    /// Its parent's slot as the batch left it: `Some(None)` made a root.
+    parent: Option<Option<u32>>,
+    /// Its content's last generation in the batch.
+    generation: Option<u64>,
+}
+
+/// What an id names, as the batch so far leaves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resolved {
+    /// Handed out past a bound: accepted and ignored.
+    Slotless,
+    Unknown,
+    Handed,
+    Live(KindTag),
+}
+
+/// The check's scratch, kept by the scene so that its capacity is reused.
+#[derive(Debug, Default)]
+pub(crate) struct Checking {
+    sims: FxHashMap<u32, Sim>,
+    /// Whether the batch destroyed a node so far: until it does, no ancestor needs reading.
+    destroyed_any: bool,
+    /// A walk of a subtree when applying.
+    stack: Vec<u32>,
+}
+
+impl Scene {
+    /// Applies `batch`, whole or not at all. A batch with an invalid operation is refused: nothing
+    /// of it applies, and the refusal names the first invalid operation. A bound reached is not
+    /// a refusal: the one node over it is made inert, listed in `effects`, and the rest applies.
+    /// The buffers whose last use the batch ended are listed in `effects`.
+    pub fn apply(&mut self, batch: &Batch, effects: &mut Effects) -> Result<(), Refusal> {
+        effects.clear();
+        self.check(batch)?;
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for op in &batch.ops {
+            self.apply_op(op, batch, effects);
+        }
+        self.buffers.flush(effects);
+        self.revision += 1;
+        Ok(())
+    }
+
+    // ----- The check -----
+
+    fn check(&mut self, batch: &Batch) -> Result<(), Refusal> {
+        self.checking.sims.clear();
+        self.checking.destroyed_any = false;
+        for (index, op) in batch.ops.iter().enumerate() {
+            self.check_op(index, op, batch)?;
+        }
+        Ok(())
+    }
+
+    fn check_op(&mut self, index: usize, op: &Op, batch: &Batch) -> Result<(), Refusal> {
+        let node = op.node();
+        let invalid = Refusal::InvalidValue { index, node };
+        match *op {
+            Op::Create {
+                parent, kind: new, ..
+            } => {
+                match self.resolve(node) {
+                    Resolved::Slotless => {}
+                    Resolved::Handed => {}
+                    Resolved::Live(_) => return Err(Refusal::AlreadyCreated { index, node }),
+                    Resolved::Unknown => return Err(Refusal::UnknownNode { index, node }),
+                }
+                let parent_slot = self.check_parent(index, node, parent)?;
+                if node.slotless_bound().is_none() {
+                    let sim = self.checking.sims.entry(node.slot).or_default();
+                    sim.created = Some(KindTag::of_new(new));
+                    sim.parent = Some(parent_slot);
+                }
+            }
+            Op::Destroy { .. } => match self.resolve(node) {
+                Resolved::Slotless => {}
+                Resolved::Unknown => return Err(Refusal::UnknownNode { index, node }),
+                Resolved::Handed | Resolved::Live(_) => {
+                    self.checking.sims.entry(node.slot).or_default().destroyed = true;
+                    self.checking.destroyed_any = true;
+                }
+            },
+            Op::Move { parent, .. } => {
+                match self.resolve(node) {
+                    Resolved::Slotless | Resolved::Live(_) => {}
+                    Resolved::Handed => return Err(Refusal::NotCreated { index, node }),
+                    Resolved::Unknown => return Err(Refusal::UnknownNode { index, node }),
+                }
+                let parent_slot = self.check_parent(index, node, parent)?;
+                if node.slotless_bound().is_none() {
+                    if let Some(parent) = parent_slot
+                        && self.is_at_or_below(parent, node.slot)
+                    {
+                        return Err(Refusal::Cycle { index, node });
+                    }
+                    self.checking.sims.entry(node.slot).or_default().parent = Some(parent_slot);
+                }
+            }
+            Op::Position { position, .. } => {
+                self.check_kind(index, node, &[])?;
+                if !(position.x.is_finite() && position.y.is_finite()) {
+                    return Err(invalid);
+                }
+            }
+            Op::Size { size, .. } => {
+                self.check_kind(index, node, &[])?;
+                if !(is_length(size.w) && is_length(size.h)) {
+                    return Err(invalid);
+                }
+            }
+            Op::Opacity { opacity, .. } => {
+                self.check_kind(index, node, &[])?;
+                if !(0.0..=1.0).contains(&opacity) {
+                    return Err(invalid);
+                }
+            }
+            Op::Clip { clip, .. } => {
+                self.check_kind(index, node, &[])?;
+                if clip.is_some_and(|clip| !is_rect(&clip)) {
+                    return Err(invalid);
+                }
+            }
+            Op::Radius { radius, .. } => {
+                self.check_kind(index, node, &[KindTag::Surface, KindTag::Fill])?;
+                if !is_length(radius) {
+                    return Err(invalid);
+                }
+            }
+            Op::Opaque { ref rects, .. } => {
+                self.check_kind(index, node, &[KindTag::Surface, KindTag::Fill])?;
+                let rects = batch.opaque.get(rects.clone()).unwrap_or(&[]);
+                if !rects.iter().all(is_rect) {
+                    return Err(invalid);
+                }
+            }
+            Op::Description { .. } => {
+                self.check_kind(index, node, &[KindTag::Surface, KindTag::Fill])?;
+            }
+            Op::Colour { colour, .. } => {
+                self.check_kind(index, node, &[KindTag::Fill])?;
+                let channels = [colour.red, colour.green, colour.blue];
+                if !(channels.iter().all(|channel| channel.is_finite())
+                    && (0.0..=1.0).contains(&colour.alpha))
+                {
+                    return Err(invalid);
+                }
+            }
+            Op::Axis { .. } | Op::SnapsCorner { .. } => {
+                self.check_kind(index, node, &[KindTag::Group])?;
+            }
+            Op::Source { source, .. } => {
+                self.check_kind(index, node, &[KindTag::Surface])?;
+                if let Some(source) = source {
+                    let finite = [source.x, source.y, source.w, source.h]
+                        .iter()
+                        .all(|value| value.is_finite());
+                    if !(finite
+                        && source.x >= 0.0
+                        && source.y >= 0.0
+                        && source.w > 0.0
+                        && source.h > 0.0)
+                    {
+                        return Err(invalid);
+                    }
+                }
+            }
+            Op::Transform { .. } => {
+                self.check_kind(index, node, &[KindTag::Surface])?;
+            }
+            Op::Buffer {
+                buffer, generation, ..
+            } => {
+                self.check_kind(index, node, &[KindTag::Surface])?;
+                if buffer.is_some_and(|buffer| buffer.size.width == 0 || buffer.size.height == 0) {
+                    return Err(invalid);
+                }
+                self.check_generation(index, node, generation)?;
+            }
+            Op::Damage { generation, .. } => {
+                self.check_kind(index, node, &[KindTag::Surface])?;
+                self.check_generation(index, node, generation)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What `id` names, as the batch so far leaves it.
+    fn resolve(&self, id: NodeId) -> Resolved {
+        if id.slotless_bound().is_some() {
+            return Resolved::Slotless;
+        }
+        let Some(slot) = self.nodes.slot(id) else {
+            return Resolved::Unknown;
+        };
+        let sim = self.checking.sims.get(&id.slot);
+        if sim.is_some_and(|sim| sim.destroyed) {
+            return Resolved::Unknown;
+        }
+        let resolved = match &slot.state {
+            SlotState::Handed(_) => match sim.and_then(|sim| sim.created) {
+                Some(kind) => Resolved::Live(kind),
+                None => Resolved::Handed,
+            },
+            SlotState::Created(node) => Resolved::Live(KindTag::of(&node.kind)),
+            SlotState::Free | SlotState::Retired => Resolved::Unknown,
+        };
+        if self.checking.destroyed_any && self.has_destroyed_ancestor(id.slot) {
+            return Resolved::Unknown;
+        }
+        resolved
+    }
+
+    /// The parent of `slot` as the batch so far leaves it.
+    fn sim_parent(&self, slot: u32) -> Option<u32> {
+        match self.checking.sims.get(&slot).and_then(|sim| sim.parent) {
+            Some(parent) => parent,
+            None => self.nodes.at(slot).and_then(|node| node.parent),
+        }
+    }
+
+    /// Whether a node above `slot` was destroyed in the batch so far.
+    fn has_destroyed_ancestor(&self, slot: u32) -> bool {
+        let mut current = self.sim_parent(slot);
+        // The tree has no cycle; the count only guards the walk against a broken invariant.
+        for _ in 0..=self.nodes.slots.len() {
+            let Some(above) = current else {
+                return false;
+            };
+            if self
+                .checking
+                .sims
+                .get(&above)
+                .is_some_and(|sim| sim.destroyed)
+            {
+                return true;
+            }
+            current = self.sim_parent(above);
+        }
+        false
+    }
+
+    /// Whether `slot` is `top` or lies below it, as the batch so far leaves the tree.
+    fn is_at_or_below(&self, slot: u32, top: u32) -> bool {
+        let mut current = Some(slot);
+        for _ in 0..=self.nodes.slots.len() {
+            let Some(at) = current else {
+                return false;
+            };
+            if at == top {
+                return true;
+            }
+            current = self.sim_parent(at);
+        }
+        true
+    }
+
+    /// Checks the parent an operation on `node` names: a group, created, or an id past a bound.
+    /// Returns the parent's slot as the node will hang from it: none for a root, or for a parent
+    /// past a bound, which holds no slot.
+    fn check_parent(
+        &self,
+        index: usize,
+        node: NodeId,
+        parent: Option<NodeId>,
+    ) -> Result<Option<u32>, Refusal> {
+        let Some(parent) = parent else {
+            return Ok(None);
+        };
+        match self.resolve(parent) {
+            Resolved::Slotless => Ok(None),
+            Resolved::Live(KindTag::Group) => Ok(Some(parent.slot)),
+            Resolved::Live(_) => Err(Refusal::NotAGroup {
+                index,
+                node,
+                parent,
+            }),
+            Resolved::Handed => Err(Refusal::NotCreated {
+                index,
+                node: parent,
+            }),
+            Resolved::Unknown => Err(Refusal::UnknownNode {
+                index,
+                node: parent,
+            }),
+        }
+    }
+
+    /// Checks that `node` is created and of one of `kinds` (any, if empty).
+    fn check_kind(&self, index: usize, node: NodeId, kinds: &[KindTag]) -> Result<(), Refusal> {
+        match self.resolve(node) {
+            Resolved::Slotless => Ok(()),
+            Resolved::Live(kind) if kinds.is_empty() || kinds.contains(&kind) => Ok(()),
+            Resolved::Live(_) => Err(Refusal::WrongKind { index, node }),
+            Resolved::Handed => Err(Refusal::NotCreated { index, node }),
+            Resolved::Unknown => Err(Refusal::UnknownNode { index, node }),
+        }
+    }
+
+    /// Checks that `generation` is past the surface's last, and records it as its last.
+    fn check_generation(
+        &mut self,
+        index: usize,
+        node: NodeId,
+        generation: u64,
+    ) -> Result<(), Refusal> {
+        if node.slotless_bound().is_some() {
+            return Ok(());
+        }
+        let current = self
+            .checking
+            .sims
+            .get(&node.slot)
+            .and_then(|sim| sim.generation)
+            .or_else(|| match &self.nodes.node(node)?.kind {
+                Kind::Surface(surface) => Some(surface.generation),
+                _ => None,
+            })
+            .unwrap_or(0);
+        if generation <= current {
+            return Err(Refusal::StaleGeneration { index, node });
+        }
+        self.checking.sims.entry(node.slot).or_default().generation = Some(generation);
+        Ok(())
+    }
+
+    // ----- Applying -----
+
+    fn next_stamp(&mut self) -> u64 {
+        self.stamps += 1;
+        self.stamps
+    }
+
+    fn apply_op(&mut self, op: &Op, batch: &Batch, effects: &mut Effects) {
+        let node = op.node();
+        if let Some(bound) = node.slotless_bound() {
+            if let Op::Create { .. } = op {
+                effects.inert.push(Inert { node, bound });
+            }
+            if let Op::Buffer {
+                buffer: Some(buffer),
+                ..
+            } = op
+            {
+                self.buffers.release_unused(buffer.id);
+            }
+            return;
+        }
+        let slot = node.slot;
+        // What shapes the tree applies to every node, inert or not: the check took it so.
+        match *op {
+            Op::Create {
+                parent, z, kind, ..
+            } => {
+                self.create(node, parent, z, kind, effects);
+                return;
+            }
+            Op::Destroy { .. } => {
+                self.destroy(slot);
+                return;
+            }
+            Op::Move { parent, z, .. } => {
+                if self.nodes.node(node).is_some() {
+                    self.move_node(slot, parent, z, effects);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let Some(target) = self.nodes.node(node) else {
+            return;
+        };
+        if target.inert {
+            self.apply_to_inert(slot, op);
+            return;
+        }
+        match *op {
+            Op::Create { .. } | Op::Destroy { .. } | Op::Move { .. } => {}
+            Op::Position { position, .. } => self.set_position(slot, position),
+            Op::Size { size, .. } => self.set_size(slot, size),
+            Op::Opacity { opacity, .. } => self.with_node(slot, |node| node.opacity = opacity),
+            Op::Clip { clip, .. } => self.with_node(slot, |node| node.clip = clip),
+            Op::Radius { radius, .. } => self.with_node(slot, |node| {
+                if let Some(drawing) = node.kind.drawing_mut() {
+                    drawing.radius = radius;
+                }
+            }),
+            Op::Opaque { ref rects, .. } => {
+                let rects = batch.opaque.get(rects.clone()).unwrap_or(&[]);
+                self.set_opaque(slot, rects);
+            }
+            Op::Description { description, .. } => {
+                let description = description.and_then(|index| batch.descriptions.get(index));
+                self.set_description(slot, description, effects);
+            }
+            Op::Colour { colour, .. } => self.with_node(slot, |node| {
+                if let Kind::Fill(fill) = &mut node.kind {
+                    fill.colour = colour;
+                }
+            }),
+            Op::Axis { axis, .. } => self.set_axis(slot, axis),
+            Op::SnapsCorner { snaps, .. } => self.with_node(slot, |node| {
+                if let Some(group) = node.kind.group_mut() {
+                    group.snaps_corner = snaps;
+                }
+            }),
+            Op::Source { source, .. } => self.with_node(slot, |node| {
+                if let Kind::Surface(surface) = &mut node.kind {
+                    surface.source = source;
+                }
+            }),
+            Op::Transform { transform, .. } => self.with_node(slot, |node| {
+                if let Kind::Surface(surface) = &mut node.kind {
+                    surface.transform = transform;
+                }
+            }),
+            Op::Buffer {
+                buffer,
+                generation,
+                ref damage,
+                ..
+            } => {
+                let damage = batch.damage.get(damage.clone()).unwrap_or(&[]);
+                self.set_buffer(slot, buffer, generation, damage);
+            }
+            Op::Damage {
+                generation,
+                ref damage,
+                ..
+            } => {
+                let damage = batch.damage.get(damage.clone()).unwrap_or(&[]);
+                self.damage_surface(slot, generation, damage);
+            }
+        }
+    }
+
+    /// What an operation on the inert node at `slot` still does, its moves apart: a buffer it is
+    /// given is released, since the scene never takes it; its content's generation is kept, so
+    /// that the next one is checked against it as for any surface. The rest is ignored.
+    fn apply_to_inert(&mut self, slot: u32, op: &Op) {
+        let generation = match *op {
+            Op::Buffer {
+                buffer, generation, ..
+            } => {
+                if let Some(buffer) = buffer {
+                    self.buffers.release_unused(buffer.id);
+                }
+                generation
+            }
+            Op::Damage { generation, .. } => generation,
+            _ => return,
+        };
+        if let Some(Kind::Surface(surface)) = self.nodes.at_mut(slot).map(|node| &mut node.kind) {
+            surface.generation = generation;
+        }
+    }
+
+    fn with_node(&mut self, slot: u32, change: impl FnOnce(&mut crate::nodes::Node)) {
+        if let Some(node) = self.nodes.at_mut(slot) {
+            change(node);
+        }
+    }
+
+    fn create(
+        &mut self,
+        id: NodeId,
+        parent: Option<NodeId>,
+        z: ZOrder,
+        kind: NewKind,
+        effects: &mut Effects,
+    ) {
+        let Some(owner) = self.nodes.slot(id).and_then(|slot| match &slot.state {
+            SlotState::Handed(owner) => Some(*owner),
+            _ => None,
+        }) else {
+            return;
+        };
+        // A parent past a bound holds no slot: the node is a root no view shows.
+        let parent_slot = parent.and_then(|parent| parent.index().map(|_| parent.slot));
+        let depth = parent_slot
+            .and_then(|parent| self.nodes.at(parent))
+            .map_or(0, |parent| parent.depth.saturating_add(1));
+        let kind = match kind {
+            NewKind::Group => Kind::Group(Group::default()),
+            NewKind::Surface => Kind::Surface(new_surface()),
+            NewKind::Fill => Kind::Fill(Fill::default()),
+        };
+        let stamp = self.next_stamp();
+        let mut node = new_node(owner, parent_slot, depth, stamp, kind);
+        if depth as usize > GROUP_DEPTH {
+            node.inert = true;
+            effects.inert.push(Inert {
+                node: id,
+                bound: Bound::GroupDepth,
+            });
+        }
+        self.nodes.create(id, node);
+        if let Some(parent) = parent_slot {
+            self.insert_child(parent, id.slot, z);
+        }
+    }
+
+    /// Destroys the node at `slot` and everything below it, or gives back an id not created.
+    fn destroy(&mut self, slot: u32) {
+        let parent = self.nodes.at(slot).and_then(|node| node.parent);
+        if let Some(parent) = parent {
+            self.remove_child(parent, slot);
+        }
+        let mut stack = std::mem::take(&mut self.checking.stack);
+        stack.clear();
+        stack.push(slot);
+        while let Some(at) = stack.pop() {
+            if let Some(node) = self.nodes.at(at) {
+                if let Some(group) = node.kind.group() {
+                    stack.extend_from_slice(&group.children);
+                }
+                self.drop_resources(at);
+            }
+            self.nodes.free(at);
+        }
+        self.checking.stack = stack;
+    }
+
+    /// Ends what the node at `slot` holds of the scene's tables: its buffer's use and its
+    /// description's.
+    fn drop_resources(&mut self, slot: u32) {
+        let Some(node) = self.nodes.at_mut(slot) else {
+            return;
+        };
+        let description = node
+            .kind
+            .drawing_mut()
+            .and_then(|drawing| drawing.description.take());
+        let buffer = match &mut node.kind {
+            Kind::Surface(surface) => surface.buffer.take(),
+            _ => None,
+        };
+        if let Some(index) = description {
+            self.descriptions.release(index);
+        }
+        if let Some(buffer) = buffer
+            && let Some(id) = self.buffers.id(buffer.slot)
+        {
+            self.buffers.end_use(buffer.slot, id);
+        }
+    }
+
+    /// Makes the node at `slot` inert past `bound`: never drawn, its buffer and description given
+    /// up at once.
+    fn make_inert(&mut self, slot: u32, bound: Bound, effects: &mut Effects) {
+        self.drop_resources(slot);
+        if let Some(node) = self.nodes.at_mut(slot) {
+            node.inert = true;
+        }
+        effects.inert.push(Inert {
+            node: self.nodes.id_at(slot),
+            bound,
+        });
+    }
+
+    fn move_node(&mut self, slot: u32, parent: Option<NodeId>, z: ZOrder, effects: &mut Effects) {
+        if let Some(old) = self.nodes.at(slot).and_then(|node| node.parent) {
+            self.remove_child(old, slot);
+        }
+        let parent_slot = parent.and_then(|parent| parent.index().map(|_| parent.slot));
+        let depth = parent_slot
+            .and_then(|parent| self.nodes.at(parent))
+            .map_or(0, |parent| parent.depth.saturating_add(1));
+        let stamp = self.next_stamp();
+        if let Some(node) = self.nodes.at_mut(slot) {
+            node.parent = parent_slot;
+            node.stamp = stamp;
+        }
+        let deepest = self.set_depths(slot, depth);
+        if let Some(parent) = parent_slot {
+            self.insert_child(parent, slot, z);
+        }
+        // A node already inert stays so, reported once.
+        let inert = self.nodes.at(slot).is_some_and(|node| node.inert);
+        if deepest as usize > GROUP_DEPTH && !inert {
+            self.make_inert(slot, Bound::GroupDepth, effects);
+        }
+    }
+
+    /// Gives the node at `slot` depth `depth` and its descendants theirs; returns the deepest.
+    fn set_depths(&mut self, slot: u32, depth: u32) -> u32 {
+        let mut stack = std::mem::take(&mut self.checking.stack);
+        stack.clear();
+        let mut deepest = depth;
+        if let Some(node) = self.nodes.at_mut(slot) {
+            node.depth = depth;
+            stack.push(slot);
+        }
+        while let Some(at) = stack.pop() {
+            let Some(node) = self.nodes.at(at) else {
+                continue;
+            };
+            let child_depth = node.depth.saturating_add(1);
+            let Some(group) = node.kind.group() else {
+                continue;
+            };
+            let children = group.children.len();
+            for index in 0..children {
+                let child = self
+                    .nodes
+                    .at(at)
+                    .and_then(|node| node.kind.group())
+                    .and_then(|group| group.children.get(index).copied());
+                if let Some(child) = child
+                    && let Some(node) = self.nodes.at_mut(child)
+                {
+                    node.depth = child_depth;
+                    deepest = deepest.max(child_depth);
+                    stack.push(child);
+                }
+            }
+        }
+        self.checking.stack = stack;
+        deepest
+    }
+
+    /// Puts `child` among `parent`'s children: at `z`, or, in an ordered group, by its position.
+    fn insert_child(&mut self, parent: u32, child: u32, z: ZOrder) {
+        let Some((mut children, axis)) = self.take_children(parent) else {
+            return;
+        };
+        match axis {
+            Some(axis) => {
+                let lead = self.nodes.at(child).map_or(0.0, |node| node.lead(axis));
+                let at = children.partition_point(|&sibling| self.lead_of(sibling, axis) <= lead);
+                children.insert(at, child);
+            }
+            None => match z {
+                ZOrder::Top => children.push(child),
+                ZOrder::At(at) => children.insert(at.min(children.len()), child),
+            },
+        }
+        self.put_children(parent, children);
+        if let Some(axis) = axis {
+            let length = self.nodes.at(child).map_or(0.0, |node| node.length(axis));
+            if let Some(group) = self
+                .nodes
+                .at_mut(parent)
+                .and_then(|node| node.kind.group_mut())
+            {
+                group.longest = group.longest.max(length);
+            }
+        }
+    }
+
+    /// Takes `child` out of `parent`'s children.
+    fn remove_child(&mut self, parent: u32, child: u32) {
+        let Some((mut children, axis)) = self.take_children(parent) else {
+            return;
+        };
+        children.retain(|&sibling| sibling != child);
+        self.put_children(parent, children);
+        if let Some(axis) = axis {
+            let length = self.nodes.at(child).map_or(0.0, |node| node.length(axis));
+            let longest = self
+                .nodes
+                .at(parent)
+                .and_then(|node| node.kind.group())
+                .map_or(0.0, |group| group.longest);
+            if length >= longest {
+                self.recompute_longest(parent);
+            }
+        }
+    }
+
+    /// Takes a group's children out of it, so that its siblings can be read while they are
+    /// reordered; `put_children` puts them back.
+    fn take_children(&mut self, parent: u32) -> Option<(Vec<u32>, Option<Axis>)> {
+        let group = self.nodes.at_mut(parent)?.kind.group_mut()?;
+        Some((std::mem::take(&mut group.children), group.axis))
+    }
+
+    fn put_children(&mut self, parent: u32, children: Vec<u32>) {
+        if let Some(group) = self
+            .nodes
+            .at_mut(parent)
+            .and_then(|node| node.kind.group_mut())
+        {
+            group.children = children;
+        }
+    }
+
+    fn lead_of(&self, slot: u32, axis: Axis) -> f64 {
+        self.nodes.at(slot).map_or(f64::MAX, |node| node.lead(axis))
+    }
+
+    fn recompute_longest(&mut self, parent: u32) {
+        let Some(group) = self.nodes.at(parent).and_then(|node| node.kind.group()) else {
+            return;
+        };
+        let Some(axis) = group.axis else {
+            return;
+        };
+        let longest = group
+            .children
+            .iter()
+            .filter_map(|&child| self.nodes.at(child))
+            .map(|child| child.length(axis))
+            .fold(0.0, f64::max);
+        if let Some(group) = self
+            .nodes
+            .at_mut(parent)
+            .and_then(|node| node.kind.group_mut())
+        {
+            group.longest = longest;
+        }
+    }
+
+    fn set_position(&mut self, slot: u32, position: yuna_types::Point) {
+        let Some(node) = self.nodes.at_mut(slot) else {
+            return;
+        };
+        let old = node.position;
+        node.position = position;
+        let Some(parent) = node.parent else {
+            return;
+        };
+        let axis = self
+            .nodes
+            .at(parent)
+            .and_then(|node| node.kind.group())
+            .and_then(|group| group.axis);
+        let Some(axis) = axis else {
+            return;
+        };
+        let Some((mut children, _)) = self.take_children(parent) else {
+            return;
+        };
+        let lead = self.lead_of(slot, axis);
+        let old_lead = match axis {
+            Axis::Horizontal => old.x,
+            Axis::Vertical => old.y,
+        };
+        if lead != old_lead
+            && let Some(from) = children.iter().position(|&child| child == slot)
+        {
+            children.remove(from);
+            let to = children.partition_point(|&sibling| self.lead_of(sibling, axis) <= lead);
+            children.insert(to, slot);
+            if to != from {
+                // It passed a neighbour: their order, and so what shows where they overlap,
+                // changed.
+                let stamp = self.next_stamp();
+                if let Some(node) = self.nodes.at_mut(slot) {
+                    node.stamp = stamp;
+                }
+            }
+        }
+        self.put_children(parent, children);
+    }
+
+    fn set_size(&mut self, slot: u32, size: yuna_types::Size) {
+        let Some(node) = self.nodes.at_mut(slot) else {
+            return;
+        };
+        let old = node.size;
+        node.size = size;
+        let Some(parent) = node.parent else {
+            return;
+        };
+        let Some(group) = self
+            .nodes
+            .at_mut(parent)
+            .and_then(|node| node.kind.group_mut())
+        else {
+            return;
+        };
+        let Some(axis) = group.axis else {
+            return;
+        };
+        let (old_length, length) = match axis {
+            Axis::Horizontal => (old.w, size.w),
+            Axis::Vertical => (old.h, size.h),
+        };
+        if length > group.longest {
+            group.longest = length;
+        } else if length < old_length && old_length >= group.longest {
+            self.recompute_longest(parent);
+        }
+    }
+
+    fn set_axis(&mut self, slot: u32, axis: Option<Axis>) {
+        let Some((mut children, old)) = self.take_children(slot) else {
+            return;
+        };
+        if let Some(axis) = axis {
+            children.sort_by(|&a, &b| self.lead_of(a, axis).total_cmp(&self.lead_of(b, axis)));
+        }
+        self.put_children(slot, children);
+        if let Some(group) = self
+            .nodes
+            .at_mut(slot)
+            .and_then(|node| node.kind.group_mut())
+        {
+            group.axis = axis;
+        }
+        self.recompute_longest(slot);
+        if axis != old {
+            // The children's order may have changed: everything inside is drawn again.
+            let stamp = self.next_stamp();
+            if let Some(node) = self.nodes.at_mut(slot) {
+                node.stamp = stamp;
+            }
+        }
+    }
+
+    fn set_opaque(&mut self, slot: u32, rects: &[Rect]) {
+        let Some(drawing) = self
+            .nodes
+            .at_mut(slot)
+            .and_then(|node| node.kind.drawing_mut())
+        else {
+            return;
+        };
+        drawing.opaque.clear();
+        drawing.opaque.extend(
+            rects
+                .iter()
+                .filter(|rect| rect.w > 0.0 && rect.h > 0.0)
+                .copied(),
+        );
+        if drawing.opaque.len() > OPAQUE_RECTS {
+            // The smallest go: less is hidden, never more. Stable, so that equal ones keep their
+            // order.
+            drawing
+                .opaque
+                .sort_by(|a, b| (b.w * b.h).total_cmp(&(a.w * a.h)));
+            drawing.opaque.truncate(OPAQUE_RECTS);
+        }
+    }
+
+    fn set_description(
+        &mut self,
+        slot: u32,
+        description: Option<&yuna_colour::description::Description>,
+        effects: &mut Effects,
+    ) {
+        let old = self
+            .nodes
+            .at_mut(slot)
+            .and_then(|node| node.kind.drawing_mut())
+            .and_then(|drawing| drawing.description.take());
+        // The old one goes first, so that a node that changes the table's only description for a
+        // new one fits in a full table.
+        if let Some(index) = old {
+            self.descriptions.release(index);
+        }
+        let Some(description) = description else {
+            return;
+        };
+        match self.descriptions.intern(description) {
+            Some(index) => {
+                if let Some(drawing) = self
+                    .nodes
+                    .at_mut(slot)
+                    .and_then(|node| node.kind.drawing_mut())
+                {
+                    drawing.description = Some(index);
+                }
+            }
+            None => self.make_inert(slot, Bound::Descriptions, effects),
+        }
+    }
+
+    fn set_buffer(
+        &mut self,
+        slot: u32,
+        buffer: Option<crate::batch::NewBuffer>,
+        generation: u64,
+        damage: &[yuna_types::BufferRect],
+    ) {
+        if !matches!(
+            self.nodes.at(slot).map(|node| &node.kind),
+            Some(Kind::Surface(_))
+        ) {
+            return;
+        }
+        let taken = buffer.map(|buffer| ShownBuffer {
+            slot: self.buffers.take(buffer.id),
+            size: buffer.size,
+        });
+        let Some(Kind::Surface(surface)) = self.nodes.at_mut(slot).map(|node| &mut node.kind)
+        else {
+            return;
+        };
+        let old = std::mem::replace(&mut surface.buffer, taken);
+        let changed = match (old, taken) {
+            (Some(old), Some(new)) if old.size == new.size => {
+                damage_box(damage, new.size.width, new.size.height)
+            }
+            _ => Changed::Whole,
+        };
+        surface.history.push(HistoryStep {
+            from: surface.generation,
+            to: generation,
+            changed,
+        });
+        surface.generation = generation;
+        if let Some(old) = old
+            && let Some(id) = self.buffers.id(old.slot)
+        {
+            self.buffers.end_use(old.slot, id);
+        }
+    }
+
+    fn damage_surface(&mut self, slot: u32, generation: u64, damage: &[yuna_types::BufferRect]) {
+        let Some(Kind::Surface(surface)) = self.nodes.at_mut(slot).map(|node| &mut node.kind)
+        else {
+            return;
+        };
+        let changed = match surface.buffer {
+            Some(buffer) => damage_box(damage, buffer.size.width, buffer.size.height),
+            None => Changed::Whole,
+        };
+        surface.history.push(HistoryStep {
+            from: surface.generation,
+            to: generation,
+            changed,
+        });
+        surface.generation = generation;
+    }
+}
+
+/// Whether `value` is a length: finite and not negative.
+fn is_length(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
+/// Whether `rect` is finite with no negative side.
+fn is_rect(rect: &Rect) -> bool {
+    rect.x.is_finite() && rect.y.is_finite() && is_length(rect.w) && is_length(rect.h)
+}

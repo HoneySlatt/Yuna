@@ -1,0 +1,19 @@
+[package]
+name = "yuna-scene"
+description = "Yuna's retained scene: nodes changed by batches of typed operations, views that latch recycled render lists and find their damage by comparison, with no Wayland or GPU object"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+yuna-colour = { path = "../yuna-colour" }
+yuna-types = { path = "../yuna-types" }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

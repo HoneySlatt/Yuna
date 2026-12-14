@@ -1,0 +1,245 @@
+//! The scene: its nodes, tables and views, and the calls that are neither a batch nor a latch.
+
+use yuna_types::BufferId;
+
+use crate::apply::Checking;
+use crate::latch::LatchScratch;
+use crate::list::RenderList;
+use crate::nodes::{NodeStore, SlotState};
+use crate::tables::{Buffers, Descriptions};
+use crate::view::{PoolSlot, View, ViewConfig};
+use crate::{Effects, NodeId, NodeState, Owner, SceneId, UnknownView, VIEWS, ViewId, ViewRefusal};
+
+/// Yuna's retained scene: a tree of nodes changed by batches, drawn by views that each latch a
+/// render list per frame (the crate's documentation says what it promises).
+#[derive(Debug)]
+pub struct Scene {
+    /// Its name, which every list it latches carries.
+    pub(crate) id: SceneId,
+    pub(crate) nodes: NodeStore,
+    pub(crate) buffers: Buffers,
+    pub(crate) descriptions: Descriptions,
+    pub(crate) views: Vec<ViewSlot>,
+    /// Moves on at every batch that applies: a view latched at the current one has nothing new.
+    pub(crate) revision: u64,
+    /// The last stamp given to a node moved in the tree.
+    pub(crate) stamps: u64,
+    pub(crate) checking: Checking,
+    pub(crate) scratch: LatchScratch,
+}
+
+/// A place for a view: its generation, so that a removed view's id is stale, and the view.
+#[derive(Debug)]
+pub(crate) struct ViewSlot {
+    pub(crate) generation: u32,
+    pub(crate) view: Option<View>,
+}
+
+impl Scene {
+    /// An empty scene, with no node and no view, named `id`: one no other scene of the process
+    /// takes, as the caller counts them. Its lists carry it, so that a list returned to a scene it
+    /// does not come from ends no use there.
+    pub fn new(id: SceneId) -> Scene {
+        Scene {
+            id,
+            nodes: NodeStore::default(),
+            buffers: Buffers::default(),
+            descriptions: Descriptions::default(),
+            views: Vec::new(),
+            revision: 0,
+            stamps: 0,
+            checking: Checking::default(),
+            scratch: LatchScratch::default(),
+        }
+    }
+
+    /// A new id for a node of `owner`, for a batch to create. It is counted against its owner's
+    /// bounds from now until it is destroyed, created or not. Past [`CLIENT_NODES`](crate::CLIENT_NODES),
+    /// the client's [`NODES_PER_CLIENT`](crate::NODES_PER_CLIENT) or [`YUNA_NODES`](crate::YUNA_NODES),
+    /// it is inert for its life: it names no slot, every operation on it is accepted and ignored,
+    /// and its creation is reported in [`Effects::inert`]. Holding nothing, such an id cannot tell
+    /// when it is stale: operations on it are ignored even after it is destroyed.
+    pub fn new_node_id(&mut self, owner: Owner) -> NodeId {
+        self.nodes.hand_out(owner)
+    }
+
+    /// What `node` names now.
+    pub fn node_state(&self, node: NodeId) -> NodeState {
+        if node.slotless_bound().is_some() {
+            return NodeState::Inert;
+        }
+        match self.nodes.slot(node).map(|slot| &slot.state) {
+            Some(SlotState::Handed(_)) => NodeState::Handed,
+            Some(SlotState::Created(created)) if created.inert => NodeState::Inert,
+            Some(SlotState::Created(_)) => NodeState::Live,
+            _ => NodeState::Unknown,
+        }
+    }
+
+    /// The parent of `node`, if it is created and has one.
+    pub fn parent(&self, node: NodeId) -> Option<NodeId> {
+        let parent = self.nodes.node(node)?.parent?;
+        Some(self.nodes.id_at(parent))
+    }
+
+    /// The children of `node`, back to front, if it is a group.
+    pub fn children(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.nodes
+            .node(node)
+            .and_then(|node| node.kind.group())
+            .map(|group| group.children.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .map(|&slot| self.nodes.id_at(slot))
+    }
+
+    /// The ids of `owner` handed out and not destroyed, created or not.
+    pub fn nodes_of(&self, owner: Owner) -> usize {
+        self.nodes.count_of(owner)
+    }
+
+    /// The ids of every client handed out and not destroyed.
+    pub fn client_nodes(&self) -> usize {
+        self.nodes.client_total()
+    }
+
+    /// The uses the scene holds of `buffer`: one while a surface shows it, and one for each entry
+    /// of a list out that draws it.
+    pub fn buffer_uses(&self, buffer: BufferId) -> u32 {
+        self.buffers.uses(buffer)
+    }
+
+    /// The distinct colour descriptions the nodes use, each held once in the scene's table.
+    pub fn descriptions_in_use(&self) -> usize {
+        self.descriptions.len()
+    }
+
+    /// The views of the scene.
+    pub fn view_count(&self) -> usize {
+        self.views.iter().filter(|slot| slot.view.is_some()).count()
+    }
+
+    /// Adds a view. Its first list draws it whole.
+    pub fn add_view(&mut self, config: ViewConfig) -> Result<ViewId, ViewRefusal> {
+        if self.view_count() >= VIEWS {
+            return Err(ViewRefusal::TooManyViews);
+        }
+        if !matches!(
+            self.node_state(config.root),
+            NodeState::Live | NodeState::Inert
+        ) {
+            return Err(ViewRefusal::UnknownRoot);
+        }
+        if !(config.origin.x.is_finite() && config.origin.y.is_finite()) {
+            return Err(ViewRefusal::InvalidOrigin);
+        }
+        // Device coordinates are cut to the device limit from the view's corner: a view past it
+        // would cut entries inside itself (ADR-0193).
+        let side_fits = |side: u32| side > 0 && i64::from(side) <= crate::region::DEVICE_LIMIT;
+        if !(side_fits(config.width) && side_fits(config.height)) {
+            return Err(ViewRefusal::InvalidSize);
+        }
+        if !(1..=crate::FRAMES_IN_FLIGHT).contains(&config.frames_in_flight) {
+            return Err(ViewRefusal::InvalidFramesInFlight);
+        }
+        let slot = match self.views.iter().position(|slot| slot.view.is_none()) {
+            Some(slot) => slot,
+            None => {
+                self.views.push(ViewSlot {
+                    generation: 0,
+                    view: None,
+                });
+                self.views.len() - 1
+            }
+        };
+        let Some(place) = self.views.get_mut(slot) else {
+            return Err(ViewRefusal::TooManyViews);
+        };
+        let id = ViewId {
+            // At most VIEWS places.
+            slot: u32::try_from(slot).unwrap_or(u32::MAX),
+            generation: place.generation,
+        };
+        place.view = Some(View::new(self.id, id, config));
+        Ok(id)
+    }
+
+    /// Removes a view: an output turned off. Its lists at home go; those out stay counted until
+    /// the renderer returns them, which still releases their buffers.
+    pub fn remove_view(&mut self, view: ViewId) -> Result<(), UnknownView> {
+        let place = self.view_place(view).ok_or(UnknownView)?;
+        place.view = None;
+        place.generation = place.generation.wrapping_add(1);
+        Ok(())
+    }
+
+    /// The view `view` names, if any.
+    pub(crate) fn view_place(&mut self, view: ViewId) -> Option<&mut ViewSlot> {
+        self.views
+            .get_mut(view.slot as usize)
+            .filter(|place| place.generation == view.generation && place.view.is_some())
+    }
+
+    /// The configuration of `view`, if it exists.
+    pub fn view_config(&self, view: ViewId) -> Option<&ViewConfig> {
+        let place = self.views.get(view.slot as usize)?;
+        if place.generation != view.generation {
+            return None;
+        }
+        place.view.as_ref().map(|view| &view.config)
+    }
+
+    /// The lists of `view` out with the renderer.
+    pub fn lists_out(&self, view: ViewId) -> Option<usize> {
+        let place = self.views.get(view.slot as usize)?;
+        if place.generation != view.generation {
+            return None;
+        }
+        place.view.as_ref().map(View::lists_out)
+    }
+
+    /// Takes back a list the renderer is done with, once the GPU has read it: each use it held of
+    /// a buffer ends, and every buffer whose last use that was is listed in `effects`. The list
+    /// goes back to its view's pool; if its view was removed, it is dropped. After a GPU reset,
+    /// the renderer returns every list it holds, one call each.
+    ///
+    /// A list of another scene, which carries another [`SceneId`], is dropped and ends no use
+    /// here. A list is returned once: this call takes it.
+    ///
+    /// ```compile_fail
+    /// # use yuna_scene::{Effects, RenderList, Scene};
+    /// fn return_twice(scene: &mut Scene, list: RenderList, effects: &mut Effects) {
+    ///     scene.return_list(list, effects);
+    ///     scene.return_list(list, effects); // `list` was moved: this does not compile.
+    /// }
+    /// ```
+    pub fn return_list(&mut self, list: RenderList, effects: &mut Effects) {
+        effects.clear();
+        if list.data.scene != self.id {
+            return;
+        }
+        // A list of this scene comes back once, since this call takes it: its uses end now.
+        end_uses(&mut self.buffers, &list);
+        let waiting = self
+            .views
+            .get_mut(list.data.view.slot as usize)
+            .filter(|place| place.generation == list.data.view.generation)
+            .and_then(|place| place.view.as_mut())
+            .filter(|view| matches!(view.pool.get(list.data.pool_index), Some(PoolSlot::Out)));
+        if let Some(view) = waiting {
+            view.put_home(list);
+        }
+        self.buffers.flush(effects);
+    }
+}
+
+/// Ends the uses `list`'s entries hold of their buffers.
+fn end_uses(buffers: &mut Buffers, list: &RenderList) {
+    for entry in &list.data.entries {
+        if let (Some(slot), crate::Content::Buffer { buffer, .. }) =
+            (entry.buffer_slot, entry.content)
+        {
+            buffers.end_use(slot, buffer);
+        }
+    }
+}

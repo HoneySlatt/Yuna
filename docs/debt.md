@@ -1183,6 +1183,19 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   gives each fact one owner, at Stage 2a, M2.19's done-when (Smithay removed). Found by the [audit
   of 2026-11-17](audits/2026-11-17-architecture.md).
 
+## The scene
+
+`yuna-scene`, built at M2.7a and not yet wired (M2.8 feeds it and draws it).
+
+- A node is cut to 2³⁰ device pixels from its view's corner before its edges are subtracted
+  ([ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md)),
+  so that no coordinate overflows; a buffer stretched over a wider destination is drawn over the
+  cut one, squeezed. Only a viewport's destination near 2³¹ units can reach it. Paid at Stage 2a,
+  M2.8, by cutting the entry's source with its destination.
+- A fill's opaque region is trusted even when the fill's colour is translucent: the core gives a
+  fill an opaque region only when it is opaque. Kept: the scene trusts every opaque region it is
+  given, a surface's as its client sent it.
+
 ## Dependencies
 
 - `polling`, under calloop, is held at 3.11.0 below the 3.12.0 that `cargo update` takes. In

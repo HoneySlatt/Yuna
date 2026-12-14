@@ -213,6 +213,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0190](0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md) | Accessibility: a session bus beside each seat's, Chromium woken, nothing awake at rest | Accepted; supersedes 0094; superseded in part by 0196 |
 | [0191](0191-accessibilitys-rectangles-units-found-from-the-window-node-right-or-null.md) | Accessibility's rectangles: units found from the window node, right or null | Superseded by 0195 |
 | [0192](0192-accessibilitys-real-programs-gtk-3-in-the-shell-chromium-and-egui-in-a-job-of-their-own.md) | Accessibility's real programs: GTK 3 in the shell, Chromium and egui in a job of their own | Accepted |
+| [0193](0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md) | The scene as built: a group's box clips, ordered groups draw by place, lists name their scene | Accepted |
 | [0195](0195-accessibilitys-rectangles-units-found-from-the-window-node-none-without-its-extents.md) | Accessibility's rectangles: units found from the window node, none without its extents | Accepted; supersedes 0191 |
 | [0196](0196-accessibility-chromium-woken-once-at-its-embedding.md) | Accessibility: Chromium woken once, at its embedding, its root asked | Accepted; supersedes in part 0190 |
 | [0197](0197-accessibilitys-waits-a-node-placed-or-never-placeable.md) | Accessibility's waits: a node placed, or one never placeable | Accepted |

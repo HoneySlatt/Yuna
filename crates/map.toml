@@ -121,6 +121,7 @@ tracing-subscriber = { owner = "yuna" }
 "crates/yuna-process/src/init.rs" = { count = 2 }
 "crates/yuna-process/src/process.rs" = { count = 7 }
 "crates/yuna-process/src/signals.rs" = { count = 3 }
+"crates/yuna-scene/tests/allocations.rs" = { count = 5 }
 "crates/yuna-wlcs/src/abi.rs" = { count = 5 }
 "crates/yuna-wlcs/src/hooks.rs" = { count = 43 }
 

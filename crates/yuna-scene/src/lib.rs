@@ -1,0 +1,157 @@
+//! Yuna's retained scene: a tree of nodes changed by batches of typed operations, drawn by views
+//! that each latch a recycled render list per frame and find its damage by comparing it with
+//! their own record of the last
+//! ([ADR-0133](../../../docs/adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md),
+//! [ADR-0186](../../../docs/adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md)
+//! to [ADR-0189](../../../docs/adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)).
+//!
+//! This crate is level 1 of the crate map
+//! ([ADR-0159](../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)):
+//! it depends on `yuna-types`, `yuna-colour` and `rustc-hash` alone. It holds no Wayland object and
+//! no GPU object: a buffer is a [`BufferId`](yuna_types::BufferId) the core names.
+//!
+//! # The parts
+//!
+//! - [`Scene`]: the nodes, the tables of buffers and colour descriptions, and the views. The
+//!   caller names each scene of its process ([`SceneId`]).
+//! - [`Batch`]: the operations the core applies as one between two latches
+//!   ([`Scene::apply`]). Ids come from [`Scene::new_node_id`] before a batch creates the nodes.
+//! - Nodes, of three kinds: groups, which hold others back to front, optionally ordered along an
+//!   [`Axis`] or snapping their corner to each view's pixels (a window's); surfaces, which show a
+//!   client's buffer; and solid fills. Each has a position relative to its parent, a size, an
+//!   opacity and a clip; surfaces and fills also a corner radius, an opaque region and a colour
+//!   description.
+//! - Views ([`Scene::add_view`], [`ViewConfig`]): a root, a mapping to pixels (origin, [`Scale`]
+//!   in 120ths, output [`Transform`]), frames in flight, final colour steps and a blend target.
+//! - [`Scene::latch`]: a view's frame as a [`RenderList`] of [`Entry`]s, with each entry's damage
+//!   and the view's for each buffer age; [`Scene::return_list`] takes it back.
+//! - [`Effects`]: what a call caused, in a buffer the caller owns: buffers released, nodes made
+//!   inert.
+//!
+//! # What it promises
+//!
+//! - **One batch, one change.** A batch applies whole or not at all: every operation is checked
+//!   against the tree as the earlier ones leave it before any applies. A refused batch changes
+//!   nothing and names its first invalid operation ([`Refusal`]). What the check takes applies to
+//!   every node, inert ones included: creations, destructions, moves in the tree and content
+//!   generations, so that the tree is always the one the batches describe.
+//! - **Damage found by comparison.** No view's damage is recorded when an operation applies: what
+//!   applies records only a surface's own damage, the buffer pixels each content change touched,
+//!   in its upload history (ADR-0133). A node keeps only values, among them when it last moved in
+//!   the tree, a stamp the latch compares, since a change of order changes what shows where nodes
+//!   overlap. Each view keeps its own record of its last list: what each node drew, where, its
+//!   content's generation, and the latest stamp of it and the nodes above it. The latch compares,
+//!   through a slot index, adds each surface's own damage since the record (from its upload
+//!   history, mapped through source, transform and destination), damages the old place of what
+//!   moved or went, and takes away what opaque entries in front hide, clipped by their rounded
+//!   corners; a group below opacity 1 hides nothing. A node's damage is its own entry's and its
+//!   view's: another view never sees it.
+//! - **Damage by buffer age.** A list gives what to draw again into a buffer of each age up to
+//!   [`BUFFER_AGES`]; older is drawn whole, as is a view's first list.
+//! - **Nothing changed, nothing done.** A latch with no batch applied since the view's last
+//!   returns [`Latch::Unchanged`] at once, and one whose walk finds nothing it shows changed
+//!   returns it too.
+//! - **Placement** (ADR-0187). Per view, a group that snaps its corner, a window's, is placed at
+//!   its position summed down the tree in `f64`, snapped once to the view's pixels, halves going
+//!   up (an exact half at a negative position too, where `f64::round` would go down). What lies
+//!   inside it is placed by its edges relative to that corner, so that two subsurfaces side by
+//!   side share their edge, and nothing inside a window changes size while it moves. Culling is
+//!   done in floats and 64-bit integers before a place is cut to 32 bits: a node's destination
+//!   in a list reaches at most 2^30 pixels from the view's top-left pixel, and its opaque region
+//!   and its content's damage are worked out on that destination, where the renderer draws it.
+//! - **A group's box bounds what it holds.** A group's position and size are its box: the walk
+//!   skips a group whose box misses the view whole, and nothing below it is drawn outside it.
+//! - **Ordered groups** (ADR-0189). The children of a group ordered along an axis are kept in
+//!   order of position, re-sorted when one moves; they are drawn in that order, the last in front.
+//!   The latch finds the first that may show by binary search, so a strip costs the logarithm of
+//!   its children plus what it draws.
+//! - **Release in two steps** (ADR-0188). The scene counts each buffer's uses: one by the tree
+//!   while a surface shows it, one by each entry of a list out. A list returned ends its uses;
+//!   a buffer replaced or a node destroyed ends the tree's. Each buffer is listed released once,
+//!   when its last use ends, at the end of the call: a buffer dropped and taken again within one
+//!   batch is not released. A removed view's lists still release their buffers when returned. A
+//!   list carries its scene's [`SceneId`]: returned to another scene, it ends no use there.
+//! - **No more lists out than frames in flight** (ADR-0188). A view with as many lists out as its
+//!   frames in flight does not latch ([`Latch::Busy`]); its pool holds one list more.
+//! - **Uploads.** Each surface keeps the boxes of its last [`UPLOAD_HISTORY`] content changes; an
+//!   entry whose content changed carries them, so that the renderer uploads only what changed
+//!   since the generation its texture holds ([`RenderList::upload`]).
+//! - **Colour descriptions interned** (ADR-0186): equal descriptions share one index of one table,
+//!   counted by the nodes that use them. A list carries the table as it was at its latch; the
+//!   latch copies indices and never compares descriptions.
+//! - **No allocation in a warm latch.** A list's storage, the view's records and the latch's
+//!   scratch keep their capacity: a latch of a scene whose shape and changes it has met before
+//!   allocates nothing. A list's damage, for one, grows until its view knows its
+//!   [`BUFFER_AGES`] ages. Applying a batch may allocate: a new node, a new group's children.
+//!
+//! # Its bounds
+//!
+//! ADR-0188's table, each a constant whose documentation says why its figure:
+//! [`CLIENT_NODES`], [`YUNA_NODES`], [`NODES_PER_CLIENT`], [`GROUP_DEPTH`], [`ENTRIES_PER_LIST`],
+//! [`FRAMES_IN_FLIGHT`] and [`LISTS_PER_VIEW`], [`VIEWS`], [`BUFFER_AGES`], [`DAMAGE_RECTS`],
+//! [`OPAQUE_RECTS`], [`HIDDEN_RECTS`], [`UPLOAD_HISTORY`] and [`DESCRIPTIONS`]. A bound reached is
+//! load: the one node over it is made inert, never drawn, its buffer released at once, its later
+//! operations accepted and ignored but for those that shape the tree (its moves, its destruction,
+//! a child created under it) and its content's generation, which apply as to any node; a view
+//! past its bound is refused; a view with its frames in flight out does not latch; a list past
+//! its bound leaves its bottom entries out; damage past its bound merges; an opaque or hidden
+//! region past its bound keeps its largest rectangles, hiding less, never more.
+//!
+//! # Its failure behaviour
+//!
+//! Bad input never panics: a finite value of any size is placed without overflow. A batch with an
+//! invalid operation is refused whole: an unknown, stale or uncreated node, a cycle, a child under
+//! a node that is not a group, an operation for another kind of node, a value not finite, negative
+//! or out of range, a content generation that does not grow. A latch or a call on an unknown view
+//! returns [`UnknownView`]; a view with a bad configuration is refused ([`ViewRefusal`]). A list
+//! of another scene is dropped and ends no use.
+//!
+//! # What it never does
+//!
+//! It reads no clock, starts no thread, holds no global and no `unsafe` code. It never waits on the
+//! renderer: lists go out and come back by the caller's hand. It never compares colour
+//! descriptions at a latch. It never draws: the renderer reads the lists.
+//!
+//! # Transforms
+//!
+//! A buffer's transform turns its source rectangle onto its surface, and a view's turns its image
+//! into its pixels; an entry's transform is the buffer's, then the view's. On normalised
+//! coordinates `(a, b)`, each from 0 to 1, `a` across and `b` down: `Rotate90` takes `(a, b)` to
+//! `(b, 1 − a)`, a quarter turn counter-clockwise; `Rotate180` to `(1 − a, 1 − b)`; `Rotate270`
+//! to `(1 − b, a)`; `Flipped` to `(1 − a, b)`, and each flipped one flips first, then turns.
+//!
+//! [`Scale`]: yuna_types::Scale
+//! [`Transform`]: yuna_types::Transform
+
+#![forbid(unsafe_code)]
+
+mod apply;
+mod batch;
+mod bounds;
+mod effects;
+mod ids;
+mod latch;
+mod list;
+mod nodes;
+mod refusal;
+mod region;
+mod scene;
+mod tables;
+#[cfg(test)]
+mod tests;
+mod transform;
+mod view;
+
+pub use batch::{Axis, Batch, BufferSize, Colour, NewBuffer, ZOrder};
+pub use bounds::{
+    BUFFER_AGES, CLIENT_NODES, DAMAGE_RECTS, DESCRIPTIONS, ENTRIES_PER_LIST, FRAMES_IN_FLIGHT,
+    GROUP_DEPTH, HIDDEN_RECTS, LISTS_PER_VIEW, NODES_PER_CLIENT, OPAQUE_RECTS, UPLOAD_HISTORY,
+    VIEWS, YUNA_NODES,
+};
+pub use effects::Effects;
+pub use ids::{DescriptionIndex, NodeId, Owner, SceneId, ViewId};
+pub use latch::Latch;
+pub use list::{Content, Damage, Entry, RenderList, Upload};
+pub use refusal::{Bound, Inert, NodeState, Refusal, UnknownView, ViewRefusal};
+pub use scene::Scene;
+pub use view::ViewConfig;

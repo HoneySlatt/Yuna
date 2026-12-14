@@ -1,0 +1,963 @@
+//! The property test against a reference rasteriser (ADR-0133, ADR-0188): over random sequences
+//! of batches at scales 1, 1.25 and 1.5, under each of the eight output transforms, the image a
+//! list draws over an older image, inside the damage the list gives for that image's age, equals
+//! the list drawn whole, for every age the view keeps. When a latch finds nothing changed, a new
+//! view of the same scene draws exactly the last image.
+//!
+//! The runs vary what the scene meets: a small view, or a larger one (160 by 90) whose many
+//! entries pass the 32 rectangles of an age's damage and the 64 of the hidden region; one frame in
+//! flight, or two, with two lists out at once and returned in either order; colour descriptions;
+//! fills that are not wholly opaque; and, near the bounds, a chain of groups down to the depth
+//! bound and a table of descriptions one short of full, so that nodes become inert and the
+//! operations go on acting on them.
+//!
+//! The rasteriser (`common::pixel`) is plain: each pixel composited from black through every
+//! entry, back to front, inside its visible region and rounded corners, blended by its opacity,
+//! its colours scaled by its description; a buffer sampled at the pixel's centre. A surface's
+//! content is a grid of the generations that last changed each of its pixels, so that a commit
+//! changes exactly what its damage says, as Wayland's damage promises; its colour comes from that
+//! generation. Every surface's content is opaque, and a fill not wholly opaque is given no opaque
+//! region, as the core does: an opaque region tells the truth wherever it is set.
+//!
+//! The test prints how often the runs reached each of these.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestCaseError, TestRunner};
+use yuna_scene::{
+    Axis, Batch, BufferSize, Colour, Content, DAMAGE_RECTS, DESCRIPTIONS, Damage, Effects,
+    GROUP_DEPTH, Latch, NewBuffer, NodeId, Owner, RenderList, Scene, SceneId, ViewConfig, ViewId,
+    ZOrder,
+};
+use yuna_types::{
+    BufferId, BufferRect, BufferSourceRect, ClientId, FrameId, Point, Rect, Size, Transform,
+};
+
+use crate::common::{self, Content2d, Image};
+
+/// An operation as drawn: numbers the interpreter turns into a valid operation on what exists.
+#[derive(Debug, Clone)]
+enum Raw {
+    Group {
+        parent: u8,
+        z: u8,
+        snaps: bool,
+    },
+    Surface {
+        parent: u8,
+        z: u8,
+    },
+    Fill {
+        parent: u8,
+        z: u8,
+        colour: u8,
+    },
+    Destroy {
+        pick: u8,
+    },
+    Move {
+        pick: u8,
+        parent: u8,
+        z: u8,
+    },
+    Position {
+        pick: u8,
+        x: i16,
+        y: i16,
+    },
+    Size {
+        pick: u8,
+        w: u8,
+        h: u8,
+    },
+    Opacity {
+        pick: u8,
+        level: u8,
+    },
+    Opaque {
+        pick: u8,
+        shape: u8,
+    },
+    Radius {
+        pick: u8,
+        radius: u8,
+    },
+    Clip {
+        pick: u8,
+        clip: Option<(u8, u8, u8, u8)>,
+    },
+    Buffer {
+        pick: u8,
+        size: u8,
+        none: bool,
+        damage: Vec<(u8, u8, u8, u8)>,
+    },
+    Damage {
+        pick: u8,
+        damage: Vec<(u8, u8, u8, u8)>,
+    },
+    Source {
+        pick: u8,
+        source: Option<(u8, u8, u8, u8)>,
+    },
+    BufferTransform {
+        pick: u8,
+        transform: u8,
+    },
+    Axis {
+        pick: u8,
+        axis: u8,
+    },
+    Snaps {
+        pick: u8,
+        snaps: bool,
+    },
+    Colour {
+        pick: u8,
+        colour: u8,
+    },
+    Description {
+        pick: u8,
+        which: Option<u8>,
+    },
+    /// Fills side by side across the view, under the root: many entries, many opaque pieces.
+    Tiles {
+        count: u8,
+        shape: u8,
+        colour: u8,
+        radius: u8,
+    },
+}
+
+fn rect4() -> impl Strategy<Value = (u8, u8, u8, u8)> {
+    (any::<u8>(), any::<u8>(), any::<u8>(), any::<u8>())
+}
+
+fn raw() -> impl Strategy<Value = Raw> {
+    prop_oneof![
+        3 => (any::<u8>(), any::<u8>(), any::<bool>())
+            .prop_map(|(parent, z, snaps)| Raw::Group { parent, z, snaps }),
+        3 => (any::<u8>(), any::<u8>()).prop_map(|(parent, z)| Raw::Surface { parent, z }),
+        2 => (any::<u8>(), any::<u8>(), any::<u8>())
+            .prop_map(|(parent, z, colour)| Raw::Fill { parent, z, colour }),
+        1 => any::<u8>().prop_map(|pick| Raw::Destroy { pick }),
+        3 => (any::<u8>(), any::<u8>(), any::<u8>())
+            .prop_map(|(pick, parent, z)| Raw::Move { pick, parent, z }),
+        5 => (any::<u8>(), -96i16..320, -96i16..256)
+            .prop_map(|(pick, x, y)| Raw::Position { pick, x, y }),
+        4 => (any::<u8>(), 0u8..=96, 0u8..=96).prop_map(|(pick, w, h)| Raw::Size { pick, w, h }),
+        3 => (any::<u8>(), any::<u8>()).prop_map(|(pick, level)| Raw::Opacity { pick, level }),
+        3 => (any::<u8>(), any::<u8>()).prop_map(|(pick, shape)| Raw::Opaque { pick, shape }),
+        1 => (any::<u8>(), any::<u8>()).prop_map(|(pick, radius)| Raw::Radius { pick, radius }),
+        1 => (any::<u8>(), proptest::option::of(rect4()))
+            .prop_map(|(pick, clip)| Raw::Clip { pick, clip }),
+        5 => (any::<u8>(), any::<u8>(), proptest::bool::weighted(0.15),
+              proptest::collection::vec(rect4(), 0..3))
+            .prop_map(|(pick, size, none, damage)| Raw::Buffer { pick, size, none, damage }),
+        4 => (any::<u8>(), proptest::collection::vec(rect4(), 0..3))
+            .prop_map(|(pick, damage)| Raw::Damage { pick, damage }),
+        1 => (any::<u8>(), proptest::option::of(rect4()))
+            .prop_map(|(pick, source)| Raw::Source { pick, source }),
+        1 => (any::<u8>(), any::<u8>())
+            .prop_map(|(pick, transform)| Raw::BufferTransform { pick, transform }),
+        1 => (any::<u8>(), any::<u8>()).prop_map(|(pick, axis)| Raw::Axis { pick, axis }),
+        1 => (any::<u8>(), any::<bool>()).prop_map(|(pick, snaps)| Raw::Snaps { pick, snaps }),
+        2 => (any::<u8>(), any::<u8>()).prop_map(|(pick, colour)| Raw::Colour { pick, colour }),
+        2 => (any::<u8>(), proptest::option::weighted(0.8, any::<u8>()))
+            .prop_map(|(pick, which)| Raw::Description { pick, which }),
+        2 => (any::<u8>(), any::<u8>(), any::<u8>(), any::<u8>())
+            .prop_map(|(count, shape, colour, radius)| Raw::Tiles { count, shape, colour, radius }),
+    ]
+}
+
+/// A run's setting: the view's scale, transform, origin, size and frames in flight, and where the
+/// scene starts.
+#[derive(Debug, Clone)]
+struct Setting {
+    scale: u16,
+    transform: u8,
+    origin: (i8, i8),
+    /// 160 by 90 pixels rather than 28 by 20.
+    large: bool,
+    frames_in_flight: u8,
+    near_the_bounds: bool,
+}
+
+fn setting() -> impl Strategy<Value = Setting> {
+    (
+        prop_oneof![Just(120u16), Just(150), Just(180)],
+        0u8..8,
+        (any::<i8>(), any::<i8>()),
+        proptest::bool::weighted(0.25),
+        1u8..=2,
+        proptest::bool::weighted(0.5),
+    )
+        .prop_map(
+            |(scale, transform, origin, large, frames_in_flight, near_the_bounds)| Setting {
+                scale,
+                transform,
+                origin,
+                large,
+                frames_in_flight,
+                near_the_bounds,
+            },
+        )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KindOf {
+    Group,
+    Surface,
+    Fill,
+}
+
+#[derive(Debug, Clone)]
+struct ModelNode {
+    id: NodeId,
+    kind: KindOf,
+    parent: Option<NodeId>,
+    size: (f64, f64),
+    /// A fill whose colour is not wholly opaque: the core gives it no opaque region.
+    translucent: bool,
+}
+
+/// The test's side: the scene, what it holds, and each surface's content.
+struct Run {
+    scene: Scene,
+    batch: Batch,
+    effects: Effects,
+    view: ViewId,
+    config: ViewConfig,
+    nodes: Vec<ModelNode>,
+    contents: HashMap<NodeId, Content2d>,
+    buffers: HashMap<NodeId, (u32, u32)>,
+    sources: HashMap<NodeId, BufferSourceRect>,
+    generations: HashMap<NodeId, u64>,
+    keys: HashMap<NodeId, u64>,
+    next_key: u64,
+    next_buffer: u64,
+    /// The images of the last lists, oldest first, whole.
+    images: Vec<Image>,
+    frame: u64,
+    /// The lists out: at most one between two latches, with two frames in flight.
+    out: Vec<RenderList>,
+    /// What positions and sizes are multiplied by, so that they cover the view.
+    spread: f64,
+    reach: Reach,
+}
+
+/// How often the runs reached what they are for, summed over them.
+#[derive(Debug, Default)]
+struct Reach {
+    runs: usize,
+    large: usize,
+    two_in_flight: usize,
+    near_the_bounds: usize,
+    lists_checked: usize,
+    /// A list returned while a newer one stays out.
+    returned_out_of_order: usize,
+    /// An age's damage at its bound, 32 rectangles: past it, the scene merges.
+    ages_at_their_bound: usize,
+    entries_with_a_description: usize,
+    translucent_fills_drawn: usize,
+    made_inert: usize,
+    tiles: usize,
+}
+
+impl Reach {
+    fn add(&mut self, other: &Reach) {
+        self.runs += other.runs;
+        self.large += other.large;
+        self.two_in_flight += other.two_in_flight;
+        self.near_the_bounds += other.near_the_bounds;
+        self.lists_checked += other.lists_checked;
+        self.returned_out_of_order += other.returned_out_of_order;
+        self.ages_at_their_bound += other.ages_at_their_bound;
+        self.entries_with_a_description += other.entries_with_a_description;
+        self.translucent_fills_drawn += other.translucent_fills_drawn;
+        self.made_inert += other.made_inert;
+        self.tiles += other.tiles;
+    }
+}
+
+const SMALL: (u32, u32) = (28, 20);
+const LARGE: (u32, u32) = (160, 90);
+const SIZES: [(u32, u32); 4] = [(8, 6), (16, 12), (5, 7), (12, 12)];
+/// The fills' colours: three opaque, two not.
+const PALETTE: [Colour; 5] = [
+    Colour {
+        red: 0.9,
+        green: 0.2,
+        blue: 0.1,
+        alpha: 1.0,
+    },
+    Colour {
+        red: 0.1,
+        green: 0.8,
+        blue: 0.3,
+        alpha: 1.0,
+    },
+    Colour {
+        red: 0.2,
+        green: 0.3,
+        blue: 0.9,
+        alpha: 1.0,
+    },
+    Colour {
+        red: 0.7,
+        green: 0.7,
+        blue: 0.1,
+        alpha: 0.5,
+    },
+    Colour {
+        red: 0.1,
+        green: 0.6,
+        blue: 0.9,
+        alpha: 0.25,
+    },
+];
+
+/// The colour descriptions a run sets: four, each scaling colours its own way.
+fn description(which: u8) -> yuna_colour::description::Description {
+    common::description(200 + 200 * u32::from(which % 4))
+}
+
+impl Run {
+    fn new(setting: &Setting) -> Run {
+        let mut scene = Scene::new(SceneId(1));
+        let mut batch = Batch::new();
+        let mut effects = Effects::new();
+        let root = scene.new_node_id(Owner::Yuna);
+        batch.create_group(root, None, ZOrder::Top);
+        batch.set_size(root, Size { w: 400.0, h: 400.0 });
+        batch.set_position(root, Point { x: -8.0, y: -8.0 });
+        let mut nodes = vec![ModelNode {
+            id: root,
+            kind: KindOf::Group,
+            parent: None,
+            size: (400.0, 400.0),
+            translucent: false,
+        }];
+        if setting.near_the_bounds {
+            // A chain of groups the root's size, its last two levels short of the depth bound: a
+            // child of it is drawn, a great-grandchild inert. Only the last is the run's to use.
+            let mut parent = root;
+            for _ in 0..GROUP_DEPTH - 2 {
+                let group = scene.new_node_id(Owner::Yuna);
+                batch.create_group(group, Some(parent), ZOrder::Top);
+                batch.set_size(group, Size { w: 400.0, h: 400.0 });
+                parent = group;
+            }
+            nodes.push(ModelNode {
+                id: parent,
+                kind: KindOf::Group,
+                parent: None,
+                size: (400.0, 400.0),
+                translucent: false,
+            });
+            // The descriptions' table two short of full, by fills that draw nothing: the run's
+            // third distinct description makes its node inert.
+            for index in 0..DESCRIPTIONS as u32 - 2 {
+                let fill = scene.new_node_id(Owner::Yuna);
+                batch.create_fill(fill, Some(root), ZOrder::At(0));
+                batch.set_description(fill, Some(&common::description(10_000 + index)));
+            }
+        }
+        scene
+            .apply(&batch, &mut effects)
+            .expect("the start applies");
+        batch.clear();
+        let (width, height) = if setting.large { LARGE } else { SMALL };
+        let mut config = common::config(root, width, height, setting.scale);
+        config.transform = Transform::ALL[usize::from(setting.transform) % 8];
+        config.origin = Point {
+            x: f64::from(setting.origin.0) / 16.0,
+            y: f64::from(setting.origin.1) / 16.0,
+        };
+        config.frames_in_flight = setting.frames_in_flight;
+        let view = scene.add_view(config).expect("a view");
+        let reach = Reach {
+            runs: 1,
+            large: usize::from(setting.large),
+            two_in_flight: usize::from(setting.frames_in_flight == 2),
+            near_the_bounds: usize::from(setting.near_the_bounds),
+            ..Reach::default()
+        };
+        Run {
+            scene,
+            batch,
+            effects,
+            view,
+            config,
+            nodes,
+            contents: HashMap::new(),
+            buffers: HashMap::new(),
+            sources: HashMap::new(),
+            generations: HashMap::new(),
+            keys: HashMap::new(),
+            next_key: 1,
+            next_buffer: 1,
+            images: Vec::new(),
+            frame: 0,
+            out: Vec::new(),
+            spread: if setting.large { 4.0 } else { 1.0 },
+            reach,
+        }
+    }
+
+    /// The view's image, before its transform, in logical units.
+    fn logical_view(&self) -> (f64, f64) {
+        let (width, height) = (f64::from(self.config.width), f64::from(self.config.height));
+        let scale = self.config.scale.get();
+        if self.config.transform.swaps_axes() {
+            (height / scale, width / scale)
+        } else {
+            (width / scale, height / scale)
+        }
+    }
+
+    fn pick(&self, pick: u8, kinds: &[KindOf], skip_root: bool) -> Option<usize> {
+        let candidates: Vec<usize> = (usize::from(skip_root)..self.nodes.len())
+            .filter(|&index| kinds.contains(&self.nodes[index].kind))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        Some(candidates[usize::from(pick) % candidates.len()])
+    }
+
+    fn index_of(&self, id: NodeId) -> Option<usize> {
+        self.nodes.iter().position(|node| node.id == id)
+    }
+
+    fn is_below(&self, node: NodeId, top: NodeId) -> bool {
+        let mut current = Some(node);
+        while let Some(at) = current {
+            if at == top {
+                return true;
+            }
+            current = self.index_of(at).and_then(|index| self.nodes[index].parent);
+        }
+        false
+    }
+
+    fn create(&mut self, parent: u8, z: u8, kind: KindOf) -> NodeId {
+        let parent = self
+            .pick(parent, &[KindOf::Group], false)
+            .map(|index| self.nodes[index].id);
+        let place = Rect::new(10.0, 9.5, 10.0, 8.0);
+        self.create_at(parent, ZOrder::At(usize::from(z % 4)), kind, place)
+    }
+
+    /// Writes a node of `kind` created under `parent` at `place`.
+    fn create_at(
+        &mut self,
+        parent: Option<NodeId>,
+        z: ZOrder,
+        kind: KindOf,
+        place: Rect,
+    ) -> NodeId {
+        let id = self.scene.new_node_id(Owner::Client(ClientId(1)));
+        match kind {
+            KindOf::Group => self.batch.create_group(id, parent, z),
+            KindOf::Surface => self.batch.create_surface(id, parent, z),
+            KindOf::Fill => self.batch.create_fill(id, parent, z),
+        }
+        self.batch.set_size(id, place.size());
+        self.batch.set_position(
+            id,
+            Point {
+                x: place.x,
+                y: place.y,
+            },
+        );
+        self.nodes.push(ModelNode {
+            id,
+            kind,
+            parent,
+            size: (place.w, place.h),
+            translucent: false,
+        });
+        id
+    }
+
+    /// Sets the fill at `index` to the palette's colour `colour`. A colour not wholly opaque
+    /// takes the fill's opaque region away, as the core would.
+    fn paint(&mut self, index: usize, colour: u8) {
+        let colour = PALETTE[usize::from(colour) % PALETTE.len()];
+        let id = self.nodes[index].id;
+        self.batch.set_colour(id, colour);
+        let translucent = colour.alpha < 1.0;
+        if translucent {
+            self.batch.set_opaque_region(id, &[]);
+        }
+        self.nodes[index].translucent = translucent;
+    }
+
+    fn interpret(&mut self, raw: &Raw) {
+        match *raw {
+            Raw::Group { parent, z, snaps } => {
+                let id = self.create(parent, z, KindOf::Group);
+                self.batch.set_snaps_corner(id, snaps);
+            }
+            Raw::Surface { parent, z } => {
+                // Most surfaces come with a buffer, as a client's first commit brings one.
+                self.create(parent, z, KindOf::Surface);
+                if z % 4 != 0 {
+                    self.attach(self.nodes.len() - 1, z / 4, false, &[]);
+                }
+            }
+            Raw::Fill { parent, z, colour } => {
+                self.create(parent, z, KindOf::Fill);
+                self.paint(self.nodes.len() - 1, colour);
+            }
+            Raw::Destroy { pick } => {
+                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
+                let Some(index) = self.pick(pick, &all, true) else {
+                    return;
+                };
+                let id = self.nodes[index].id;
+                self.batch.destroy(id);
+                let gone: Vec<NodeId> = self
+                    .nodes
+                    .iter()
+                    .filter(|node| self.is_below(node.id, id))
+                    .map(|node| node.id)
+                    .collect();
+                self.nodes.retain(|node| !gone.contains(&node.id));
+                for node in gone {
+                    self.contents.remove(&node);
+                    self.buffers.remove(&node);
+                    self.sources.remove(&node);
+                }
+            }
+            Raw::Move { pick, parent, z } => {
+                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
+                let (Some(index), Some(parent)) = (
+                    self.pick(pick, &all, true),
+                    self.pick(parent, &[KindOf::Group], false),
+                ) else {
+                    return;
+                };
+                let (id, parent) = (self.nodes[index].id, self.nodes[parent].id);
+                if self.is_below(parent, id) {
+                    return;
+                }
+                self.batch
+                    .move_node(id, Some(parent), ZOrder::At(usize::from(z % 5)));
+                self.nodes[index].parent = Some(parent);
+            }
+            Raw::Position { pick, x, y } => {
+                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
+                if let Some(index) = self.pick(pick, &all, true) {
+                    let position = Point {
+                        x: f64::from(x) / 8.0 * self.spread,
+                        y: f64::from(y) / 8.0 * self.spread,
+                    };
+                    self.batch.set_position(self.nodes[index].id, position);
+                }
+            }
+            Raw::Size { pick, w, h } => {
+                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
+                if let Some(index) = self.pick(pick, &all, true) {
+                    let grow = (self.spread / 2.0).max(1.0);
+                    let size = (f64::from(w) / 4.0 * grow, f64::from(h) / 4.0 * grow);
+                    self.batch.set_size(
+                        self.nodes[index].id,
+                        Size {
+                            w: size.0,
+                            h: size.1,
+                        },
+                    );
+                    self.nodes[index].size = size;
+                }
+            }
+            Raw::Opacity { pick, level } => {
+                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
+                if let Some(index) = self.pick(pick, &all, true) {
+                    let opacity = [0.0, 0.25, 0.5, 1.0, 1.0, 1.0][usize::from(level) % 6];
+                    self.batch.set_opacity(self.nodes[index].id, opacity);
+                }
+            }
+            Raw::Opaque { pick, shape } => {
+                let Some(index) = self.pick(pick, &[KindOf::Surface, KindOf::Fill], false) else {
+                    return;
+                };
+                let (w, h) = self.nodes[index].size;
+                let rects: Vec<Rect> = match shape % 4 {
+                    _ if self.nodes[index].translucent => Vec::new(),
+                    0 => Vec::new(),
+                    1 => vec![Rect::new(0.0, 0.0, w, h)],
+                    2 => vec![Rect::new(0.0, 0.0, w / 2.0, h)],
+                    _ => vec![
+                        Rect::new(0.0, 0.0, w, h / 3.0),
+                        Rect::new(w / 4.0, h / 2.0, w / 2.0, h / 2.0),
+                    ],
+                };
+                self.batch.set_opaque_region(self.nodes[index].id, &rects);
+            }
+            Raw::Radius { pick, radius } => {
+                if let Some(index) = self.pick(pick, &[KindOf::Surface, KindOf::Fill], false) {
+                    let radius = [0.0, 1.5, 3.0, 10.0][usize::from(radius) % 4];
+                    self.batch.set_corner_radius(self.nodes[index].id, radius);
+                }
+            }
+            Raw::Clip { pick, clip } => {
+                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
+                if let Some(index) = self.pick(pick, &all, true) {
+                    let clip = clip.map(|(x, y, w, h)| {
+                        Rect::new(
+                            f64::from(x % 64) / 8.0 - 2.0,
+                            f64::from(y % 64) / 8.0 - 2.0,
+                            f64::from(w % 96) / 4.0,
+                            f64::from(h % 96) / 4.0,
+                        )
+                    });
+                    self.batch.set_clip(self.nodes[index].id, clip);
+                }
+            }
+            Raw::Buffer {
+                pick,
+                size,
+                none,
+                ref damage,
+            } => {
+                if let Some(index) = self.pick(pick, &[KindOf::Surface], false) {
+                    self.attach(index, size, none, damage);
+                }
+            }
+            Raw::Damage { pick, ref damage } => {
+                let Some(index) = self.pick(pick, &[KindOf::Surface], false) else {
+                    return;
+                };
+                let id = self.nodes[index].id;
+                let generation = self.next_generation(id);
+                let rects = buffer_rects(damage);
+                self.batch.damage_surface(id, generation, &rects);
+                if let Some(content) = self.contents.get_mut(&id) {
+                    for rect in rects {
+                        content.damage(rect, generation);
+                    }
+                }
+            }
+            Raw::Source { pick, source } => {
+                let Some(index) = self.pick(pick, &[KindOf::Surface], false) else {
+                    return;
+                };
+                let id = self.nodes[index].id;
+                let Some(&(width, height)) = self.buffers.get(&id) else {
+                    return;
+                };
+                let source = source.map(|(x, y, w, h)| {
+                    let x = f64::from(u32::from(x) % (width * 4)) / 4.0;
+                    let y = f64::from(u32::from(y) % (height * 4)) / 4.0;
+                    let w = (f64::from(w % 64) / 4.0 + 0.25).min(f64::from(width) - x);
+                    let h = (f64::from(h % 64) / 4.0 + 0.25).min(f64::from(height) - y);
+                    BufferSourceRect { x, y, w, h }
+                });
+                let source = source.filter(|source| source.w > 0.0 && source.h > 0.0);
+                self.batch.set_source(id, source);
+                match source {
+                    Some(source) => self.sources.insert(id, source),
+                    None => self.sources.remove(&id),
+                };
+            }
+            Raw::BufferTransform { pick, transform } => {
+                if let Some(index) = self.pick(pick, &[KindOf::Surface], false) {
+                    self.batch.set_buffer_transform(
+                        self.nodes[index].id,
+                        Transform::ALL[usize::from(transform) % 8],
+                    );
+                }
+            }
+            Raw::Axis { pick, axis } => {
+                if let Some(index) = self.pick(pick, &[KindOf::Group], false) {
+                    let axis =
+                        [None, Some(Axis::Horizontal), Some(Axis::Vertical)][usize::from(axis) % 3];
+                    self.batch.set_axis(self.nodes[index].id, axis);
+                }
+            }
+            Raw::Snaps { pick, snaps } => {
+                if let Some(index) = self.pick(pick, &[KindOf::Group], false) {
+                    self.batch.set_snaps_corner(self.nodes[index].id, snaps);
+                }
+            }
+            Raw::Colour { pick, colour } => {
+                if let Some(index) = self.pick(pick, &[KindOf::Fill], false) {
+                    self.paint(index, colour);
+                }
+            }
+            Raw::Description { pick, which } => {
+                if let Some(index) = self.pick(pick, &[KindOf::Surface, KindOf::Fill], false) {
+                    let description = which.map(description);
+                    self.batch
+                        .set_description(self.nodes[index].id, description.as_ref());
+                }
+            }
+            Raw::Tiles {
+                count,
+                shape,
+                colour,
+                radius,
+            } => self.tiles(count, shape, colour, radius),
+        }
+    }
+
+    /// Writes fills under the root in rows across the view, each with an opaque region of one or
+    /// two rectangles, or none, and perhaps rounded corners: up to four opaque pieces each. The
+    /// small view takes 4 to 12, in rows of four; the large one 8 to 24, in rows of six, so that
+    /// a few such batches pass the hidden region's 64 rectangles.
+    fn tiles(&mut self, count: u8, shape: u8, colour: u8, radius: u8) {
+        let root = self.nodes[0].id;
+        let (width, height) = self.logical_view();
+        let (columns, rows, count) = if self.spread > 1.0 {
+            (6, 4, usize::from(count % 17) + 8)
+        } else {
+            (4, 3, usize::from(count % 9) + 4)
+        };
+        let (step_x, step_y) = (width / columns as f64, height / rows as f64);
+        let radius = [0.0, 1.5, 3.0][usize::from(radius) % 3];
+        for tile in 0..count {
+            // The root lies at (-8, -8): tiles start at the view's corner, a fraction in.
+            let place = Rect::new(
+                8.0 + (tile % columns) as f64 * step_x + 0.25,
+                8.0 + (tile / columns) as f64 * step_y + 0.5,
+                step_x * 0.8,
+                step_y * 0.8,
+            );
+            let id = self.create_at(Some(root), ZOrder::Top, KindOf::Fill, place);
+            let index = self.nodes.len() - 1;
+            self.paint(index, colour.wrapping_add(tile as u8));
+            if radius > 0.0 {
+                self.batch.set_corner_radius(id, radius);
+            }
+            if !self.nodes[index].translucent {
+                let (w, h) = (place.w, place.h);
+                let rects = match shape % 3 {
+                    0 => vec![Rect::new(0.0, 0.0, w, h)],
+                    1 => vec![
+                        Rect::new(0.0, 0.0, w, h / 3.0),
+                        Rect::new(w / 4.0, h / 2.0, w / 2.0, h / 2.0),
+                    ],
+                    _ => Vec::new(),
+                };
+                self.batch.set_opaque_region(id, &rects);
+            }
+            self.reach.tiles += 1;
+        }
+    }
+
+    /// Sets a buffer, or none, on the surface at `index`, with `damage`.
+    fn attach(&mut self, index: usize, size: u8, none: bool, damage: &[(u8, u8, u8, u8)]) {
+        let id = self.nodes[index].id;
+        let generation = self.next_generation(id);
+        let rects = buffer_rects(damage);
+        if none {
+            self.batch.set_buffer(id, None, generation, &rects);
+            self.buffers.remove(&id);
+            self.contents.remove(&id);
+            return;
+        }
+        let (width, height) = SIZES[usize::from(size) % SIZES.len()];
+        let buffer = NewBuffer {
+            id: BufferId(self.next_buffer),
+            size: BufferSize { width, height },
+        };
+        self.next_buffer += 1;
+        self.batch.set_buffer(id, Some(buffer), generation, &rects);
+        let key = self.key_of(id);
+        let same_size = self.buffers.get(&id) == Some(&(width, height));
+        if same_size && let Some(content) = self.contents.get_mut(&id) {
+            for rect in rects {
+                content.damage(rect, generation);
+            }
+        } else {
+            self.contents
+                .insert(id, Content2d::new(key, width, height, generation));
+        }
+        self.buffers.insert(id, (width, height));
+        // A source must lie inside the buffer: the core's protocol checks see to it.
+        if let Some(source) = self.sources.get(&id)
+            && (source.x + source.w > f64::from(width) || source.y + source.h > f64::from(height))
+        {
+            self.batch.set_source(id, None);
+            self.sources.remove(&id);
+        }
+    }
+
+    fn next_generation(&mut self, id: NodeId) -> u64 {
+        let generation = self.generations.entry(id).or_insert(0);
+        *generation += 1;
+        *generation
+    }
+
+    fn key_of(&mut self, id: NodeId) -> u64 {
+        if let Some(&key) = self.keys.get(&id) {
+            return key;
+        }
+        let key = self.next_key;
+        self.next_key += 1;
+        self.keys.insert(id, key);
+        key
+    }
+
+    /// Applies one batch, latches and checks the list against the rasteriser. With two frames in
+    /// flight, one list stays out between two latches: once the latch makes two, the newer is
+    /// returned if `newer_first`, out of order, or else the older.
+    fn step(&mut self, raws: &[Raw], newer_first: bool) -> Result<(), TestCaseError> {
+        self.batch.clear();
+        for raw in raws {
+            self.interpret(raw);
+        }
+        let applied = self.scene.apply(&self.batch, &mut self.effects);
+        prop_assert!(applied.is_ok(), "a valid batch was refused: {applied:?}");
+        self.reach.made_inert += self.effects.inert().len();
+        self.frame += 1;
+        match self
+            .scene
+            .latch(self.view, FrameId(self.frame), &mut self.effects)
+        {
+            Ok(Latch::List(list)) => {
+                self.check(&list)?;
+                self.out.push(list);
+                if self.out.len() >= usize::from(self.config.frames_in_flight) {
+                    let newest = self.out.len() - 1;
+                    let index = if newer_first { newest } else { 0 };
+                    if index != 0 {
+                        self.reach.returned_out_of_order += 1;
+                    }
+                    let list = self.out.remove(index);
+                    self.scene.return_list(list, &mut self.effects);
+                }
+            }
+            Ok(Latch::Unchanged) => {
+                // A new view of the same scene draws exactly the last image.
+                let fresh = self.scene.add_view(self.config).expect("room for a view");
+                let list = common::latch(&mut self.scene, fresh, 0);
+                let now = common::draw_whole(&list, &self.contents);
+                prop_assert!(
+                    self.images.last() == Some(&now),
+                    "a latch found nothing changed, but the scene shows something else"
+                );
+                self.scene.return_list(list, &mut self.effects);
+                self.scene.remove_view(fresh).expect("the new view");
+            }
+            other => {
+                return Err(TestCaseError::fail(format!(
+                    "a view with fewer lists out than its frames in flight latched {other:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks `list` against the rasteriser: for every age it knows, the image of that age
+    /// redrawn inside its damage is the list drawn whole.
+    fn check(&mut self, list: &RenderList) -> Result<(), TestCaseError> {
+        self.count(list);
+        let whole = common::draw_whole(list, &self.contents);
+        for entry in list.entries() {
+            if let Some(damage) = entry.damage {
+                prop_assert!(
+                    inside(&damage, &entry.visible),
+                    "an entry's damage {damage:?} passes its visible region {:?}",
+                    entry.visible
+                );
+            }
+        }
+        for age in 1..=yuna_scene::BUFFER_AGES {
+            let Damage::Rects(rects) = list.damage(age) else {
+                continue;
+            };
+            prop_assert!(
+                age <= self.images.len(),
+                "age {age} known after {} images",
+                self.images.len()
+            );
+            if rects.len() == DAMAGE_RECTS {
+                self.reach.ages_at_their_bound += 1;
+            }
+            let older = &self.images[self.images.len() - age];
+            if let Some(first) = common::redrawn_differs(&whole, older, rects, list.size().0) {
+                return Err(TestCaseError::fail(format!(
+                    "age {age}: the image redrawn inside {rects:?} differs from the whole first \
+                     at pixel {first:?}"
+                )));
+            }
+        }
+        self.images.push(whole);
+        if self.images.len() > yuna_scene::BUFFER_AGES + 1 {
+            self.images.remove(0);
+        }
+        Ok(())
+    }
+
+    /// Counts what `list` reaches.
+    fn count(&mut self, list: &RenderList) {
+        let reach = &mut self.reach;
+        reach.lists_checked += 1;
+        let entries = list.entries();
+        reach.entries_with_a_description += entries
+            .iter()
+            .filter(|entry| entry.description.is_some())
+            .count();
+        reach.translucent_fills_drawn += entries
+            .iter()
+            .filter(|entry| matches!(entry.content, Content::Fill(colour) if colour.alpha < 1.0))
+            .count();
+    }
+}
+
+fn buffer_rects(damage: &[(u8, u8, u8, u8)]) -> Vec<BufferRect> {
+    damage
+        .iter()
+        .map(|&(x, y, w, h)| BufferRect {
+            x: u32::from(x % 20),
+            y: u32::from(y % 16),
+            width: u32::from(w % 10),
+            height: u32::from(h % 10),
+        })
+        .collect()
+}
+
+fn inside(inner: &yuna_types::PixelRect, outer: &yuna_types::PixelRect) -> bool {
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.x + inner.width <= outer.x + outer.width
+        && inner.y + inner.height <= outer.y + outer.height
+}
+
+#[test]
+fn a_frame_redrawn_inside_its_damage_equals_the_frame_drawn_whole_at_every_age() {
+    let cases = common::cases(256);
+    let mut runner = TestRunner::new(Config {
+        cases,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let strategy = (
+        setting(),
+        proptest::collection::vec(
+            (
+                proptest::collection::vec(raw(), 1..8),
+                proptest::bool::weighted(0.5),
+            ),
+            1..28,
+        ),
+    );
+    let reach = RefCell::new(Reach::default());
+    runner
+        .run(&strategy, |(setting, batches)| {
+            let mut run = Run::new(&setting);
+            let checked = batches
+                .iter()
+                .try_for_each(|(batch, newer_first)| run.step(batch, *newer_first));
+            reach.borrow_mut().add(&run.reach);
+            checked
+        })
+        .unwrap();
+    // How often the runs, shrinking included, reached what they are for.
+    eprintln!("{cases} cases: {:#?}", reach.borrow());
+}

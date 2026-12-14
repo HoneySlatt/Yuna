@@ -1002,6 +1002,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yuna-scene"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "rustc-hash",
+ "yuna-colour",
+ "yuna-types",
+]
+
+[[package]]
 name = "yuna-surfaces"
 version = "0.1.0"
 dependencies = [
