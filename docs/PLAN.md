@@ -12,10 +12,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - Stage 1 is done, 0.1 tagged `v0.1.0` on 2026-11-19 ([history](history.md)); Stage 2's opening
   design on 2026-11-19 (ADR-0133 to ADR-0141).
 - **Done**: M2.1 to M2.5 (2026-11-21 to 2026-12-12); M2.6 on 2026-12-13 (ADR-0161 to ADR-0167);
-  M2.6b, M2.6c, M2.18a on 2026-12-13 (ADR-0168, 0169, 0180 to 0185, 0174 to 0177).
+  M2.6b, M2.6c, M2.18a on 2026-12-13 (ADR-0168, 0169, 0180 to 0185, 0174 to 0177); M2.18b on
+  2026-12-14 (0178, 0179).
   Waiting for the owner's go: the timed parity runs of M2.4b to M2.6c, `events_look`'s release
   figures, M2.6's worst cases at the bounds, and the namespace's cost at a seat's first `spawn`.
-- **Next: M2.7**; M2.18b and M2.18c may run beside it.
+- **Next: M2.7**; M2.18c may run beside it.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -129,22 +130,23 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 - **M2.18a The programs contained.** Done: `yuna-process`, `yuna-init`, a namespace per seat,
   a tree where refused (ADR-0174 to ADR-0177). *Done when* no program outlives a killed `yuna mcp`
   or its group, both paths tested in CI.
-- **M2.18b Replies bounded, other clients.** Replies bounded in bytes; clients' MCP revisions
-  recorded. *Done when* Codex and OpenCode run the story.
+- **M2.18b Replies bounded, other clients.** Done: results given once, replies bounded in bytes,
+  revisions recorded. *Done when* (changed): Codex replayed,
+  OpenCode connected; their stories wait ([debt](debt.md#the-mcp-server)).
 - **M2.18c Accessibility.** AccessKit read; Chromium's and GTK 3's coordinates corrected; no wake
   at rest. *Done when* egui's and Chromium's nodes are read and clicked right.
 - **M2.19 The switch, and Smithay removed.** Yuna's store the default a week under agents' use;
   Smithay, its fork and `smithay-patches.md` removed. *Done when* no `State` shared by handlers
   remains, ADR-0139's gate scenarios pass, and 2a's gate review is done.
 
-M2.18a to M2.18c, split on 2026-12-13, may run any time after M2.4d. A milestone that turns out too large is split with the owner.
+M2.18c may run any time. A milestone that turns out too large is split with the owner.
 
 ## Status
 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6c and M2.18a done; M2.7 next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.6c, M2.18a and M2.18b done; M2.7 next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

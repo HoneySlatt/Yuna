@@ -10,7 +10,5 @@
   encoder are one at most (ADR-0179).
 - `yuna mcp`'s `events` stops before the event that would take its reply past 1 MiB, and gives
   the last event given as `next`, from which reading on gives every event once (ADR-0179).
-- `yuna mcp` logs its client's name and version once, from the first request that gives them,
-  each cut to 128 bytes and escaped.
 - `yuna mcp`'s `spawn` refusal of a NUL character or a bad variable name shows 64 characters of
   the argument at most, where it showed it whole (ADR-0179).

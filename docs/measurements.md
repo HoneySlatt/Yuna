@@ -4,6 +4,34 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.18b — Replies in bytes (2026-12-14)
+
+Sizes alone, in bytes, which no load moves: no time was measured. Built from the worst inputs
+each tool's bounds allow, by the tests named, in a debug build at commit `e5c3898`, on the owner's
+second machine. A *line* is a whole JSON-RPC reply with its newline; a *text block* what the
+result's JSON costs in it ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
+
+| Reply | Before | After | Test |
+|---|---|---|---|
+| `spawn log`, 1 MiB of `\x1b[31m` | 13,631,866 (given twice) | 1,048,702 line; 476,555 raw bytes, read on from `to` | `a_logs_reads_stay_within_1_mib_and_read_on_from_to` |
+| `spawn log`, 1 MiB with invalid UTF-8 | — | 1,048,706 line; 349,474 raw bytes | same |
+| `spawn list`, 128 programs of 120 KiB of U+0001 | about 110,000,000 | 3,714,557 line | `a_program_list_of_long_commands_stays_under_the_bound` |
+| `windows` without a page, 170 windows of 512-byte texts | 19,179,104 at 10,000 windows (modelled) | 111 windows, 1,041,776 text block, `next` | `a_windows_reply_stops_before_1_mib_and_reads_on` |
+| `accessibility`, 128 applications of 10,000 windows | 29,582,464 (modelled) | 4 applications, 924,507 text block | `a_calls_applications_stop_before_their_text_passes_its_bound` |
+| `rest` at its bounds | 1,163,729 | 1,048,400 text block | `a_rest_answer_stays_under_the_bound` |
+| `seat close`, 1,000,000 pids | 16,000,302 | 4,096 pids a list, about 65,900 line | `a_seats_closing_caps_its_pid_lists_and_counts_them` |
+
+What a call that waits reserves, with an id of one digit: a wait 1,048,771; a capture 5,000,600;
+a `clipboard get` of 1 MiB 4,194,686 and up to 115,902 more for 64 types of 255 control
+characters; a `spawn` waiting for its bus 57,961; a closing 65,876. 32 MiB holds six captures or
+31 waits. The most `yuna mcp` holds for a client that does not read: the output queue and one
+reply past it, 24,117,248; the reservations and the answers held, 33,554,432; 64 closings
+waiting for program trees, 4,216,448: 61,888,128 bytes, about 59 MiB, against about 280 MB
+before. These count lines; closings that wait only for a daemon add 65,876 bytes each for their
+3 s ([debt](debt.md#the-mcp-server)).
+
+What each client sends and reads is in the [survey](survey.md#the-clients-on-the-wire).
+
 ## M2.6c — The seats' event log and `motion`'s heap growth (2026-12-13)
 
 On the owner's second machine (AMD Custom APU 0932), loaded by other sessions (load average 2.7

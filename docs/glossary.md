@@ -235,6 +235,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Lockstep client** (parity): the parity script's Wayland client, `yuna-bench client lockstep`,
   whose windows commit only when the script tells them, then make a round trip, so that two
   builds of Yuna are given the same work frame by frame.
+- **Line** (MCP): one JSON-RPC message as `yuna mcp` writes it, a reply with its newline; its
+  bytes are what the bounds in bytes count ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - **Logical coordinates**: the layout's units, shared by all outputs: an output of 3840 × 2160
   pixels at scale 1.5 measures 2560 × 1440 logical units. Rectangles are snapped to the
   **physical grid**, the output's own pixels.
@@ -363,15 +365,15 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Refresh boundary**: the moment an output could start showing a new frame; a virtual output's
   come every `1 / rate` seconds of Yuna's clock ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)).
   A VRR output has none: its panel starts a refresh when a frame is ready, within its range.
-- **Reservation** (MCP): the bytes a call that may wait sets aside at its start for its answer's
-  line at its worst, its request's id included; kept in the call's own record until it is
-  answered or dropped ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - **Refused** (bench): said of a case whose sandbox broke its rules, or whose scene was not the
   scenario's (mpv not fullscreen): the bench stops it and measures nothing. A refusal is not a
   failure.
 - **Render list**: what a scene view produces at a latch: an immutable list of draw operations,
   each naming its node, buffer, opacity, visible region and update rate, which goes to the
   renderer by message ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).
+- **Reservation** (MCP): the bytes a call that may wait sets aside at its start for its answer's
+  line at its worst, its request's id included; kept in the call's own record until it is
+  answered or dropped ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - **Rest auditor**: the part of Yuna that names what woke it and what made it draw, counted
   by source, by client and by a frame's cause (`rest.rs`), which MCP's `rest` and the start
   option `--rest-audit` read
@@ -435,6 +437,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   when full, place in the stop order, failure, scheduling class and clock; one spawner starts
   them all
   ([ADR-0152](adr/0152-the-table-of-tasks-one-spawner-the-x11-manager-inline-at-m2-17.md)).
+- **Text block** (MCP): the text item of a tool result's `content` that holds its JSON
+  ([ADR-0178](adr/0178-a-tools-result-given-once-in-content.md)); what it costs in its *line*, its
+  JSON escaped again as a string, is what a reply that lists records cuts at 1 MiB ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - **Theme file**: a colours-only file a shell or theme tool writes and Yuna's configuration
   includes, reloaded live; its format is a public interface
   ([ADR-0129](adr/0129-configuration-in-kdl-its-includes-and-variants.md)).

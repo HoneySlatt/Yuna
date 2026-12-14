@@ -316,7 +316,7 @@ lines. This supersedes the *Clients* line above where they differ.
 
 | | Claude Code 2.1.337 | Codex 0.174.0 | OpenCode 2.5.0 |
 |---|---|---|---|
-| First request on stdio | `server/discover`, 2026-07-28 (seen) | `server/discover`, 2026-07-28 (seen) | `server/discover`, 2026-07-28 (source) |
+| First request on stdio | `server/discover`, 2026-07-28 (seen) | `server/discover`, 2026-07-28 (seen) | `server/discover`, 2026-07-28 (source); connected to `yuna mcp` and listed its 14 tools on 2026-12-14 |
 | Falls back to `initialize` | on an error or silence; asks `2025-11-25` (inferred, not public) | on an error or silence; asks `2025-06-18`, accepts any answer | on an error or silence within 5 s; asks `2025-11-25`, disconnects on a revision it does not list |
 | What its model reads of a result | not public; images shown inline | `structuredContent` alone when present, `content` and its images dropped; else `content` | `content`; `structuredContent` only when `content` is empty |
 | Its model's share of a result | 25,000 tokens by default (`MAX_MCP_OUTPUT_TOKENS`); a text over 50,000 characters saved to a file | a per-model limit, 10,000 bytes when the model names none | 2,000 lines or 50 KiB, the rest saved to a file |
@@ -327,7 +327,10 @@ lines. This supersedes the *Clients* line above where they differ.
   supported"): it cannot use a model served only through Chat Completions, DeepSeek's among them.
 - OpenCode 2.5.0 is MIT-licensed, packaged in nixpkgs as `opencode`, runs headless with
   `opencode run`, and lists free models of its own (`opencode/...-free`). Version 2 starts a
-  background service unless given `--standalone`.
+  background service unless given `--standalone`. By default it hands a server's tools to its
+  model through *Code Mode*, a tool that runs code calling them; `"codemode": false` in a server's
+  configuration lists them as tools of their own, and `permissions` rules (`action`, `resource`,
+  `effect`) deny or allow tools by name, `<server>_<tool>`.
 
 ## An own base and Vulkan
 

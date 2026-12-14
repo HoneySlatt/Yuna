@@ -887,7 +887,8 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   [ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
   `notifications/cancelled` drops one, and a seat's closing fails those on it
   ([`mcp/waits.rs`](../crates/yuna/src/mcp/waits.rs)). A capture waits for its frame, its encoder
-  and its frame's boundary; the encoders and one more capture are busy at once at most.
+  and its frame's boundary, its 5 MB image reserved; the encoders and one more capture are busy
+  at once at most.
 - **Programs** ([`mcp/programs/`](../crates/yuna/src/mcp/programs/mod.rs)). Each program `spawn`
   starts gets an environment of its own (`environment.rs`), its seat's *throwaway home*
   (`homes.rs`, [ADR-0105](adr/0105-an-agents-programs-on-a-throwaway-home.md)) and a log of its

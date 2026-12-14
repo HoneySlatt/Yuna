@@ -382,9 +382,14 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 ## The MCP server
 
 - Claude Code 2.1.318 ran the done-when's story through `yuna mcp` alone
-  ([measurements](measurements.md)); Codex and OpenCode are untested, and which revision of MCP
-  each client speaks, Claude Code's included, is not recorded. Paid at Stage 2a, M2.18b (replies
-  bounded, other clients).
+  ([measurements](measurements.md)). Codex and OpenCode have not: Codex 0.174.0 needs an OpenAI
+  account the owner does not have now, and OpenCode 2.5.0's free models refused every request on
+  2026-12-14 ("Free usage limit reached"). What is checked instead
+  ([survey](survey.md#the-clients-on-the-wire)): Codex's requests, as it was seen sending them,
+  replayed by `tests/mcp.rs`; OpenCode connected to `yuna mcp` and listed its 14 tools. Not
+  checked: how each client's model reads the results, a capture's image above all. Kept until a
+  model is available, by the owner's choice of 2026-12-14: the story is then run as M1.11's,
+  OpenCode with `codemode` off and every tool but `yuna_*` denied.
 - A `yuna mcp` killed by SIGKILL leaves its folder of sockets and logs, up to 160 MiB, in
   `XDG_RUNTIME_DIR` until the next `yuna mcp` starts there and sweeps it; its seats' homes,
   bounded by the disk alone, stay in `TMPDIR` until a `yuna mcp` starts with the same `TMPDIR`.
@@ -442,6 +447,13 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   the answer pass its reservation, which is replaced by a failure that names `colour` too, and
   logged as a warning (`tools/reservations.rs`, `reserved_line`). Kept: the client makes its own
   surfaces, and a call without `colour` lists its window.
+- `workspaces` answers every action with the seat's workspaces, which stop before the one that
+  would take the reply's text past 1 MiB: past some 560 workspaces named with 256 control
+  characters, or some 17,000 of one-character names, those after the cut are counted in
+  `left_out_workspaces`, and no argument lists them
+  ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)). Kept: the number
+  of workspaces has no bound yet ([the IPC socket](#the-ipc-socket)), and `windows` names each
+  window's workspace.
 - A seat whose agent forgets it keeps its programs until Yuna stops: there is no lease. Kept: each
   agent's `yuna mcp` ends with its MCP client.
 - A closed seat's programs are forgotten with their logs: an agent reads a log, through
@@ -559,6 +571,14 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)). Kept: the owner's
   choice; agents run a few waits at once, and a reservation that fits each answer exactly would
   make a call fail or succeed by its timing alone.
+- A seat's closing reserves its answer, 65,876 bytes with an id of one digit, and is never
+  refused, even past the 32 MiB that may be reserved. Those that wait for a program's tree are
+  64 at most, the trees that run at once; those that wait only for their seat's accessibility
+  daemon, or for processes no program holds, are bounded by time alone, each answered within 3 s
+  (`END_GRACE` and `KILL_WAIT`) once its seat's init answers: an agent that closes seats faster
+  holds 65,876 bytes more for each (`tools/reservations.rs`, `MAX_PROMISED`). Kept: a refusal
+  would leave a closed seat's processes without their last SIGKILL
+  ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - `clipboard set` takes 256 KiB of text, a quarter of a request's line (`MAX_LINE`, 1 MiB), so
   that any text but control characters fits it once escaped as JSON; a text of control
   characters, 6 bytes each once escaped, may still pass the line, which ends the connection
