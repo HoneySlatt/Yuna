@@ -70,6 +70,9 @@ pub(super) struct App {
     /// Whether its process is still being asked of the bus: a walk leaves it out meanwhile,
     /// since its nodes could not be given a window.
     pub pid_asked: bool,
+    /// When Yuna asked its root's attributes, at its embedding, which turns a Chromium
+    /// program's web content on (`mod.rs`); none when it could not.
+    pub woken_at: Option<std::time::Instant>,
 }
 
 /// What answering a call did.
@@ -139,6 +142,20 @@ impl Registry {
             app.pid_asked = false;
         }
         self.generation += 1;
+    }
+
+    /// Notes that the root of the application of `bus_name` was asked its attributes at `when`.
+    pub(super) fn woken(&mut self, bus_name: &str, when: std::time::Instant) {
+        for app in self.apps.iter_mut().filter(|app| app.bus_name == bus_name) {
+            app.woken_at = Some(when);
+        }
+    }
+
+    /// Notes that the wake of the application of `bus_name` failed: no walk says it was woken.
+    pub(super) fn not_woken(&mut self, bus_name: &str) {
+        for app in self.apps.iter_mut().filter(|app| app.bus_name == bus_name) {
+            app.woken_at = None;
+        }
     }
 
     /// Forgets the applications of the connection `name`, which left the bus.
@@ -247,6 +264,7 @@ impl Registry {
             root: root.as_str().to_owned(),
             pid: None,
             pid_asked: true,
+            woken_at: None,
         };
         if self
             .apps

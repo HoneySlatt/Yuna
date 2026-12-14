@@ -509,8 +509,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   In the rivals' bench, a voluntary context switch of a thread, which the kernel counts for any
   process: each time the thread slept, and was woken later.
 - **Window node**: in an accessibility tree, a window's own node, a child of its application's
-  root; Yuna places the nodes below it from its origin, and maps it to a window by its process
-  and title.
+  root; Yuna maps it to a window by its process and title, and finds from its extents the units
+  and the origin the window's nodes are counted in.
 - **Working area**: the part of an output tiled windows go in; the whole output until panels
   reserve zones of it.
 - **XWayland's scale**: S, the largest scale among a seat's outputs when its Xwayland started,

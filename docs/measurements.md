@@ -4,6 +4,33 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.18d — The buses at rest with every toolkit (2026-12-14)
+
+The rest budget of [ADR-0190](adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)
+with Chromium and egui on the buses and a program that owes calls: a count of context switches,
+not a time, read as in M2.18c's section below. `yuna mcp`, debug build of the M2.18d work on
+`2291194`, uncommitted, on the owner's second machine (AMD Custom APU 0932, 8 threads, Linux
+7.3.5-valve1), in the shell `.#accessibility`: Chromium 159.0.8154.58, uwui's egui hello world
+(egui 0.37.0, AccessKit 0.24.1), GTK 4.24.1, GTK 3.24.52 and Qt 6.12.0. The test
+`yuna_and_the_buses_rest_with_chromium_egui_and_a_stopped_program` (`crates/yuna/tests/mcp.rs`,
+run by `scripts/accessibility.sh`, each application's root woken at its embedding as ADR-0196
+decides) starts a Qt program, reads it and stops it (`spawn freeze`),
+then starts GTK 4's and GTK 3's demos, Qt's `qml`, egui and Chromium on one seat with
+`accessibility: true`, reads each one's button, and walks all six once: the stopped program
+does not answer within its 3 s, its calls left stuck.
+
+| What | Walk | Yuna over 30 s | Accessibility bus | Session bus |
+|---|---|---|---|---|
+| GTK 4, GTK 3, Qt, egui, Chromium and a stopped Qt program | 475 nodes, one call | 0 context switches (2,080 → 2,080) | 0 (559 → 559) | 0 (102 → 102) |
+
+- Load: not read during the run; other sessions built and tested beside it, the load average
+  between 6 and 15 that hour. A process at rest does not switch context under load: nothing here
+  is a time. An earlier run, with Chromium woken by a walk, counted 0 too.
+- It replaces M2.18c's row run by hand with egui, `yuna_and_the_buses_rest_with_egui_on_them`,
+  removed: the accessibility job runs this one at each push.
+- Not measured: a walk's time, and how many nodes a walk reads within an application's 3 s
+  ([debt](debt.md#accessibility)).
+
 ## M2.18c — The buses at rest (2026-12-14)
 
 Whether anything runs in Yuna or in a seat's two buses once a walk is answered, with no reply

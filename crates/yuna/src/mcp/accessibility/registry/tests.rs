@@ -431,3 +431,15 @@ fn an_application_is_the_connection_that_embeds_it() {
     registry.answer(&socket_call(":1.4", "Unembed", "", ROOT_PATH), OWN);
     assert!(registry.apps().is_empty());
 }
+
+/// The time an application's root was asked its attributes is kept with it, and with no other.
+#[test]
+fn the_wake_of_an_application_is_kept_with_it() {
+    let mut registry = Registry::default();
+    embed(&mut registry, ":1.4");
+    embed(&mut registry, ":1.5");
+    let now = std::time::Instant::now();
+    registry.woken(":1.4", now);
+    assert_eq!(registry.apps()[0].woken_at, Some(now));
+    assert_eq!(registry.apps()[1].woken_at, None);
+}

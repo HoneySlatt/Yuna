@@ -1982,8 +1982,8 @@ fn an_agent_finds_a_qt_button_and_reads_its_new_name_once_pressed() {
     let qml = yuna.start_program(SEAT, &["qml", &scene], &env, true);
     let button = press_qt_button(&mut yuna, SEAT, &qml);
     // The QML scene places it at (200, 180) in its window, 240 × 80.
-    assert_eq!(button["rect"]["width"], json!(240), "{button}");
-    assert_eq!(button["rect"]["height"], json!(80), "{button}");
+    assert_eq!(button["rect"]["width"], json!(240.0), "{button}");
+    assert_eq!(button["rect"]["height"], json!(80.0), "{button}");
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
@@ -2010,9 +2010,78 @@ fn an_agent_finds_and_presses_a_qt_button_on_x11_at_one_and_a_half() {
         json!("x11"),
         "{windows}"
     );
-    assert_eq!(button["rect"]["width"], json!(240), "{button}");
+    assert_eq!(button["rect"]["width"], json!(240.0), "{button}");
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// Creates a seat of one 1920 × 1080 output at scale 1.5 beside [`SEAT`], at scale 1, and gives
+/// both: the scales a node's rectangle is checked at (ADR-0195).
+fn seats_at_one_and_one_and_a_half(yuna: &mut Yuna) -> [u64; 2] {
+    let created = yuna.call(
+        "seat",
+        json!({"action": "create", "width": 1920, "height": 1080, "scale": 1.5}),
+    );
+    let half = created["json"]["seat"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{created}"));
+    [SEAT, half]
+}
+
+/// The number of windows on `seat`.
+fn window_count(yuna: &mut Yuna, seat: u64) -> usize {
+    let listed = yuna.call("windows", json!({"seat": seat}));
+    listed["json"]["windows"].as_array().map_or(0, Vec::len)
+}
+
+/// Clicks the centre of `found`'s first node through `pointer`, which must land on its window,
+/// and gives that node.
+fn click_first_node(yuna: &mut Yuna, seat: u64, found: &Value, what: &str) -> Value {
+    let (node, x, y) = first_node_centre(found, what);
+    let clicked = yuna.call(
+        "pointer",
+        json!({"action": "click", "seat": seat, "x": x, "y": y, "output": node["output"]}),
+    );
+    assert_eq!(
+        clicked["json"]["pointer"]["window"], node["window"],
+        "{what}: {clicked}\n{found}"
+    );
+    node
+}
+
+/// GTK 3's button is clicked right at scales 1 and 1.5 through `backend`, `wayland` or `x11`
+/// (ADR-0195): gtk3-demo's Dialogs window, its "Message Dialog" button found by name and clicked
+/// at its rectangle's centre, opens the message dialog, a window more on its seat. On Wayland,
+/// GTK 3 counts from its surface, past the shadow it keeps while tiled; on X11, in X11 pixels,
+/// 1.5 times Yuna's units at 1.5. A click beside the button opens nothing.
+fn gtk_3s_button_is_clicked_right(backend: &str) {
+    let mut yuna = Yuna::start(&format!("a11y-gtk3-{backend}"));
+    let env = pinned_environment(&yuna, &[("GDK_BACKEND", backend.to_owned())]);
+    for seat in seats_at_one_and_one_and_a_half(&mut yuna) {
+        let demo = yuna.start_program(seat, &["gtk3-demo", "--run=dialog"], &env, true);
+        let found = yuna.accessible_nodes(json!({
+            "seat": seat, "pid": demo["pid"], "role": "button", "name": "Message Dialog",
+            "wait_ms": 40_000
+        }));
+        let before = window_count(&mut yuna, seat);
+        let button = click_first_node(&mut yuna, seat, &found, "GTK 3's button");
+        eprintln!("GTK 3's button on {backend}, seat {seat}: {button}");
+        wait_for("the message dialog", || {
+            (window_count(&mut yuna, seat) > before).then_some(())
+        });
+    }
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+#[test]
+fn gtk_3s_button_is_clicked_right_on_wayland() {
+    gtk_3s_button_is_clicked_right("wayland");
+}
+
+#[test]
+fn gtk_3s_button_is_clicked_right_on_x11() {
+    gtk_3s_button_is_clicked_right("x11");
 }
 
 /// The wake-ups Yuna counted in its last `counters` line, at the `debug` level.
@@ -2908,7 +2977,7 @@ fn yuna_and_the_bus_rest_once_a_tree_is_read() {
 /// button each, is read, walks the seat once, and asserts the rest budget (ADR-0190): from
 /// `SETTLED` after the walk's answer and for `ACCESSIBLE_REST`, Yuna, `yuna_pid`, and both of the
 /// seat's bus daemons switch context 0 times.
-fn assert_the_buses_rest(yuna: &mut Yuna, yuna_pid: i32, programs: &[(Value, &str)]) {
+fn assert_the_buses_rest(yuna: &mut Yuna, yuna_pid: i32, programs: &[(Value, &str)]) -> Value {
     for (program, name) in programs {
         yuna.accessible_nodes(json!({
             "seat": SEAT, "pid": program["pid"], "role": "button", "name": name,
@@ -2961,29 +3030,232 @@ fn assert_the_buses_rest(yuna: &mut Yuna, yuna_pid: i32, programs: &[(Value, &st
     for (index, (name, _)) in processes.iter().enumerate() {
         assert_eq!(after[index], before[index], "{name} woke at rest");
     }
+    found
 }
 
-/// The rest budget with egui on the buses beside GTK 4, GTK 3 and Qt (ADR-0190): AccessKit,
-/// which sends its tree's changes with no listener asked, must leave Yuna and both daemons at
-/// rest once its tree is still. Run by hand, as `an_egui_programs_button_is_read` is.
+/// A variable of the accessibility shell, which must be set. Chromium and egui are in the shell
+/// `.#accessibility` alone, which names them through `YUNA_CHROMIUM`, `YUNA_HELLO_EGUI` and
+/// `YUNA_HELLO_EGUI_LIBS` (ADR-0192): their stories are `#[ignore]` in `scripts/check.sh`, and
+/// the accessibility job runs them.
+fn accessibility_variable(name: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| panic!("{name} is not set: run in `nix develop .#accessibility`"))
+}
+
+/// The page of Chromium's stories: a button named "Press me", at (200, 180) in its page,
+/// 240 × 80, which becomes "Pressed" when pressed.
+const CHROMIUM_PAGE: &str = "data:text/html,<body style='margin:0'><button \
+    style='position:absolute;left:200px;top:180px;width:240px;height:80px' \
+    onclick=\"this.textContent='Pressed'\">Press me</button></body>";
+
+/// Chromium's command on `platform`, `wayland` or `x11`, showing `page` in a browser window,
+/// with a profile of its own in `yuna`'s folder, one a seat: without `--force-renderer-accessibility`, so
+/// that Yuna wakes its web content (ADR-0196); without its sandbox, which a seat's namespace
+/// refuses; drawing on the CPU.
+fn chromium_command(yuna: &Yuna, seat: u64, platform: &str, page: &str) -> Vec<String> {
+    let profile = yuna.folder.join(format!("chromium-{platform}-{seat}"));
+    vec![
+        accessibility_variable("YUNA_CHROMIUM"),
+        format!("--ozone-platform={platform}"),
+        "--no-sandbox".to_owned(),
+        "--no-first-run".to_owned(),
+        "--disable-gpu".to_owned(),
+        "--password-store=basic".to_owned(),
+        "--disable-extensions".to_owned(),
+        format!("--user-data-dir={}", profile.display()),
+        page.to_owned(),
+    ]
+}
+
+/// Starts egui's hello world on `seat` with accessibility, on Wayland.
+fn start_egui(yuna: &mut Yuna, seat: u64) -> Value {
+    let program = accessibility_variable("YUNA_HELLO_EGUI");
+    let libraries = accessibility_variable("YUNA_HELLO_EGUI_LIBS");
+    let env = pinned_environment(yuna, &[("LD_LIBRARY_PATH", libraries)]);
+    yuna.start_program(seat, &[&program], &env, true)
+}
+
+/// Chromium's page button is clicked right at scales 1 and 1.5 through `platform` (ADR-0196,
+/// ADR-0195): started with accessibility alone, its web content is woken by Yuna, its button
+/// found by name, clicked at its rectangle's centre, and read again as "Pressed". On Wayland its
+/// browser window counts from its surface, past its 10-unit border, and its page in device
+/// pixels; on X11 all of it in X11 pixels.
+fn chromiums_button_is_clicked_right(platform: &str) {
+    let mut yuna = Yuna::start(&format!("a11y-chromium-{platform}"));
+    let env = pinned_environment(&yuna, &[]);
+    for seat in seats_at_one_and_one_and_a_half(&mut yuna) {
+        let command = chromium_command(&yuna, seat, platform, CHROMIUM_PAGE);
+        let command: Vec<&str> = command.iter().map(String::as_str).collect();
+        let chromium = yuna.start_program(seat, &command, &env, true);
+        let found = yuna.accessible_nodes(json!({
+            "seat": seat, "pid": chromium["pid"], "role": "button", "name": "Press me",
+            "wait_ms": 45_000
+        }));
+        let button = click_first_node(&mut yuna, seat, &found, "Chromium's button");
+        eprintln!("Chromium's button on {platform}, seat {seat}: {button}");
+        let pressed = yuna.accessible_nodes(json!({
+            "seat": seat, "pid": chromium["pid"], "role": "button", "name": "Pressed",
+            "wait_ms": 30_000
+        }));
+        assert_eq!(pressed["nodes"][0]["name"], json!("Pressed"), "{pressed}");
+    }
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
 #[test]
-#[ignore = "needs an egui program built apart, named by YUNA_HELLO_EGUI and YUNA_HELLO_EGUI_LIBS"]
-fn yuna_and_the_buses_rest_with_egui_on_them() {
-    let named = |variable: &str| {
-        std::env::var(variable)
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| panic!("{variable} is not set"))
+#[ignore = "Chromium and egui run in the accessibility job"]
+fn chromiums_button_is_clicked_right_on_wayland() {
+    chromiums_button_is_clicked_right("wayland");
+}
+
+#[test]
+#[ignore = "Chromium and egui run in the accessibility job"]
+fn chromiums_button_is_clicked_right_on_x11() {
+    chromiums_button_is_clicked_right("x11");
+}
+
+/// Chromium's web content is woken for the whole program (ADR-0196): a second window, opened by
+/// a second `chromium` on the same profile, which hands its page to the first process and exits,
+/// has its page's button read with no wake of its own.
+#[test]
+#[ignore = "Chromium and egui run in the accessibility job"]
+fn chromiums_second_window_is_read_too() {
+    let mut yuna = Yuna::start("a11y-chromium-second-window");
+    let env = pinned_environment(&yuna, &[]);
+    let command = chromium_command(&yuna, SEAT, "wayland", CHROMIUM_PAGE);
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let chromium = yuna.start_program(SEAT, &command, &env, true);
+    yuna.accessible_nodes(json!({
+        "seat": SEAT, "pid": chromium["pid"], "role": "button", "name": "Press me",
+        "wait_ms": 45_000
+    }));
+    let second_page = CHROMIUM_PAGE.replace("Press me", "Second page");
+    let second = chromium_command(&yuna, SEAT, "wayland", &second_page);
+    let second: Vec<&str> = second.iter().map(String::as_str).collect();
+    yuna.start_program(SEAT, &second, &env, true);
+    let found = yuna.accessible_nodes(json!({
+        "seat": SEAT, "pid": chromium["pid"], "role": "button", "name": "Second page",
+        "wait_ms": 25_000
+    }));
+    assert_eq!(found["nodes"][0]["name"], json!("Second page"), "{found}");
+    assert!(found["nodes"][0]["rect"].is_object(), "{found}");
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// egui's button is clicked right at scales 1 and 1.5 (ADR-0195): its hello world, started with
+/// accessibility, has its "Let's Go!" button read, AccessKit counting in device pixels; clicked
+/// at its rectangle's centre, the program prints "Clicked!".
+#[test]
+#[ignore = "Chromium and egui run in the accessibility job"]
+fn egui_s_button_is_clicked_right() {
+    let mut yuna = Yuna::start("a11y-egui");
+    for seat in seats_at_one_and_one_and_a_half(&mut yuna) {
+        let egui = start_egui(&mut yuna, seat);
+        let found = yuna.accessible_nodes(json!({
+            "seat": seat, "pid": egui["pid"], "role": "button", "name": "Let's Go!",
+            "wait_ms": 30_000
+        }));
+        let button = click_first_node(&mut yuna, seat, &found, "egui's button");
+        eprintln!("egui's button on seat {seat}: {button}");
+        let log = PathBuf::from(egui["log"].as_str().expect("a log"));
+        wait_for("egui's click", || {
+            fs::read_to_string(&log)
+                .ok()?
+                .contains("Clicked!")
+                .then_some(())
+        });
+    }
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// A page of 9,000 buttons, near a walk's 10,000 nodes, loses none of its replies
+/// ([debt](../../../docs/debt.md#accessibility)): its walks are cut at its application's
+/// deadline, 3 s, the calls still in flight left stuck; Chromium answers them, so that a later
+/// walk asks it again, never saying it not answering for good. Three times over.
+#[test]
+#[ignore = "Chromium and egui run in the accessibility job"]
+fn a_wide_chromium_page_loses_no_reply() {
+    let mut yuna = Yuna::start("a11y-chromium-wide");
+    let env = pinned_environment(&yuna, &[]);
+    let page = "data:text/html,<body><script>for (let i = 0; i < 9000; i++) { \
+        const b = document.createElement('button'); b.textContent = 'Button ' + i; \
+        document.body.appendChild(b); }</script></body>";
+    let command = chromium_command(&yuna, SEAT, "wayland", page);
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let chromium = yuna.start_program(SEAT, &command, &env, true);
+    // Asks until `done` holds of a walk's result, for 2 min at most: a loaded machine keeps
+    // Chromium busy with a page this wide.
+    let mut walk_until = |what: &str, done: &dyn Fn(&Value) -> bool| -> Value {
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            // Not on the bus while it starts: an error, and asked again.
+            let found = yuna.call(
+                "accessibility",
+                json!({"seat": SEAT, "pid": chromium["pid"], "name": "Button 8999"}),
+            )["json"]
+                .clone();
+            if found["apps"][0].is_object() && done(&found) {
+                return found;
+            }
+            assert!(Instant::now() < until, "{what} never came: {found}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
     };
-    let program = named("YUNA_HELLO_EGUI");
-    let libraries = named("YUNA_HELLO_EGUI_LIBS");
-    let mut yuna = Yuna::start("a11y-rest-egui");
+    let pid = chromium["pid"].clone();
+    // The page's tree read whole, or a walk cut at its deadline, calls left stuck.
+    walk_until("a walk of the whole page, or one cut", &|found| {
+        found["apps"][0]["nodes_visited"].as_u64() > Some(9000)
+            || app_status(found, &pid).starts_with("no answer within")
+    });
+    for round in 0..3 {
+        // Asked again, its stuck calls answered: walked, whole or cut at its deadline.
+        let found = walk_until("a walk that asks Chromium again", &|found| {
+            let status = app_status(found, &pid);
+            status == "complete" || status.starts_with("no answer within")
+        });
+        eprintln!("round {round}: {}", found["apps"]);
+    }
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// The rest budget with every toolkit on the buses and a program that owes calls (ADR-0190):
+/// GTK 4, GTK 3, Qt, egui and Chromium started with accessibility and read, then a second Qt
+/// program read and stopped (`spawn freeze`), so that the walk the rest is counted after leaves
+/// calls waiting on it, stuck. AccessKit sends its tree's changes with no listener asked, and
+/// Chromium's bridge holds three connections: neither must leave Yuna or a daemon awake once
+/// still, nor must the stopped program's calls.
+#[test]
+#[ignore = "Chromium and egui run in the accessibility job"]
+fn yuna_and_the_buses_rest_with_chromium_egui_and_a_stopped_program() {
+    let mut yuna = Yuna::start("a11y-rest-every-toolkit");
     let yuna_pid = yuna.child.id() as i32;
     let gtk4_env = pinned_environment(&yuna, &gtk_variables());
     let gtk3_env = pinned_environment(&yuna, &[("GDK_BACKEND", "wayland".to_owned())]);
     let qt_env = pinned_environment(&yuna, &qt_variables("wayland"));
-    let egui_env = pinned_environment(&yuna, &[("LD_LIBRARY_PATH", libraries)]);
+    let plain_env = pinned_environment(&yuna, &[]);
     let scene = accessible_scene();
+    let chromium = chromium_command(&yuna, SEAT, "wayland", CHROMIUM_PAGE);
+    let chromium: Vec<&str> = chromium.iter().map(String::as_str).collect();
+    let stopped = yuna.start_program(SEAT, &["qml", &scene], &qt_env, true);
+    yuna.accessible_nodes(json!({
+        "seat": SEAT, "pid": stopped["pid"], "role": "button", "name": "Press me",
+        "wait_ms": 40_000
+    }));
+    let frozen = yuna.call(
+        "spawn",
+        json!({"action": "freeze", "seat": SEAT, "program": stopped["id"]}),
+    );
+    assert_eq!(
+        frozen["json"]["program"]["run_percent"],
+        json!(0),
+        "{frozen}"
+    );
     let programs = vec![
         (
             yuna.start_program(SEAT, &["gtk4-demo", "--run=dialog"], &gtk4_env, true),
@@ -2997,59 +3269,18 @@ fn yuna_and_the_buses_rest_with_egui_on_them() {
             yuna.start_program(SEAT, &["qml", &scene], &qt_env, true),
             "Press me",
         ),
+        (start_egui(&mut yuna, SEAT), "Let's Go!"),
         (
-            yuna.start_program(SEAT, &[&program], &egui_env, true),
-            "Let's Go!",
+            yuna.start_program(SEAT, &chromium, &plain_env, true),
+            "Press me",
         ),
     ];
-    assert_the_buses_rest(&mut yuna, yuna_pid, &programs);
-    let status = yuna.close_and_wait();
-    assert!(status.success(), "{status}\n{}", yuna.log());
-}
-
-/// egui's hello world, started with accessibility at scale 1, is read: its "Let's Go!" button is
-/// a node of role `button`. AccessKit turns on once its session bus says accessibility is on
-/// (ADR-0190). Run by hand, egui being no dependency of Yuna's: `YUNA_HELLO_EGUI` names the
-/// program, built apart, and `YUNA_HELLO_EGUI_LIBS` its libraries, given as its
-/// `LD_LIBRARY_PATH`; it draws on Wayland.
-#[test]
-#[ignore = "needs an egui program built apart, named by YUNA_HELLO_EGUI and YUNA_HELLO_EGUI_LIBS"]
-fn an_egui_programs_button_is_read() {
-    let named = |variable: &str| {
-        std::env::var(variable)
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| panic!("{variable} is not set"))
-    };
-    let program = named("YUNA_HELLO_EGUI");
-    let libraries = named("YUNA_HELLO_EGUI_LIBS");
-    let mut yuna = Yuna::start("a11y-egui");
-    let seats = yuna.call("seat", json!({"action": "list"}));
-    assert_eq!(
-        seats["json"]["seats"][0]["outputs"][0]["scale"],
-        json!(1.0),
-        "{seats}"
+    let found = assert_the_buses_rest(&mut yuna, yuna_pid, &programs);
+    let status = app_status(&found, &stopped["pid"]);
+    assert!(
+        status.starts_with("no answer within") || status.starts_with("not answering"),
+        "the stopped program: {status}\n{found}"
     );
-    let env = pinned_environment(&yuna, &[("LD_LIBRARY_PATH", libraries)]);
-    let egui = yuna.start_program(SEAT, &[&program], &env, true);
-    let found = yuna.call(
-        "accessibility",
-        json!({
-            "seat": SEAT, "pid": egui["pid"], "role": "button", "name": "Let's Go!",
-            "wait_ms": 20_000
-        }),
-    );
-    let log = fs::read_to_string(egui["log"].as_str().expect("a log")).unwrap_or_default();
-    assert_eq!(found["isError"], json!(false), "{found}\negui's log: {log}");
-    let found = &found["json"];
-    eprintln!("egui's button: {found}");
-    assert_eq!(
-        found["nodes"][0]["name"],
-        json!("Let's Go!"),
-        "{found}\negui's log: {log}"
-    );
-    assert_eq!(found["nodes"][0]["role"], json!("button"), "{found}");
-    assert_eq!(found["nodes"][0]["app"], egui["pid"], "{found}");
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
 }

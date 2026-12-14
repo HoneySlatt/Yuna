@@ -1,6 +1,6 @@
 # 0190. Accessibility: a session bus beside each seat's, Chromium woken, nothing awake at rest
 
-- Status: Accepted; supersedes 0094
+- Status: Accepted; supersedes 0094; superseded in part by [0196](0196-accessibility-chromium-woken-once-at-its-embedding.md) (how Chromium's web content is woken)
 - Date: 2026-12-14
 
 ## Context

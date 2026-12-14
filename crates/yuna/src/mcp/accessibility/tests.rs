@@ -37,6 +37,7 @@ fn tree_call(key: u64) -> TreeCall {
         wait_until: None,
         walk: None,
         last_end: None,
+        last_found: None,
         seen: (0, 0),
         timer: None,
     }
@@ -49,6 +50,7 @@ fn app() -> registry::App {
         root: "/root".to_owned(),
         pid: Some(42),
         pid_asked: false,
+        woken_at: None,
     }
 }
 
@@ -132,7 +134,7 @@ fn a_late_reply_of_a_cut_walk_never_reaches_the_next() {
 fn a_walk_cut_by_the_waits_end_is_not_called_complete() {
     let call = tree_call(1);
     let unfinished = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
-    let found = call_result(&call, &unfinished, &[], &[]);
+    let found = call_result(&call, &unfinished, &[], &[], &[], false);
     assert_eq!(
         found.value["apps"][0]["status"],
         json!("cut at the wait's end")
@@ -140,7 +142,7 @@ fn a_walk_cut_by_the_waits_end_is_not_called_complete() {
     let mut cut = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
     cut.cut_at_wait();
     assert!(cut.is_done());
-    let found = call_result(&call, &cut, &[], &[]);
+    let found = call_result(&call, &cut, &[], &[], &[], false);
     assert_eq!(
         found.value["apps"][0]["status"],
         json!("cut at the wait's end")
@@ -171,7 +173,7 @@ fn a_calls_nodes_stop_before_their_text_passes_its_bound() {
     use crate::mcp::tools::{MAX_TEXT_REPLY, text_block_cost};
     let call = tree_call(1);
     let worst = "\u{1}".repeat(2 * MAX_TEXT);
-    let found = call_result(&call, &walk_of_matches(256, &worst), &[], &[]).value;
+    let found = call_result(&call, &walk_of_matches(256, &worst), &[], &[], &[], false).value;
     let given = found["nodes"].as_array().map_or(0, Vec::len);
     let cost = text_block_cost(&found);
     let node = text_block_cost(&found["nodes"][0]);
@@ -187,10 +189,10 @@ fn a_calls_nodes_stop_before_their_text_passes_its_bound() {
     // Each node given is whole, its texts as the walk kept them.
     assert_eq!(found["nodes"][given - 1]["name"], json!(clipped(&worst)));
 
-    let few = call_result(&call, &walk_of_matches(50, &worst), &[], &[]).value;
+    let few = call_result(&call, &walk_of_matches(50, &worst), &[], &[], &[], false).value;
     assert_eq!(few["nodes"].as_array().map(Vec::len), Some(50));
     assert_eq!(few["more"], json!(false));
-    let short = call_result(&call, &walk_of_matches(256, "Run"), &[], &[]).value;
+    let short = call_result(&call, &walk_of_matches(256, "Run"), &[], &[], &[], false).value;
     assert_eq!(short["nodes"].as_array().map(Vec::len), Some(256));
     assert_eq!(short["more"], json!(false));
     assert!(short.get("left_out_apps").is_none(), "{short}");
@@ -225,7 +227,8 @@ fn windows_of_the_app(count: u64) -> Vec<WindowDescription> {
 /// applications, each named, its toolkit and its failure 1,000 control characters, each listing
 /// its process's 10,000 windows, Yuna's most, of the widest ids. They stop before the one that
 /// would take the text block past 1 MiB, `left_out_apps` counting the rest, `more` true; the
-/// nodes that match get no room left and are left out, the call still told a node matched.
+/// nodes that match get no room left and are left out. Without a window of their own among their
+/// process's 10,000, none is placed: a call that waits would go on.
 #[test]
 fn a_calls_applications_stop_before_their_text_passes_its_bound() {
     use crate::mcp::tools::{MAX_TEXT_REPLY, text_block_cost};
@@ -250,7 +253,7 @@ fn a_calls_applications_stop_before_their_text_passes_its_bound() {
         walk.apps[0].nodes.push(node);
     }
     let windows = windows_of_the_app(crate::MAX_WINDOWS as u64);
-    let found = call_result(&call, &walk, &windows, &[]);
+    let found = call_result(&call, &walk, &windows, &[], &[], false);
     let value = &found.value;
     let given = value["apps"].as_array().map_or(0, Vec::len);
     let left_out = value["left_out_apps"].as_u64().unwrap_or(0) as usize;
@@ -266,7 +269,7 @@ fn a_calls_applications_stop_before_their_text_passes_its_bound() {
     assert_eq!(given + left_out, registry::MAX_APPS);
     assert_eq!(value["more"], json!(true));
     assert_eq!(value["nodes"], json!([]));
-    assert!(found.matched);
+    assert!(!found.matched);
     // Each application given is whole: its windows, its texts as the walk kept them.
     let last = &value["apps"][given - 1];
     assert_eq!(
@@ -288,7 +291,7 @@ fn a_calls_applications_stop_before_their_text_passes_its_bound() {
         )
         .apps,
     );
-    let whole = call_result(&call, &plain, &[], &[]).value;
+    let whole = call_result(&call, &plain, &[], &[], &[], false).value;
     assert_eq!(
         whole["apps"].as_array().map(Vec::len),
         Some(registry::MAX_APPS)
@@ -309,7 +312,7 @@ fn an_application_not_answering_is_said_so() {
         100,
     );
     assert!(walk.is_done());
-    let found = call_result(&call, &walk, &[], &[]).value;
+    let found = call_result(&call, &walk, &[], &[], &[], false).value;
     let status = found["apps"][0]["status"].as_str().expect("a status");
     assert!(status.starts_with("not answering: 7 calls"), "{status}");
     assert!(status.contains("walked once it answers"), "{status}");
@@ -1464,4 +1467,359 @@ fn a_session_bus_that_ends_is_forgotten_alone_and_starts_again() {
         Some(accessibility_daemon)
     );
     assert_ne!(daemon_of(&bus, BusKind::Session), Some(session_daemon));
+}
+
+/// A walk of Chromium's tree as it came at scale 1.5 (`placement/tests.rs`): its window's node,
+/// the view that holds its page, its web document and the page's button, which matches.
+fn chromium_walk() -> Walk {
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), MAX_NODES);
+    let nodes = [
+        (1, Some(0), 23, (0, 0, 636, 708), false),
+        (2, Some(1), 39, (10, 153, 616, 545), false),
+        (3, Some(2), names::DOCUMENT_WEB, (15, 229, 924, 818), false),
+        (4, Some(3), 43, (315, 499, 360, 120), true),
+    ];
+    for (depth, parent, role, extents, candidate) in nodes {
+        let mut node = reader::Node::default();
+        node.path = format!("/node/{depth}");
+        node.depth = depth;
+        node.parent = parent;
+        node.top = (depth > 1).then_some(1);
+        node.role = Some(role);
+        node.extents = Some(extents);
+        node.candidate = candidate;
+        walk.apps[0].nodes.push(node);
+    }
+    walk
+}
+
+/// Its one window, tiled on output 1 of seat 2, at x 1920: 616 × 688 drawn at (1936, 16), a
+/// 10-unit border around it in its surface.
+fn chromiums_window() -> (
+    Vec<WindowDescription>,
+    Vec<OutputDescription>,
+    Vec<WindowFrame>,
+) {
+    let mut window = windows_of_the_app(1).remove(0);
+    window.id = WindowId(1);
+    window.output = Some(OutputId(1));
+    window.rect = Some(yuna_types::Rect {
+        x: 1936.0,
+        y: 16.0,
+        w: 616.0,
+        h: 688.0,
+    });
+    let output = OutputDescription {
+        id: OutputId(1),
+        seat: SeatId(2),
+        name: "HEADLESS-1".to_owned(),
+        mode: crate::OutputMode::default(),
+        rect: yuna_types::Rect {
+            x: 1920.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 720.0,
+        },
+    };
+    let frame = WindowFrame {
+        id: WindowId(1),
+        geometry_offset: (10.0, 10.0),
+        geometry_size: (616.0, 688.0),
+        surface_size: Some((636.0, 708.0)),
+        client_scale: 1.5,
+    };
+    (vec![window], vec![output], vec![frame])
+}
+
+/// A node is placed on its output from its window's units and its document's: Chromium's
+/// button, laid at (200, 180) in its page, which starts 143 units down the window, is at
+/// (16 + 200, 16 + 323) on its output, 240 × 80.
+#[test]
+fn a_node_is_placed_from_its_windows_units_and_its_documents() {
+    let call = tree_call(1);
+    let (windows, outputs, frames) = chromiums_window();
+    let found = call_result(&call, &chromium_walk(), &windows, &outputs, &frames, false).value;
+    let node = &found["nodes"][0];
+    assert_eq!(node["window"], json!(1), "{found}");
+    let rect = &node["rect"];
+    let near = |key: &str, expected: f64| {
+        let value = rect[key].as_f64().unwrap_or(f64::NAN);
+        assert!((value - expected).abs() <= 0.5, "{key}: {rect}");
+    };
+    near("x", 216.0);
+    near("y", 339.0);
+    near("width", 240.0);
+    near("height", 80.0);
+    assert!(node.get("no_rect").is_none(), "{node}");
+}
+
+/// A node with no rectangle says why: its window's units unknown, its document's, its window not
+/// drawn, its program without a window.
+#[test]
+fn a_node_without_a_rectangle_says_why() {
+    let call = tree_call(1);
+    let reason = |walk: &Walk, windows: &[WindowDescription], frames: &[WindowFrame]| {
+        let (_, outputs, _) = chromiums_window();
+        let found = call_result(&call, walk, windows, &outputs, frames, false).value;
+        let node = &found["nodes"][0];
+        assert!(node["rect"].is_null(), "{found}");
+        node["no_rect"].as_str().expect("a reason").to_owned()
+    };
+    let (windows, _, frames) = chromiums_window();
+
+    let mut wrong_window = chromium_walk();
+    wrong_window.apps[0].nodes[1].extents = Some((0, 0, 700, 700));
+    let why = reason(&wrong_window, &windows, &frames);
+    assert!(why.starts_with("units unknown: its window's node"), "{why}");
+
+    let mut wrong_document = chromium_walk();
+    wrong_document.apps[0].nodes[3].extents = Some((15, 229, 900, 818));
+    let why = reason(&wrong_document, &windows, &frames);
+    assert!(why.starts_with("units unknown: its web document"), "{why}");
+
+    let mut hidden = windows.clone();
+    hidden[0].rect = None;
+    let why = reason(&chromium_walk(), &hidden, &frames);
+    assert_eq!(why, NOT_SHOWN_YET);
+
+    assert_eq!(reason(&chromium_walk(), &[], &frames), NO_WINDOW);
+    let why = reason(&chromium_walk(), &windows, &[]);
+    assert_eq!(why, "its window has not drawn yet");
+}
+
+/// A call that waits goes on waiting while its only matches have no rectangle, which a later
+/// walk may give: units unknown while a window settles, no window yet, a window not yet shown,
+/// extents not yet answered. A match placed, or one no later walk places, ends it.
+#[test]
+fn a_waiting_call_waits_on_while_its_matches_are_not_placed() {
+    let call = tree_call(1);
+    let (windows, outputs, frames) = chromiums_window();
+    let placed = call_result(&call, &chromium_walk(), &windows, &outputs, &frames, false);
+    assert!(placed.matched);
+    let mut resizing = chromium_walk();
+    resizing.apps[0].nodes[3].extents = Some((15, 229, 1575, 966));
+    let unsettled = call_result(&call, &resizing, &windows, &outputs, &frames, false);
+    assert!(!unsettled.matched, "{}", unsettled.value);
+    assert_eq!(unsettled.value["nodes"].as_array().map(Vec::len), Some(1));
+    let windowless = call_result(&call, &chromium_walk(), &[], &outputs, &frames, false);
+    assert!(!windowless.matched);
+    // Not drawn: a window told visible and not yet in view, or one about to be arranged, may be
+    // shown by a later walk; a window minimised, or on no output with nothing to arrange, not.
+    let not_drawn = |change: &dyn Fn(&mut WindowDescription), arranging: bool| {
+        let mut changed = windows.clone();
+        changed[0].rect = None;
+        change(&mut changed[0]);
+        let found = call_result(
+            &call,
+            &chromium_walk(),
+            &changed,
+            &outputs,
+            &frames,
+            arranging,
+        );
+        (found.matched, found.value["nodes"][0]["no_rect"].clone())
+    };
+    assert_eq!(not_drawn(&|_| {}, false), (false, json!(NOT_SHOWN_YET)));
+    let minimised = |window: &mut WindowDescription| window.minimised = true;
+    assert_eq!(not_drawn(&minimised, false), (true, json!(MINIMISED)));
+    let on_no_output = |window: &mut WindowDescription| window.output = None;
+    assert_eq!(not_drawn(&on_no_output, false), (true, json!(HIDDEN)));
+    assert_eq!(
+        not_drawn(&on_no_output, true),
+        (false, json!(NOT_SHOWN_YET))
+    );
+
+    // Extents asked and not answered, the walk cut first, may come; extents refused will not.
+    let mut unanswered = chromium_walk();
+    unanswered.apps[0].nodes[4].extents = None;
+    let found = call_result(&call, &unanswered, &windows, &outputs, &frames, false);
+    assert!(!found.matched);
+    assert_eq!(
+        found.value["nodes"][0]["no_rect"],
+        json!(EXTENTS_UNANSWERED)
+    );
+    unanswered.apps[0].nodes[4].extents_refused = Some("org.a11y.Error: none".to_owned());
+    let found = call_result(&call, &unanswered, &windows, &outputs, &frames, false);
+    assert!(found.matched);
+    assert_eq!(
+        found.value["nodes"][0]["no_rect"],
+        json!("no extents: its toolkit refused them: org.a11y.Error: none")
+    );
+
+    let mut root_only = chromium_walk();
+    for node in &mut root_only.apps[0].nodes {
+        node.candidate = false;
+    }
+    root_only.apps[0].nodes[0].candidate = true;
+    let root = call_result(&call, &root_only, &windows, &outputs, &frames, false);
+    assert!(root.matched, "{}", root.value);
+    assert_eq!(
+        root.value["nodes"][0]["no_rect"],
+        json!(APPLICATION_ROOT),
+        "{}",
+        root.value
+    );
+}
+
+/// A call whose wait ends between two walks answers what its last walk found, its reasons with
+/// it, timed out; with no walk kept, nothing, timed out.
+#[test]
+fn a_wait_that_ends_answers_its_last_walk() {
+    let registry = Registry::default();
+    let (windows, outputs, frames) = chromiums_window();
+    let mut resizing = chromium_walk();
+    resizing.apps[0].nodes[3].extents = Some((15, 229, 1575, 966));
+    let mut call = tree_call(1);
+    call.last_found = Some(call_result(&call, &resizing, &windows, &outputs, &frames, false).value);
+    let ended = result_json(timed_out_result(&mut call, &registry));
+    assert_eq!(ended["timed_out"], json!(true), "{ended}");
+    let reason = ended["nodes"][0]["no_rect"].as_str().unwrap_or_default();
+    assert!(
+        reason.starts_with("units unknown: its web document"),
+        "{ended}"
+    );
+    assert!(call.last_found.is_none());
+    let nothing = result_json(timed_out_result(&mut call, &registry));
+    assert_eq!(nothing["nodes"], json!([]), "{nothing}");
+    assert_eq!(nothing["timed_out"], json!(true), "{nothing}");
+}
+
+/// The JSON a result gives in its text block.
+fn result_json(result: ToolResult) -> Value {
+    let body = result.into_result(Revision::Modern);
+    let text = body["content"][0]["text"].as_str().expect("a text block");
+    serde_json::from_str(text).expect("JSON")
+}
+
+/// A node its toolkit gives no area, AccessKit's (-1, -1, -1, -1) or an empty one, has no
+/// rectangle and says so; no later walk would give it one, so it ends a wait.
+#[test]
+fn a_node_without_an_area_has_no_rectangle() {
+    let call = tree_call(1);
+    let (windows, outputs, frames) = chromiums_window();
+    for extents in [(-1, -1, -1, -1), (315, 499, 0, 0)] {
+        let mut walk = chromium_walk();
+        walk.apps[0].nodes[4].extents = Some(extents);
+        let found = call_result(&call, &walk, &windows, &outputs, &frames, false);
+        let node = &found.value["nodes"][0];
+        assert!(node["rect"].is_null(), "{node}");
+        assert_eq!(node["no_rect"], json!(NO_EXTENTS), "{node}");
+        assert!(found.matched);
+    }
+}
+
+/// A call whose wait ends while a later walk is under way answers what its last whole walk
+/// found, `timed_out` true, rather than the walk the wait's end cut.
+#[test]
+fn a_wait_that_ends_mid_walk_answers_the_last_whole_walk() {
+    let mut bus = Bus::ready("wait-ends-mid-walk");
+    let mut toolkit = embedded(&mut bus, &["/root/button"]);
+    let call = AccessibilityCall {
+        seat: bus.seat.0,
+        window: None,
+        pid: None,
+        name: Some("press".to_owned()),
+        role: None,
+        states: Vec::new(),
+        max_nodes: None,
+        wait_ms: 1_500,
+    };
+    let refused = bus
+        .accessibility
+        .call(&json!(7), Revision::Modern, 0, call, &bus.compositor);
+    assert!(refused.is_none(), "{refused:?}");
+    // The first walk ends: its node has no window, so the call waits on, its result kept.
+    bus.run_until("the first walk ends", &mut [&mut toolkit], |bus, _| {
+        bus.accessibility
+            .calls
+            .first()
+            .is_some_and(|call| call.last_found.is_some())
+    });
+    // The program stops answering: the next walk, 1 s later, is under way at the wait's end.
+    toolkit.held = Some(Vec::new());
+    bus.run_until("the call is answered", &mut [&mut toolkit], |bus, _| {
+        !bus.answers.is_empty()
+    });
+    let answer = text_json(&bus.answers[0]);
+    assert_eq!(answer["timed_out"], json!(true), "{answer}");
+    assert_eq!(
+        answer["nodes"].as_array().map(Vec::len),
+        Some(1),
+        "{answer}"
+    );
+    assert_eq!(answer["nodes"][0]["no_rect"], json!(NO_WINDOW), "{answer}");
+}
+
+/// A walk of a Chromium program Yuna woke less than 2 s ago says that its pages may not be there
+/// yet; later, or of another toolkit, it says nothing.
+#[test]
+fn a_chromium_program_just_woken_is_noted() {
+    let call = tree_call(1);
+    let mut walk = chromium_walk();
+    walk.apps[0].toolkit = Some(reader::CHROMIUM.to_owned());
+    walk.apps[0].app.woken_at = Some(Instant::now());
+    let found = call_result(&call, &walk, &[], &[], &[], false).value;
+    let note = found["apps"][0]["note"].as_str().unwrap_or_default();
+    assert!(
+        note.starts_with("Yuna turned its web content on"),
+        "{found}"
+    );
+
+    walk.apps[0].app.woken_at = Instant::now().checked_sub(WAKE_NOTE_FOR);
+    let found = call_result(&call, &walk, &[], &[], &[], false).value;
+    assert!(found["apps"][0].get("note").is_none(), "{found}");
+    walk.apps[0].toolkit = Some("GTK".to_owned());
+    walk.apps[0].app.woken_at = Some(Instant::now());
+    let found = call_result(&call, &walk, &[], &[], &[], false).value;
+    assert!(found["apps"][0].get("note").is_none(), "{found}");
+}
+
+/// Each application's root is asked its attributes once, at its embedding (ADR-0196): a program
+/// that holds that call is asked no second one when it embeds again; once it answered, with an
+/// error, it is not said woken, and a new embedding asks again.
+#[test]
+fn an_application_is_woken_once_at_its_embedding() {
+    let mut bus = Bus::ready("wake");
+    let mut toolkit = Program::connect(&mut bus, &["/root/button"]);
+    toolkit.held = Some(Vec::new());
+    let name = toolkit.name();
+    let wakes = |program: &Program| {
+        program.held.as_ref().map_or(0, |held| {
+            held.iter()
+                .filter(|call| {
+                    call.member.as_deref() == Some("GetAttributes")
+                        && call.path.as_deref() == Some("/root")
+                })
+                .count()
+        })
+    };
+    let embed = toolkit.send(socket_call("Embed", &name, "/root"));
+    bus.run_until("its root asked", &mut [&mut toolkit], |_, programs| {
+        programs[0].reply(embed).is_some() && wakes(programs[0]) == 1
+    });
+    assert!(bus.apps()[0].woken_at.is_some());
+
+    let unembed = toolkit.send(socket_call("Unembed", &name, "/root"));
+    let again = toolkit.send(socket_call("Embed", &name, "/root"));
+    bus.run_until("embedded again", &mut [&mut toolkit], |_, programs| {
+        programs[0].reply(unembed).is_some() && programs[0].reply(again).is_some()
+    });
+    for _ in 0..10 {
+        bus.round(&mut [&mut toolkit]);
+    }
+    assert_eq!(wakes(&toolkit), 1, "a second wake while the first waits");
+
+    // The fake toolkit answers `GetAttributes` with an error: nothing was woken.
+    toolkit.answer_again();
+    bus.run_until("the wake answered", &mut [&mut toolkit], |bus, _| {
+        bus.apps().first().is_some_and(|app| app.woken_at.is_none())
+    });
+    toolkit.held = Some(Vec::new());
+    let unembed = toolkit.send(socket_call("Unembed", &name, "/root"));
+    let third = toolkit.send(socket_call("Embed", &name, "/root"));
+    bus.run_until("woken again", &mut [&mut toolkit], |_, programs| {
+        programs[0].reply(unembed).is_some()
+            && programs[0].reply(third).is_some()
+            && wakes(programs[0]) == 1
+    });
 }

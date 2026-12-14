@@ -403,11 +403,16 @@ impl X11Windows {
     /// Where its window geometry starts in its surface, in X11 pixels: past its frame extents'
     /// left and top.
     pub(crate) fn geometry_offset(&self, x11: &X11Toplevel) -> Point<i32, Buffer> {
-        let extents = self
-            .window(x11)
-            .map(|window| window.properties.frame_extents)
-            .unwrap_or_default();
+        let extents = self.frame_extents(x11);
         (to_i32(extents.left), to_i32(extents.top)).into()
+    }
+
+    /// Its frame extents (`_GTK_FRAME_EXTENTS`), in X11 pixels: none once Yuna's record of it is
+    /// gone.
+    pub(crate) fn frame_extents(&self, x11: &X11Toplevel) -> FrameExtents {
+        self.window(x11)
+            .map(|window| window.properties.frame_extents)
+            .unwrap_or_default()
     }
 
     /// Whether X11 maps it, Yuna having mapped it when it asked.

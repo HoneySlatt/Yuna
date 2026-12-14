@@ -203,9 +203,8 @@ pub fn definitions() -> Value {
                 client_left with reason closed. Logs go when the seat closes. \
                 With accessibility, it joins its seat's accessibility bus, which the first such \
                 program starts, and the accessibility tool reads its tree: GTK, Qt, AccessKit \
-                (egui) and the ATK bridge's toolkits turn their accessibility on; Chromium and \
-                Electron also need --force-renderer-accessibility in their command for a page's \
-                own content. It also gets its seat's own session bus, DBUS_SESSION_BUS_ADDRESS, \
+                (egui) and the ATK bridge's toolkits turn their accessibility on, and Yuna \
+                turns Chromium's pages on once it joins the bus. It also gets its seat's own session bus, DBUS_SESSION_BUS_ADDRESS, \
                 unless env gives one: a GApplication is then unique on its seat, a second \
                 instance handing over to the first and exiting. Without accessibility, a program \
                 runs with its toolkit's accessibility off and has no session bus.",
@@ -430,19 +429,27 @@ pub fn definitions() -> Value {
                 node's window, app (its process id), role and name as AT-SPI gives them, \
                 description, states, and rect, its rectangle in its output's logical units from \
                 the output's top-left corner, the units pointer takes: click its centre to press \
-                it. name is a part of the node's name, compared without regard to case; role an \
-                AT-SPI role name (button, check box, text, frame, label…); states AT-SPI state \
-                names the node must all have (focused, checked, sensitive, showing…). window or \
-                pid limit the walk to that program's tree. A walk visits max_nodes nodes at \
-                most, 10000 by default, and gives 256 nodes at most, more true past them; each \
-                program has 3 s to answer, and one that does not is told so in apps, never \
-                holding the others; while it still owes those replies and sends nothing, later \
-                calls do not ask it again and tell it not answering. A reply gives apps first, \
-                then nodes, and stops before the program or the node that would take it past \
-                1 MiB, more true then, and left_out_apps the programs left out of apps, when \
-                some are. With wait_ms, waits up to that long for a node that matches, \
-                walking again as the programs change. A program started without accessibility \
-                is not on the bus.",
+                it. rect is null when Yuna cannot place the node right, and no_rect then says \
+                why (no window, its window not drawn, its toolkit's units unknown): use the \
+                keyboard then. Chromium's pages are read with accessibility: true alone, from \
+                about a second after the program starts; until then, its note in apps says so. \
+                name is a part of the node's name, \
+                compared without regard to case; role an AT-SPI role name (button, check box, \
+                text, frame, label…); states AT-SPI state names the node must all have \
+                (focused, checked, sensitive, showing…). window or pid limit the walk to that \
+                program's tree. A walk visits max_nodes nodes at most, 10000 by default, and \
+                gives 256 nodes at most, more true past them; each program has 3 s to answer, \
+                and one that does not is told so in apps, never holding the others; while it \
+                still owes those replies and sends nothing, later calls do not ask it again and \
+                tell it not answering. A reply gives apps first, then nodes, and stops before \
+                the program or the node that would take it past 1 MiB, more true then, and \
+                left_out_apps the programs left out of apps, when some are. With wait_ms, waits \
+                up to that long for a node that matches and has a rect, or whose no_rect no \
+                later walk changes (an application's root, a node without an area or whose \
+                extents its toolkit refused, its window minimised or hidden), walking again as \
+                the programs change; then it gives the \
+                last whole walk's nodes, timed_out true. A program started without \
+                accessibility is not on the bus.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -457,7 +464,7 @@ pub fn definitions() -> Value {
                     "max_nodes": { "type": "integer", "minimum": 1, "maximum": MAX_NODES,
                         "description": "the most nodes visited; 10000 by default" },
                     "wait_ms": { "type": "integer", "minimum": 0, "maximum": MAX_WAIT.as_millis(),
-                        "description": "how long to wait for a match; 0 by default" }
+                        "description": "how long to wait for a match placed, or never placeable; 0 by default" }
                 },
                 "required": ["seat"],
                 "additionalProperties": false

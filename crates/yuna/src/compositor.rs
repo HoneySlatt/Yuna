@@ -208,6 +208,28 @@ pub struct WindowDescription {
     pub unresponsive: bool,
 }
 
+/// What a window's client last committed of its surface, in logical units, against which the
+/// `accessibility` tool finds in what units and from what origin its toolkit counts its nodes
+/// ([ADR-0195](../../../docs/adr/0195-accessibilitys-rectangles-units-found-from-the-window-node-none-without-its-extents.md)).
+/// An X11 window's is its Xwayland surface's, X11 pixels divided by XWayland's scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowFrame {
+    /// Its id in the layout.
+    pub id: WindowId,
+    /// Where its window geometry's corner is in its surface: past a shadow or a resize border, or
+    /// an X11 window's frame extents.
+    pub geometry_offset: (f64, f64),
+    /// Its window geometry's size, which the layout places.
+    pub geometry_size: (f64, f64),
+    /// Its surface's size, none before its first buffer.
+    pub surface_size: Option<(f64, f64)>,
+    /// The scale its client draws at, in device pixels per logical unit: the fractional scale it
+    /// is told, when it asked for it (`wp_fractional_scale_v1`), else the buffer scale it last
+    /// committed; XWayland's scale for an X11 window. A toolkit counts its nodes in logical units
+    /// or in these pixels.
+    pub client_scale: f64,
+}
+
 /// What a page of a seat's windows asks for ([`Compositor::windows_page`]): the seat's windows
 /// whose id is above `after`, in id order, whose application id is `app_id` and whose client's
 /// process is `pid` when those are given, `limit` at most.
@@ -1324,6 +1346,13 @@ impl Compositor {
     /// every window; [`Compositor::windows_page`] describes a page of one seat's.
     pub fn windows(&self) -> Vec<WindowDescription> {
         self.state.describe_windows()
+    }
+
+    /// The frame of each window of `seat` the layout holds, as its client last committed it,
+    /// in no order: what `accessibility` calibrates a window's nodes against. A window with no
+    /// committed geometry is left out.
+    pub(crate) fn window_frames(&self, seat: SeatId) -> Vec<WindowFrame> {
+        self.state.describe_window_frames(seat)
     }
 
     /// A page of `seat`'s windows, described as [`Compositor::windows`] describes them: those

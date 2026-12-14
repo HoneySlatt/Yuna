@@ -191,6 +191,10 @@ pub(super) const STATES: [&str; 44] = [
 /// The role desktops and the registry's root take: `desktop frame`.
 pub(super) const DESKTOP_FRAME: u32 = 14;
 
+/// The role of a web page's document, Chromium's and Firefox's: its subtree counts in its own
+/// units (`placement.rs`).
+pub(super) const DOCUMENT_WEB: u32 = 95;
+
 /// A role's name; a number past the table, from a newer AT-SPI, as `role <n>`.
 pub(super) fn role_name(role: u32) -> String {
     usize::try_from(role)

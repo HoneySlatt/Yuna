@@ -46,14 +46,16 @@ use wayland_server::protocol::{wl_output, wl_seat, wl_surface::WlSurface};
 use yuna_ipc::Refusal;
 use yuna_layout::{MAX_SIZE, OpenOptions, WindowInfo};
 use yuna_motion::Change;
-use yuna_types::{OutputId, Rect, Size, WindowId, WindowShell};
+use yuna_types::{OutputId, Rect, SeatId, Size, WindowId, WindowShell};
 
 use crate::activation::TokenOrigin;
 use crate::command::refusal;
-use crate::compositor::{PageAsk, WindowDescription, WindowPage};
+use crate::compositor::{PageAsk, WindowDescription, WindowFrame, WindowPage};
 use crate::events::{cut, cut_in_place};
 use crate::frames::{HiddenWait, waits_for_frame};
+use crate::render::x11_surface_size;
 use crate::rest::DrawCause;
+use crate::scale::asked_fractional_scale;
 use crate::seats::seat_of_surface;
 use crate::state::{ClientState, State, client_number};
 use crate::xwayland::{X11Client, X11Toplevel};
@@ -273,6 +275,31 @@ fn size_limits(surface: &WlSurface) -> (Size, Size) {
     let (min_w, max_w) = axis(min.w, max.w);
     let (min_h, max_h) = axis(min.h, max.h);
     (Size { w: min_w, h: min_h }, Size { w: max_w, h: max_h })
+}
+
+/// The frame of X11 window `window`, whose surface is `size` X11 pixels and whose frame extents
+/// are `[left, right, top, bottom]`, at XWayland's scale `scale`: in logical units, its window
+/// geometry past its frame extents. None when the extents leave it no area.
+fn x11_window_frame(
+    window: WindowId,
+    size: (i32, i32),
+    [left, right, top, bottom]: [u32; 4],
+    scale: f64,
+) -> Option<WindowFrame> {
+    let logical = |pixels: i64| pixels as f64 / scale;
+    let inside =
+        |side: i32, before: u32, after: u32| i64::from(side) - i64::from(before) - i64::from(after);
+    let (inner_w, inner_h) = (inside(size.0, left, right), inside(size.1, top, bottom));
+    if inner_w <= 0 || inner_h <= 0 {
+        return None;
+    }
+    Some(WindowFrame {
+        id: window,
+        geometry_offset: (logical(i64::from(left)), logical(i64::from(top))),
+        geometry_size: (logical(inner_w), logical(inner_h)),
+        surface_size: Some((logical(i64::from(size.0)), logical(i64::from(size.1)))),
+        client_scale: scale,
+    })
 }
 
 /// A toplevel's window geometry: the one it set, within its surfaces' bounding box, or that
@@ -979,6 +1006,48 @@ impl State {
         (pages, read)
     }
 
+    /// The frames of `seat`'s windows ([`Compositor::window_frames`](crate::Compositor::window_frames)).
+    pub(crate) fn describe_window_frames(&self, seat: SeatId) -> Vec<WindowFrame> {
+        self.window_ids
+            .iter()
+            .filter(|&&window| self.layout.seat_of_window(window) == Some(seat))
+            .filter_map(|&window| self.window_frame(window, self.toplevel_of_window(window)?))
+            .collect()
+    }
+
+    /// The frame of `window`, whose record is `toplevel`: an xdg-shell window's from its last
+    /// commit; an X11 window's from its surface and its frame extents, in X11 pixels divided by
+    /// XWayland's scale. None without a window geometry.
+    fn window_frame(&self, window: WindowId, toplevel: &Toplevel) -> Option<WindowFrame> {
+        let surface = toplevel.wl_surface();
+        if let Some(x11) = toplevel.x11() {
+            let size = x11_surface_size(surface, x11.scale)?;
+            let extents = self.x11.frame_extents(x11);
+            let extents = [extents.left, extents.right, extents.top, extents.bottom];
+            return x11_window_frame(window, (size.w, size.h), extents, x11.scale);
+        }
+        let geometry = toplevel.geometry;
+        if geometry.size.w <= 0 || geometry.size.h <= 0 {
+            return None;
+        }
+        let rendered = with_renderer_surface_state(surface, |state| {
+            (state.surface_size(), state.buffer_scale())
+        });
+        let surface_size = rendered
+            .and_then(|(size, _)| size)
+            .map(|size| (f64::from(size.w), f64::from(size.h)));
+        let buffer_scale = rendered.map_or(1, |(_, scale)| scale.max(1));
+        let client_scale =
+            with_states(surface, asked_fractional_scale).unwrap_or(f64::from(buffer_scale));
+        Some(WindowFrame {
+            id: window,
+            geometry_offset: (f64::from(geometry.loc.x), f64::from(geometry.loc.y)),
+            geometry_size: (f64::from(geometry.size.w), f64::from(geometry.size.h)),
+            surface_size,
+            client_scale,
+        })
+    }
+
     /// The record of `window`, one the layout holds.
     fn toplevel_of_window(&self, window: WindowId) -> Option<&Toplevel> {
         self.toplevels.get(self.windows.get(&window)?)
@@ -1570,3 +1639,6 @@ impl XdgDecorationHandler for State {
     /// destroys its decoration object draws its own from then on.
     fn decoration_destroyed(&mut self, _toplevel: ToplevelSurface) {}
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,6 @@
 # 0191. Accessibility's rectangles: units found from the window node, right or null
 
-- Status: Accepted
+- Status: Superseded by [0195](0195-accessibilitys-rectangles-units-found-from-the-window-node-none-without-its-extents.md)
 - Date: 2026-12-14
 
 ## Context

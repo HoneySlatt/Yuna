@@ -639,6 +639,41 @@ in accesskit_unix 0.24.1 and accesskit_atspi_common 0.21.1 (egui 0.37.0's), egui
   688; Chromium on X11 924 × 1032, the button 240 × 80. Without the switch, Yuna saw Chromium's
   application and frame alone; after one `GetAttributes` on the frame, the page's button.
 
+Run again on 2026-12-14 for M2.18d, the raw extents each toolkit gave (`GetExtents` in window
+coordinates) beside what Yuna knew of each window, at scales 1 and 1.5; they are
+`placement/tests.rs`'s figures (`crates/yuna/src/mcp/accessibility/`). Two readings above were
+wrong:
+
+- **Chromium on X11** does not scale itself at XWayland's scale 1.5 (its device scale factor
+  stays 1): its window, its page and the page's button are all in X11 pixels, the button 240 ×
+  80 of them, 160 × 53 units on screen. Its units are not mixed.
+- **egui's window node** has extents: the window's, in device pixels (924 × 1032 for a window of
+  616 × 688 at 1.5). AccessKit gives the root the window's bounds
+  (`accesskit_atspi_common` 0.21.1, `src/node.rs:547-558`), which accesskit_winit sets at each
+  move and resize (`accesskit_winit` 0.34.2, `src/platform_impl/unix.rs:39,53`); egui's root ui
+  node below it has none, as egui gives bounds to its widgets alone. AccessKit's documentation
+  says setting those bounds "only makes sense under X11" (`accesskit_unix` 0.24.1,
+  `src/adapter.rs:169-172`); left unset, the root answers (-1, -1, -1, -1).
+- **The window node** spans either the window geometry (GTK 4, Qt, Chromium `--app`, egui, X11
+  windows) or the surface (GTK 3 on Wayland, past its 20-unit shadow; a Chromium browser window,
+  past its 10-unit border). A **web document** spans the node that holds it: in logical units
+  at scale 1 and on X11, in device pixels with its position on Wayland at 1.5.
+- Just after a window opens or is tiled, GTK 3 and Chromium give a node's extents before their
+  tree follows the window's new size: a window node of 652 × 725 for a surface of 656 × 728, a
+  web document of 1,575 × 966 for a view of 616 × 632.
+- **Chromium's web content** comes about a second after one `GetAttributes` on its window or
+  on its application's root: the call turns the mode on for the whole process, and nothing turns
+  it off (`ax_platform_node_auralinux.cc:2272-2277`, `browser_accessibility_state_impl.cc`,
+  Chromium main read on 2026-12-14); a second window's page is read with no call of its own.
+  `--force-renderer-accessibility=basic` sets a mode that call already holds.
+  Chromium applies the host's policies (`/etc/chromium/policies/managed`) to any profile: a
+  force-installed extension opened its help page in a new tab, the active one, during a test;
+  `--disable-extensions` keeps it out.
+- **A wide page**: a page of 9,000 buttons is a tree of 9,231 nodes, which a walk of three calls a
+  node does not read within 3 s on the Steam Deck; one of 3,000 buttons, 3,231 nodes, it does.
+  Woken from its load on, Chromium answered some 200 nodes' calls in 3 s under load while it
+  built the wide page's tree.
+
 ## Scenes, damage and planes
 
 Read in their sources on 2026-11-19 for [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)

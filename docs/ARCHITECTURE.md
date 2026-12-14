@@ -985,7 +985,8 @@ An agent reads the trees of the programs it started with `accessibility: true` t
 `accessibility` tool. [`mcp/accessibility/mod.rs`](../crates/yuna/src/mcp/accessibility/mod.rs)
 gives the call and its bounds; `bus.rs` the buses' start; `registry.rs` the registry's answers;
 `session.rs` the session bus's; `reader.rs` a walk, bounded in what it keeps of each reply;
-`flights.rs` the walks' calls waiting, and what a program that does not answer owes;
+`placement.rs` where a node is in its window; `flights.rs` the walks' calls waiting, and what a
+program that does not answer owes;
 [`dbus/`](../crates/yuna/src/dbus/mod.rs) Yuna's own D-Bus client.
 
 - The seat's first `spawn` with `accessibility: true` starts both daemons, never before, once both
@@ -994,7 +995,17 @@ gives the call and its bounds; `bus.rs` the buses' start; `registry.rs` the regi
   both addresses, `AT_SPI_BUS_ADDRESS` and `DBUS_SESSION_BUS_ADDRESS`.
 - A call walks the trees of the applications on its seat's accessibility bus, its calls
   pipelined. Each application has a deadline (`APP_DEADLINE`), so that one that does not answer
-  never holds the others. A node's rectangle is in the units `pointer` takes.
+  never holds the others. Each application's root is asked its attributes once, when it embeds,
+  which turns Chromium's web content on
+  ([ADR-0196](adr/0196-accessibility-chromium-woken-once-at-its-embedding.md)). A call that waits
+  ends on a node placed, or one no later walk places
+  ([ADR-0197](adr/0197-accessibilitys-waits-a-node-placed-or-never-placeable.md)).
+- A node's rectangle is in the units `pointer` takes: where the compositor draws its window, plus
+  where its toolkit puts it, in units and from an origin `placement.rs` finds by comparing its
+  window node's extents with the window's frame the compositor gives (`Compositor::window_frames`:
+  its geometry in its surface, its surface's size, its client's scale), and a web document's with
+  its parent's. A node it cannot place right has none, and the reason
+  ([ADR-0195](adr/0195-accessibilitys-rectangles-units-found-from-the-window-node-none-without-its-extents.md)).
 - Neither bus has a reply timeout. A walk's calls still waiting when it ends become stuck calls
   of their application; one application has 32 calls waiting at most, every walk's and its stuck
   ones together. An application with a stuck call past its deadline, and nothing heard from it

@@ -36,10 +36,22 @@
 //! `states`. Its window is the seat's window of its application's process; when that process has
 //! several, the one whose title is the name of the node's window node, the root's child above it.
 //! Its rectangle is in its output's logical units from the output's corner, the units `pointer`
-//! takes: where Yuna draws the window, plus the node's extents in window coordinates less its
-//! window node's ([`reader::Walk::rect_in_window`]): GTK 4 counts them from its window widget's
-//! origin, Qt from its window's corner, and Qt on X11 in its own logical pixels, Xwayland's
-//! pixels divided by its device pixel ratio, which is Xwayland's scale (ADR-0068).
+//! takes: where Yuna draws the window, plus where its toolkit puts the node in it, in units and
+//! from an origin found for each window from its window node's extents, and for each web
+//! document from its parent's (`placement.rs`,
+//! [ADR-0195](../../../../../docs/adr/0195-accessibilitys-rectangles-units-found-from-the-window-node-none-without-its-extents.md)).
+//! A rectangle is right or null: a node without one says why in `no_rect` ([`NoRect`]). A call
+//! that waits goes on until a match is placed, or has a reason no later walk changes: a program
+//! has its tree before its window, and a window just opened or resized gives its nodes' extents
+//! before its tree follows its size. When its wait ends, it gives what its last whole walk
+//! found, `timed_out` true
+//! ([ADR-0197](../../../../../docs/adr/0197-accessibilitys-waits-a-node-placed-or-never-placeable.md)).
+//!
+//! **Chromium's web content** is off until an assistive program asks: each application's root is
+//! asked its attributes once, when it embeds, as Orca does, which turns Chromium's on for the
+//! whole program about a second later ([`wake`],
+//! [ADR-0196](../../../../../docs/adr/0196-accessibility-chromium-woken-once-at-its-embedding.md));
+//! for 2 s after, a walk of it says so in `apps`.
 //!
 //! Bounds: at most [`MAX_NODES`] nodes visited by a call, fewer with `max_nodes`;
 //! [`reader::MAX_DEPTH`] levels; [`reader::IN_FLIGHT_PER_APP`] calls waiting on one application,
@@ -54,7 +66,8 @@
 //! are overdue and nothing came from it since, a later walk asks it nothing and says it is not
 //! answering (`flights.rs`). A reply is taken only from the connection its call went to, or from
 //! the bus, which answers for a callee that left. A call with `wait_ms`, at most [`MAX_WAIT`] on
-//! real time, walks again while nothing matches: once an application embeds, a client of its
+//! real time, walks again while no match is placed or never placeable (ADR-0197): once an
+//! application embeds, a client of its
 //! seat commits or a process is known, no sooner than [`REWALK_AFTER`] after the last walk, and
 //! at least every [`REWALK_INTERVAL`]. Its first walk always ends; a later one is cut by the
 //! wait's end. Calls count against [`MAX_WAITING_CALLS`](super::tools::MAX_WAITING_CALLS) while
@@ -65,6 +78,7 @@
 mod bus;
 mod flights;
 mod names;
+mod placement;
 mod reader;
 mod registry;
 mod session;
@@ -87,7 +101,7 @@ use yuna_types::{OutputId, SeatId, WindowId};
 
 use super::protocol::Revision;
 use super::tools::{AccessibilityCall, MAX_WAIT, TextBudget, ToolResult, text_block_cost};
-use crate::compositor::{Compositor, OutputDescription, WindowDescription};
+use crate::compositor::{Compositor, OutputDescription, WindowDescription, WindowFrame};
 use crate::dbus::{
     BUS_INTERFACE, BUS_NAME, BUS_PATH, Body, Connection, Kind, Message, unix_address,
 };
@@ -97,7 +111,7 @@ use crate::state::State;
 use bus::{BusFiles, BusKind, START_LIMIT};
 use flights::Flights;
 use reader::{AppWalk, Filter, Query, Room, Walk};
-use registry::Registry;
+use registry::{ACCESSIBLE, Registry};
 
 pub(super) use bus::DAEMON;
 
@@ -169,6 +183,9 @@ enum Pending {
     Match,
     /// The process of the application on this connection.
     Process(String),
+    /// The attributes of the root of the application on this connection, asked once at its
+    /// embedding to turn a Chromium program's web content on; the reply is not kept.
+    Wake(String),
     /// A walk's call: its call's key, its walk's serial, its application, by index in the walk
     /// and by bus name, its node, what it asks, and when it was sent.
     Walk {
@@ -197,7 +214,9 @@ impl Pending {
         };
         sender == BUS_NAME
             || match self {
-                Pending::Walk { bus_name, .. } | Pending::Stuck(bus_name) => sender == bus_name,
+                Pending::Walk { bus_name, .. }
+                | Pending::Stuck(bus_name)
+                | Pending::Wake(bus_name) => sender == bus_name,
                 Pending::Name | Pending::Match | Pending::Process(_) => false,
             }
     }
@@ -373,6 +392,11 @@ struct TreeCall {
     walk: Option<UnderWay>,
     /// When its last walk ended: none before the first ends.
     last_end: Option<Instant>,
+    /// What its last walk found, when it found nothing to end the wait with: its answer when the
+    /// wait ends, so that a node not yet placed is still told, with its reason. Its text is
+    /// within the bytes reserved for its answer, 1 MiB; held as JSON, some five times that at
+    /// worst, for up to [`MAX_WAIT`], on each of the calls waiting, whose number is bounded.
+    last_found: Option<Value>,
     /// What its last walk saw when it started: the compositor's commits and the registry's
     /// generation. Either moving says a tree may have changed.
     seen: (u64, u64),
@@ -776,6 +800,7 @@ impl Accessibility {
             wait_until: (!wait.is_zero()).then(|| Instant::now() + wait),
             walk: None,
             last_end: None,
+            last_found: None,
             seen: (0, 0),
             timer: None,
         });
@@ -1098,12 +1123,15 @@ impl Accessibility {
                     );
                     match send(&mut bus.daemon, call) {
                         Some(serial) => {
-                            bus.daemon.pending.insert(serial, Pending::Process(name));
+                            bus.daemon
+                                .pending
+                                .insert(serial, Pending::Process(name.clone()));
                         }
                         // Not asked, its process stays unknown: walked, its nodes without a
                         // window, rather than never walked.
                         None => bus.registry.set_pid(&name, None),
                     }
+                    wake(bus, &name);
                 }
             }
             Kind::Signal => {
@@ -1200,6 +1228,15 @@ impl Accessibility {
                     bus.flights.answered(&bus_name);
                 }
                 deliver(&mut self.calls, (call, walk), app, node, query, reply);
+            }
+            // Its reply says nothing Yuna keeps; the bus answers for a program that left. An
+            // error, the program's or the bus's, woke nothing: no note says it did.
+            Pending::Wake(name) => {
+                if reply.kind == Kind::Error
+                    && let Some(bus) = self.buses.accessibility.get_mut(&seat)
+                {
+                    bus.registry.not_woken(&name);
+                }
             }
             Pending::Stuck(app) => {
                 if let Some(bus) = self.buses.accessibility.get_mut(&seat) {
@@ -1357,17 +1394,35 @@ impl Accessibility {
                     under_way.walk.cut_at_wait();
                 }
                 let ended = under_way.walk.is_done();
-                if ended && let Some(UnderWay { walk, serial, .. }) = call.walk.take() {
+                if ended && let Some(under_way) = call.walk.take() {
                     if let Some(bus) = self.buses.accessibility.get_mut(&seat) {
-                        leave_behind(bus, call.key, serial, now);
+                        leave_behind(bus, call.key, under_way.serial, now);
                     }
+                    let walk = under_way.walk;
                     call.last_end = Some(now);
                     let (described, outputs) = windows.get_or_insert_with(|| {
                         (compositor.windows(), compositor.output_descriptions())
                     });
-                    let found = call_result(call, &walk, described, outputs);
-                    (found.matched || call.wait_until.is_none() || wait_over)
-                        .then(|| ToolResult::done(found.value))
+                    let frames = compositor.window_frames(seat);
+                    // An arrangement waits for an output, with none: it shows nothing then.
+                    let arranging = compositor.arrangement_pending() && !outputs.is_empty();
+                    let found = call_result(call, &walk, described, outputs, &frames, arranging);
+                    if found.matched || call.wait_until.is_none() {
+                        Some(ToolResult::done(found.value))
+                    } else if wait_over {
+                        // A walk the wait's end cut holds part of a tree: the last whole walk's
+                        // answer, when there was one, says more.
+                        let cut = walk.apps.iter().any(|app| app.waited_out);
+                        let mut value = match call.last_found.take() {
+                            Some(last) if cut => last,
+                            _ => found.value,
+                        };
+                        value["timed_out"] = json!(true);
+                        Some(ToolResult::done(value))
+                    } else {
+                        call.last_found = Some(found.value);
+                        None
+                    }
                 } else {
                     None
                 }
@@ -1562,6 +1617,40 @@ fn send(daemon: &mut Daemon, message: Message) -> Option<u32> {
     }
 }
 
+/// Asks the root of the application `name` just embedded on `bus` its attributes, once, as Orca
+/// does: Chromium turns its web content on for the whole program at an AT-SPI client's first
+/// `GetAttributes`, its windows opened later included
+/// (`ax_platform_node_auralinux.cc`, ADR-0196). Every toolkit is asked, its toolkit not yet
+/// known: the others answer and change nothing. A program that never answers keeps the call
+/// waiting until it leaves the bus, which then answers; it is asked no second one meanwhile, so
+/// that the calls Yuna waits on stay within the bus's bound ([`bus::MAX_REPLIES`]).
+fn wake(bus: &mut AccessibilityBus, name: &str) {
+    let waiting = bus
+        .daemon
+        .pending
+        .values()
+        .any(|pending| matches!(pending, Pending::Wake(woken) if woken == name));
+    if waiting {
+        return;
+    }
+    let Some(root) = bus
+        .registry
+        .apps()
+        .iter()
+        .find(|app| app.bus_name == name)
+        .map(|app| app.root.clone())
+    else {
+        return;
+    };
+    let call = Message::method_call(name, &root, ACCESSIBLE, "GetAttributes", Body::empty());
+    if let Some(serial) = send(&mut bus.daemon, call) {
+        bus.daemon
+            .pending
+            .insert(serial, Pending::Wake(name.to_owned()));
+        bus.registry.woken(name, Instant::now());
+    }
+}
+
 /// Leaves the calls of walk `serial` of call `key` that still wait for a reply on `bus` to their
 /// applications, as stuck calls: the walk ended at `ended`, cut at its deadline or its wait's end,
 /// or dropped with its call, and no longer waits for them ([`Flights::leave_behind`]).
@@ -1622,12 +1711,16 @@ struct Found {
 /// their worst, 256 nodes whose name and description are 1,000 control characters each cost some
 /// 3.6 MB in the line, and 128 applications, each with a name, a toolkit and a failure of 1,000
 /// control characters and its process's 10,000 windows, some 29.6 MB (`tests.rs`). `matched`
-/// says whether a node matched, given or not, so that a call that waits ends once one does.
+/// says whether a node matched, given or not, placed or never placeable ([`NoRect::Lasting`]),
+/// so that a call that waits ends once one does (ADR-0197). `arranging` says that an arrangement
+/// is pending, which shows a window just mapped at the next refresh.
 fn call_result(
     call: &TreeCall,
     walk: &Walk,
     windows: &[WindowDescription],
     outputs: &[OutputDescription],
+    frames: &[WindowFrame],
+    arranging: bool,
 ) -> Found {
     let seat_windows: Vec<&WindowDescription> = windows
         .iter()
@@ -1655,21 +1748,25 @@ fn call_result(
         } else {
             "complete".to_owned()
         };
-        json!({
+        let mut described = json!({
             "pid": app.app.pid,
             "name": app.nodes.first().and_then(|root| root.name.as_deref()).map(clipped),
             "toolkit": app.toolkit,
             "windows": windows_of(app.app.pid).iter().map(|window| window.id.0).collect::<Vec<u64>>(),
             "nodes_visited": app.nodes.len(),
             "status": status,
-        })
+        });
+        if let Some(note) = wake_note(app) {
+            described["note"] = json!(note);
+        }
+        described
     };
     // The result with no application and no node, `more` and the count left out at their
     // widest: what each record adds to. The applications go first: each says how its walk went,
     // which tells whether its nodes are all there.
-    let mut budget = TextBudget::new(text_block_cost(
-        &json!({ "nodes": [], "more": false, "apps": [], "left_out_apps": u64::MAX }),
-    ));
+    let mut budget = TextBudget::new(text_block_cost(&json!({
+        "nodes": [], "more": false, "apps": [], "left_out_apps": u64::MAX, "timed_out": true
+    })));
     let (apps, left_out_apps) = budget.take_list(walk.apps.iter().map(describe_app));
     let mut nodes = Vec::new();
     let mut matched = false;
@@ -1678,9 +1775,9 @@ fn call_result(
         let app = &walk.apps[app_index];
         let node = &app.nodes[node_index];
         let candidates = windows_of(app.app.pid);
-        let window = match candidates.as_slice() {
-            [only] => Some(*only),
-            [] => None,
+        let found_window = match candidates.as_slice() {
+            [only] => Ok(*only),
+            [] => Err(NoRect::Passing(NO_WINDOW.to_owned())),
             several => {
                 // A window without a title is one whose node has no name; a title several
                 // windows share names none of them. Cut as a description cuts its title.
@@ -1695,42 +1792,53 @@ fn call_result(
                     .filter(|window| window.title.as_deref().unwrap_or_default() == title)
                     .collect();
                 match titled.as_slice() {
-                    [only] => Some(*only),
-                    _ => None,
+                    [only] => Ok(*only),
+                    _ => Err(NoRect::Passing(format!(
+                        "no window: its program has {} windows on the seat, and not one alone is \
+                         titled as its window's node is named",
+                        several.len()
+                    ))),
                 }
             }
         };
+        let window = found_window.as_ref().ok().copied();
         if call.window.is_some() && window.map(|window| window.id) != call.window {
             continue;
         }
-        let rect = window.and_then(|window| {
-            let (x, y, width, height) = walk.rect_in_window(app_index, node_index)?;
-            let drawn = window.rect?;
-            let output = outputs
-                .iter()
-                .find(|output| Some(output.id) == window.output)?;
-            Some(json!({
-                "x": drawn.x - output.rect.x + f64::from(x),
-                "y": drawn.y - output.rect.y + f64::from(y),
-                "width": width,
-                "height": height,
-            }))
-        });
-        let described = json!({
+        let rect = if node.depth == 0 {
+            Err(NoRect::Lasting(APPLICATION_ROOT.to_owned()))
+        } else {
+            found_window.and_then(|window| {
+                let place = Place {
+                    outputs,
+                    frames,
+                    arranging,
+                };
+                window_rect(walk, (app_index, node_index), window, &place)
+            })
+        };
+        matched |= !matches!(rect, Err(NoRect::Passing(_)));
+        // Past the cut, the matches are still weighed for `matched`, and not given.
+        if nodes_cut {
+            continue;
+        }
+        let mut described = json!({
             "window": window.map(|window| window.id.0),
             "app": app.app.pid,
             "role": node.role.map(names::role_name),
             "name": node.name.as_deref().map(clipped),
             "description": node.description.as_deref().map(clipped),
             "states": node.states.as_deref().map(names::state_names).unwrap_or_default(),
-            "rect": rect,
+            "rect": rect.as_ref().ok(),
             "output": window.and_then(|window| window.output).map(|output: OutputId| output.0),
         });
-        matched = true;
+        if let Err(NoRect::Lasting(why) | NoRect::Passing(why)) = rect {
+            described["no_rect"] = json!(why);
+        }
         let comma = usize::from(!nodes.is_empty());
         if !budget.take(text_block_cost(&described) + comma) {
             nodes_cut = true;
-            break;
+            continue;
         }
         nodes.push(described);
     }
@@ -1742,6 +1850,143 @@ fn call_result(
     Found { value, matched }
 }
 
+/// Why a node has no rectangle, as the agent is told it in `no_rect`, and whether a later walk
+/// may give it one: a call that waits goes on while its matches' reasons may pass
+/// ([ADR-0197](../../../../../docs/adr/0197-accessibilitys-waits-a-node-placed-or-never-placeable.md)).
+#[derive(Debug, Clone, PartialEq)]
+enum NoRect {
+    /// No later walk gives it one: an application's root, a node its toolkit gives no area or
+    /// whose extents it refused, a window minimised or hidden.
+    Lasting(String),
+    /// A later walk may: no window yet, a window not yet shown, extents not yet answered, units
+    /// unknown while a window settles, or other reasons that may or may not pass.
+    Passing(String),
+}
+
+/// Why a node has no rectangle when its toolkit gives it no area: a container without bounds of
+/// its own, egui's for one.
+const NO_EXTENTS: &str = "no extents: its toolkit gives it no area";
+
+/// Why a node has no rectangle while its extents were asked and not answered: its walk was cut.
+const EXTENTS_UNANSWERED: &str = "no extents yet: its toolkit has not answered";
+
+/// Why a node has no rectangle when its window is minimised.
+const MINIMISED: &str = "its window is minimised";
+
+/// Why a node has no rectangle when its window is on no output, none arranged anew.
+const HIDDEN: &str = "its window is hidden: on no output";
+
+/// Why a node has no rectangle when its window is about to be shown: arranged at the next
+/// refresh, or told visible and not yet slid into view.
+const NOT_SHOWN_YET: &str = "its window is not shown yet";
+
+/// How long after Yuna woke a Chromium program a walk says so: its pages' nodes come about a
+/// second after the wake.
+const WAKE_NOTE_FOR: Duration = Duration::from_secs(2);
+
+/// What a walk of `app` says of its wake, when it is a Chromium program Yuna woke less than
+/// [`WAKE_NOTE_FOR`] ago: that its pages' nodes may not be there yet.
+fn wake_note(app: &AppWalk) -> Option<String> {
+    if app.toolkit.as_deref() != Some(reader::CHROMIUM) {
+        return None;
+    }
+    let since = app.app.woken_at?.elapsed();
+    (since < WAKE_NOTE_FOR).then(|| {
+        format!(
+            "Yuna turned its web content on {} ms ago: its pages' nodes come about a second \
+             after; walk again, or give wait_ms",
+            since.as_millis()
+        )
+    })
+}
+
+/// Why an application's root, which is in no window, has no rectangle.
+const APPLICATION_ROOT: &str = "an application's root is in no window";
+
+/// Why a node has no rectangle when its program has no window on the seat.
+const NO_WINDOW: &str = "no window: its program has none on the seat";
+
+/// What places a node on its output beside its walk: the outputs, the windows' frames, and
+/// whether an arrangement is pending, which shows a window just mapped at the next refresh.
+struct Place<'a> {
+    outputs: &'a [OutputDescription],
+    frames: &'a [WindowFrame],
+    arranging: bool,
+}
+
+/// The rectangle of node `node`, `(application, node)` of `walk`, on the output of `window`, its
+/// window, in the output's logical units from its corner: where `window` is drawn, plus where its
+/// toolkit puts the node in it, in units found from its window's node and its frame in `frames`
+/// (`placement.rs`). Why it has none otherwise, as the agent is told it.
+fn window_rect(
+    walk: &Walk,
+    (app, node): (usize, usize),
+    window: &WindowDescription,
+    place: &Place<'_>,
+) -> Result<Value, NoRect> {
+    let output = place
+        .outputs
+        .iter()
+        .find(|output| Some(output.id) == window.output);
+    let (Some(drawn), Some(output)) = (window.rect, output) else {
+        return Err(if window.minimised {
+            NoRect::Lasting(MINIMISED.to_owned())
+        } else if window.output.is_none() && !place.arranging {
+            NoRect::Lasting(HIDDEN.to_owned())
+        } else {
+            NoRect::Passing(NOT_SHOWN_YET.to_owned())
+        });
+    };
+    let frame = place
+        .frames
+        .iter()
+        .find(|frame| frame.id == window.id)
+        .ok_or_else(|| NoRect::Passing("its window has not drawn yet".to_owned()))?;
+    let nodes = &walk.apps[app].nodes;
+    let entry = &nodes[node];
+    let extents = match (entry.extents, &entry.extents_refused) {
+        // AccessKit answers (-1, -1, -1, -1) for a node without bounds.
+        (Some((_, _, width, height)), _) if width <= 0 || height <= 0 => {
+            return Err(NoRect::Lasting(NO_EXTENTS.to_owned()));
+        }
+        (Some(extents), _) => extents,
+        (None, Some(why)) => {
+            return Err(NoRect::Lasting(format!(
+                "no extents: its toolkit refused them: {why}"
+            )));
+        }
+        (None, None) => return Err(NoRect::Passing(EXTENTS_UNANSWERED.to_owned())),
+    };
+    let window_node = walk
+        .window_node(app, node)
+        .and_then(|window| window.extents);
+    let units = placement::window_units(window_node, frame).map_err(NoRect::Passing)?;
+    let documents = document_scales(nodes, node, frame.client_scale).map_err(NoRect::Passing)?;
+    let placed = placement::place(extents, documents, units);
+    Ok(json!({
+        "x": drawn.x - output.rect.x + placed.x,
+        "y": drawn.y - output.rect.y + placed.y,
+        "width": placed.width,
+        "height": placed.height,
+    }))
+}
+
+/// The scale of the web documents node `node` of `nodes` is in, itself included, against the
+/// units of its window: each document's against its parent's, multiplied; 1 outside any.
+fn document_scales(nodes: &[reader::Node], node: usize, client_scale: f64) -> Result<f64, String> {
+    let mut scale = 1.0;
+    let mut at = Some(node);
+    while let Some(index) = at {
+        let entry = &nodes[index];
+        if entry.role == Some(names::DOCUMENT_WEB) {
+            let holder = entry.parent.and_then(|parent| nodes[parent].extents);
+            scale *= placement::document_scale(entry.extents, holder, client_scale)?;
+        }
+        at = entry.parent;
+    }
+    Ok(scale)
+}
+
 /// The status of an application a walk did not ask, not answering: `owed` calls of earlier walks
 /// still wait for its reply.
 fn not_answering_status(owed: usize) -> String {
@@ -1751,15 +1996,20 @@ fn not_answering_status(owed: usize) -> String {
     )
 }
 
-/// What a call whose wait ended answers: its plain failure when the process it names never
-/// joined the bus, else no node, timed out.
-fn timed_out_result(call: &TreeCall, registry: &Registry) -> ToolResult {
+/// What a call whose wait ended between two walks answers: its plain failure when the process it
+/// names never joined the bus, else what its last walk found, or nothing, timed out.
+fn timed_out_result(call: &mut TreeCall, registry: &Registry) -> ToolResult {
     if let Some(pid) = call.pid
         && !registry.apps().iter().any(|app| app.pid == Some(pid))
     {
         return ToolResult::failed(not_on_bus_message(call.seat, pid, call.window));
     }
-    ToolResult::done(json!({ "nodes": [], "more": false, "apps": [], "timed_out": true }))
+    let mut found = call
+        .last_found
+        .take()
+        .unwrap_or_else(|| json!({ "nodes": [], "more": false, "apps": [] }));
+    found["timed_out"] = json!(true);
+    ToolResult::done(found)
 }
 
 /// `text` cut at [`MAX_TEXT`] characters.

@@ -136,9 +136,27 @@ impl FractionalScaleHandler for State {
     /// A client asks the preferred scale of `surface`: it learns it at once, even if it was told
     /// it before through `wl_surface` alone.
     fn new_fractional_scale(&mut self, surface: WlSurface) {
+        with_states(&surface, |states| {
+            states
+                .data_map
+                .insert_if_missing(AskedFractionalScale::default);
+        });
         let root = tree_root(&surface);
         self.tell_surface_preferred_scale(&root, &surface);
     }
+}
+
+/// Kept in a surface's data map once its client asks its fractional scale: it then draws at the
+/// scale it is told, rather than at a buffer scale. Never removed: a client that destroys its
+/// fractional scale object keeps drawing as it chose, which its next commits show.
+#[derive(Debug, Default)]
+struct AskedFractionalScale;
+
+/// The fractional scale the surface whose state is `states` was last told, once its client asked
+/// for it; none when it never asked, or was never told one.
+pub(crate) fn asked_fractional_scale(states: &SurfaceData) -> Option<f64> {
+    states.data_map.get::<AskedFractionalScale>()?;
+    with_fractional_scale(states, |state| state.preferred_scale())
 }
 
 #[cfg(test)]

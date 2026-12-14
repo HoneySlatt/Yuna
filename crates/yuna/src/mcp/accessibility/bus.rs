@@ -82,9 +82,11 @@ const OWN_CALLS: usize = 2;
 /// bus. That is its walks' calls ([`MAX_WALK_CALLS`]: those in flight, [`super::MAX_IN_FLIGHT`],
 /// and the stuck calls of every application, [`MAX_APPS`] times
 /// [`super::reader::IN_FLIGHT_PER_APP`]), the process asked of each application embedded
-/// ([`MAX_APPS`]), and its own calls ([`OWN_CALLS`]). With no reply timeout, a call to a frozen
+/// ([`MAX_APPS`]), a wake of each connection's root, never two at once on one connection, which
+/// may outlive its application's embedding ([`MAX_CONNECTIONS`]), and its own calls
+/// ([`OWN_CALLS`]). With no reply timeout, a call to a frozen
 /// program waits as long as the program lives: this bound, not a timer, is what holds.
-pub(crate) const MAX_REPLIES: usize = MAX_WALK_CALLS + MAX_APPS + OWN_CALLS;
+pub(crate) const MAX_REPLIES: usize = MAX_WALK_CALLS + MAX_APPS + MAX_CONNECTIONS + OWN_CALLS;
 
 /// The program each bus runs.
 pub(crate) const DAEMON: &str = "dbus-daemon";
@@ -361,9 +363,10 @@ mod tests {
             // 8 MiB queued to or from a connection, against at-spi's 1,000,000,000 bytes.
             assert!(text.contains(r#"<limit name="max_incoming_bytes">8388608</limit>"#));
             assert!(text.contains(r#"<limit name="max_outgoing_bytes">8388608</limit>"#));
-            // 512 in flight, 128 applications' 32 stuck calls, 128 processes asked, Yuna's 2.
-            assert_eq!(MAX_REPLIES, 512 + 128 * 32 + 128 + 2);
-            assert!(text.contains(r#"<limit name="max_replies_per_connection">4738</limit>"#));
+            // 512 in flight, 128 applications' 32 stuck calls, 128 processes asked, 256
+            // connections' roots woken, Yuna's 2.
+            assert_eq!(MAX_REPLIES, 512 + 128 * 32 + 128 + 256 + 2);
+            assert!(text.contains(r#"<limit name="max_replies_per_connection">4994</limit>"#));
             // No reply timeout: dbus-daemon's default is never, and no timer runs once every
             // call is answered.
             assert!(!text.contains("reply_timeout"), "{text}");

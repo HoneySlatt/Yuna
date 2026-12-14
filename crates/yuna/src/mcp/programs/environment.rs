@@ -65,8 +65,8 @@ pub const CALLER_PREFIX: &str = "YUNA_CALLER_";
 /// address alone; AccessKit once its session bus says accessibility is on; Qt turns on with the
 /// address, `QT_LINUX_ACCESSIBILITY_ALWAYS_ON` past it; the ATK bridge of GTK 3, Firefox,
 /// Chromium and Electron, which ask whether accessibility is on, read `GNOME_ACCESSIBILITY` and
-/// `ACCESSIBILITY_ENABLED`. Chromium and Electron also need `--force-renderer-accessibility` in
-/// their command for a page's own tree.
+/// `ACCESSIBILITY_ENABLED`. A Chromium page's own tree comes once Yuna asks its root's
+/// attributes, when it joins the bus (`mcp/accessibility`, ADR-0196).
 pub const ACCESSIBILITY_VARIABLES: &[(&str, &str)] = &[
     ("GNOME_ACCESSIBILITY", "1"),
     ("ACCESSIBILITY_ENABLED", "1"),

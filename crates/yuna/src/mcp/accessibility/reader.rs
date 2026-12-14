@@ -4,9 +4,10 @@
 //! (`GetChildren`, since `Cache.GetItems` is empty in Qt and partial in GTK 4), its role
 //! (`GetRole`) and its name (the `Name` property). A node whose role and name pass the call's
 //! filter is a candidate: its states (`GetState`), its description and its extents in window
-//! coordinates (`Component.GetExtents(1)`) are asked then; a window's own node, a child of the
-//! root, has its extents asked too, which place its nodes in the window ([`Walk::rect_in_window`]).
-//! Each application's root is also asked its toolkit's name.
+//! coordinates (`Component.GetExtents(1)`) are asked then. A window's own node, a child of the
+//! root, a web document and the node that holds it have their extents asked too: they give the
+//! units the window's nodes are counted in (`placement.rs`). Each application's root is also
+//! asked its toolkit's name.
 //!
 //! The walk only makes calls and takes their replies: its owner sends them, at most
 //! [`IN_FLIGHT_PER_APP`] in flight for one application, fewer when the application's room is
@@ -26,7 +27,7 @@ use zbus::wire::{OwnedObjectPath, OwnedVariant, Variant};
 
 use super::registry::{ACCESSIBLE, APPLICATION, App, COMPONENT, NULL_PATH, PROPERTIES};
 use super::{clipped, names};
-use crate::dbus::{Body, Kind, Message};
+use crate::dbus::{BUS_NAME, Body, Kind, Message};
 
 /// How many of one application's calls may wait for their replies at once, in flight and stuck
 /// together, every walk's (`flights.rs`).
@@ -46,6 +47,9 @@ pub(super) const STATE_WORDS: usize = 2;
 
 /// AT-SPI's coordinates of a window: from its top-left corner.
 const WINDOW_COORDINATES: u32 = 1;
+
+/// The toolkit name of Chromium's and Electron's ATK bridge (`atk_util_auralinux.cc`).
+pub(super) const CHROMIUM: &str = "Chromium";
 
 /// Whether a walk asks an application anything, from the calls earlier walks left waiting on it
 /// (`flights.rs`).
@@ -111,14 +115,21 @@ pub(super) struct Node {
     pub depth: usize,
     /// The index of the window's node above it, a child of the root; none for the root.
     pub top: Option<usize>,
+    /// The index of its parent; none for the root.
+    pub parent: Option<usize>,
     pub role: Option<u32>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub states: Option<Vec<u32>>,
     /// `(x, y, width, height)`, in its window's coordinates.
     pub extents: Option<(i32, i32, i32, i32)>,
+    /// Why its toolkit gave no extents when asked: its error, or a reply of another shape, cut.
+    /// None while they were not asked, not answered, or given.
+    pub extents_refused: Option<String>,
     /// Its children, role and name not yet answered.
     first_replies_left: u8,
+    /// Its extents were asked.
+    extents_asked: bool,
     pub candidate: bool,
 }
 
@@ -202,7 +213,7 @@ impl Walk {
             }
             if walk.take_budget() {
                 app_walk.queue.push_back((0, Query::Toolkit));
-                add_node(&mut app_walk, root, 0, None);
+                add_node(&mut app_walk, root, 0, None, None);
             } else {
                 app_walk.cut = true;
             }
@@ -261,6 +272,15 @@ impl Walk {
     /// Takes `reply`, a method return or an error, to `query` of node `node` of application
     /// `app`.
     pub(super) fn take_reply(&mut self, app: usize, node: usize, query: Query, reply: &Message) {
+        // The bus's own error, for a program that left or a bound it met, is not the toolkit's
+        // refusal: its extents stay unanswered.
+        if query == Query::Extents
+            && reply.kind == Kind::Error
+            && reply.sender.as_deref() == Some(BUS_NAME)
+        {
+            self.take_unsent(app, node, query);
+            return;
+        }
         let answer = match reply.kind {
             Kind::MethodReturn => Ok(reply),
             _ => Err(reply.error_text()),
@@ -272,6 +292,15 @@ impl Walk {
     pub(super) fn take_unsent(&mut self, app: usize, node: usize, query: Query) {
         let why = "the call could not be sent to the bus".to_owned();
         self.take_answer(app, node, query, Err(why));
+        // Yuna's failure, not the toolkit's: its extents stay unanswered.
+        if query == Query::Extents
+            && let Some(entry) = self
+                .apps
+                .get_mut(app)
+                .and_then(|app_walk| app_walk.nodes.get_mut(node))
+        {
+            entry.extents_refused = None;
+        }
     }
 
     /// Takes the answer to `query` of node `node` of application `app`: its reply, or why it
@@ -288,6 +317,15 @@ impl Walk {
         };
         app_walk.in_flight = app_walk.in_flight.saturating_sub(1);
         if app_walk.timed_out || app_walk.waited_out || node >= app_walk.nodes.len() {
+            return;
+        }
+        if query == Query::Extents {
+            let entry = &mut app_walk.nodes[node];
+            match answer.map(|reply| reply.body::<(i32, i32, i32, i32)>("(iiii)")) {
+                Ok(Ok(extents)) => entry.extents = Some(extents),
+                Ok(Err(_)) => entry.extents_refused = Some("a reply of another shape".to_owned()),
+                Err(why) => entry.extents_refused = Some(clipped(&why)),
+            }
             return;
         }
         let reply = match answer {
@@ -325,10 +363,7 @@ impl Walk {
                         words
                     })
             }
-            Query::Extents => {
-                self.apps[app].nodes[node].extents =
-                    reply.and_then(|reply| reply.body::<(i32, i32, i32, i32)>("(iiii)").ok())
-            }
+            Query::Extents => {}
         }
         if matches!(query, Query::Children | Query::Role | Query::Name) {
             self.first_reply_of(app, node);
@@ -362,7 +397,7 @@ impl Walk {
                 self.apps[app].cut = true;
                 return;
             }
-            add_node(&mut self.apps[app], path, depth, top);
+            add_node(&mut self.apps[app], path, depth, top, Some(node));
         }
     }
 
@@ -382,12 +417,19 @@ impl Walk {
         let entry = &mut app_walk.nodes[node];
         entry.candidate = passes && self.candidates <= MAX_MATCHES;
         let window_node = entry.depth == 1;
+        let document = entry.role == Some(names::DOCUMENT_WEB);
+        let parent = entry.parent;
         if entry.candidate {
             app_walk.queue.push_back((node, Query::States));
             app_walk.queue.push_back((node, Query::Description));
         }
-        if entry.candidate || window_node {
-            app_walk.queue.push_back((node, Query::Extents));
+        // A window's node places its nodes; a web document and the node that holds it give the
+        // document's units (`placement.rs`).
+        if entry.candidate || window_node || document {
+            ask_extents(app_walk, node);
+        }
+        if document && let Some(parent) = parent {
+            ask_extents(app_walk, parent);
         }
     }
 
@@ -413,30 +455,6 @@ impl Walk {
         found
     }
 
-    /// Node `node`'s rectangle in its window, `(x, y, width, height)`, from the window's own
-    /// node: its extents less the window node's, which a toolkit counts from the window's
-    /// corner (Qt, `0, 0`) or from its own widget's origin (GTK 4, which sums each widget's
-    /// bounds to its window's). None without extents.
-    pub(super) fn rect_in_window(&self, app: usize, node: usize) -> Option<(i32, i32, i32, i32)> {
-        let app_walk = self.apps.get(app)?;
-        let entry = app_walk.nodes.get(node)?;
-        let (x, y, width, height) = entry.extents?;
-        let window_node = if entry.depth == 1 {
-            Some(node)
-        } else {
-            entry.top
-        };
-        let (origin_x, origin_y) = window_node
-            .and_then(|top| app_walk.nodes.get(top)?.extents)
-            .map_or((0, 0), |(x, y, _, _)| (x, y));
-        Some((
-            x.saturating_sub(origin_x),
-            y.saturating_sub(origin_y),
-            width,
-            height,
-        ))
-    }
-
     /// The window's node above node `node`, itself when it is one.
     pub(super) fn window_node(&self, app: usize, node: usize) -> Option<&Node> {
         let app_walk = self.apps.get(app)?;
@@ -447,18 +465,34 @@ impl Walk {
 }
 
 /// Adds a node at `path` and asks its children, role and name.
-fn add_node(app: &mut AppWalk, path: String, depth: usize, top: Option<usize>) {
+fn add_node(
+    app: &mut AppWalk,
+    path: String,
+    depth: usize,
+    top: Option<usize>,
+    parent: Option<usize>,
+) {
     let index = app.nodes.len();
     app.seen.insert(path.clone());
     app.nodes.push(Node {
         path,
         depth,
         top,
+        parent,
         first_replies_left: 3,
         ..Node::default()
     });
     for query in [Query::Children, Query::Role, Query::Name] {
         app.queue.push_back((index, query));
+    }
+}
+
+/// Asks the extents of node `node`, unless they were asked.
+fn ask_extents(app: &mut AppWalk, node: usize) {
+    let entry = &mut app.nodes[node];
+    if !entry.extents_asked {
+        entry.extents_asked = true;
+        app.queue.push_back((node, Query::Extents));
     }
 }
 

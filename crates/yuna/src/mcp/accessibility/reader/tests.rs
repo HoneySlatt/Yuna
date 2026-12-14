@@ -16,6 +16,7 @@ fn app() -> App {
         root: "/root".to_owned(),
         pid: Some(42),
         pid_asked: false,
+        woken_at: None,
     }
 }
 
@@ -115,10 +116,9 @@ fn run(walk: &mut Walk, tree: &HashMap<&str, Fake>) -> usize {
 }
 
 /// A window with a box holding two buttons: the walk visits every node once, asks the details of
-/// the button that matches and the window's own extents, and places the button in the window
-/// from the window node's origin.
+/// the button that matches and the window's own extents, which place it (`placement.rs`).
 #[test]
-fn a_walk_finds_a_button_by_name_and_places_it_from_its_window() {
+fn a_walk_finds_a_button_by_name_and_its_windows_extents() {
     let mut tree = HashMap::new();
     tree.insert("/root", fake(&[(BUS, "/w")], 75, "demo"));
     let mut window = fake(&[(BUS, "/box")], 23, "Dialogs");
@@ -147,16 +147,12 @@ fn a_walk_finds_a_button_by_name_and_places_it_from_its_window() {
     let found = &walk.apps[app_index].nodes[node];
     assert_eq!(found.path, "/ok");
     assert_eq!(found.name.as_deref(), Some("_Message Dialog"));
-    // From the window node's corner: 17 + 3, 47 + 3.
-    assert_eq!(
-        walk.rect_in_window(app_index, node),
-        Some((20, 50, 120, 34))
-    );
-    assert_eq!(
-        walk.window_node(app_index, node)
-            .and_then(|w| w.name.as_deref()),
-        Some("Dialogs")
-    );
+    assert_eq!(found.extents, Some((17, 47, 120, 34)));
+    let window_node = walk
+        .window_node(app_index, node)
+        .expect("its window's node");
+    assert_eq!(window_node.name.as_deref(), Some("Dialogs"));
+    assert_eq!(window_node.extents, Some((-3, -3, 400, 300)));
     // The other button is no candidate: its details were never asked.
     let cancel = walk.apps[0]
         .nodes
@@ -434,5 +430,154 @@ fn a_failing_applications_error_text_is_kept_cut() {
         failed.len() <= given,
         "the failure keeps {} bytes of text, past the {given} a walk may give",
         failed.len()
+    );
+}
+
+/// Runs `walk` against `tree` as [`run`] does, and gives each call it sent: its path and member.
+fn run_logged(walk: &mut Walk, tree: &HashMap<&str, Fake>) -> Vec<(String, String)> {
+    let mut sent = Vec::new();
+    loop {
+        let mut calls = Vec::new();
+        for app in 0..walk.apps.len() {
+            while let Some(call) = walk.next_call(app) {
+                calls.push((app, call));
+            }
+        }
+        if calls.is_empty() {
+            return sent;
+        }
+        for (app, (node, query, message)) in calls {
+            sent.push((
+                message.path.clone().unwrap_or_default(),
+                message.member.clone().unwrap_or_default(),
+            ));
+            walk.take_reply(app, node, query, &answer(tree, &message));
+        }
+    }
+}
+
+/// Chromium's tree: a window holding a panel, which holds a web document and its button.
+fn chromium_tree() -> HashMap<&'static str, Fake> {
+    let mut tree = HashMap::new();
+    let mut root = fake(&[(BUS, "/w")], 75, "Chromium");
+    root.toolkit = "Chromium";
+    tree.insert("/root", root);
+    let mut window = fake(&[(BUS, "/view")], 23, "Page - Chromium");
+    window.extents = Some((0, 0, 636, 708));
+    tree.insert("/w", window);
+    let mut view = fake(&[(BUS, "/doc")], 39, "");
+    view.extents = Some((10, 153, 616, 545));
+    tree.insert("/view", view);
+    let mut document = fake(&[(BUS, "/button")], names::DOCUMENT_WEB, "");
+    document.extents = Some((15, 229, 924, 818));
+    tree.insert("/doc", document);
+    let mut button = fake(&[], 43, "Press me");
+    button.extents = Some((315, 499, 360, 120));
+    tree.insert("/button", button);
+    tree
+}
+
+/// A walk asks the extents of a web document and of the node that holds it, which give the
+/// document's units, beside its window node's and its matches'; a walk wakes nothing.
+#[test]
+fn a_walk_measures_a_web_document_and_its_holder() {
+    let tree = chromium_tree();
+    let filter = Filter {
+        name: Some("press".to_owned()),
+        ..Filter::default()
+    };
+    let mut walk = Walk::new(vec![(app(), Room::Open)], filter, 100);
+    let sent = run_logged(&mut walk, &tree);
+    let extents_asked: Vec<&str> = sent
+        .iter()
+        .filter(|(_, member)| member == "GetExtents")
+        .map(|(path, _)| path.as_str())
+        .collect();
+    for path in ["/w", "/view", "/doc", "/button"] {
+        assert!(extents_asked.contains(&path), "{path}: {extents_asked:?}");
+    }
+    assert!(
+        sent.iter().all(|(_, member)| member != "GetAttributes"),
+        "{sent:?}"
+    );
+}
+
+/// A node's extents: refused by its toolkit with an error, or answered in another shape, they are
+/// refused, for good; an error of the bus's own, for a program that left, or a call that could
+/// not be sent, leaves them unanswered.
+#[test]
+fn a_nodes_extents_are_given_refused_or_unanswered() {
+    let filter = Filter {
+        name: Some("press".to_owned()),
+        ..Filter::default()
+    };
+    let refused = |reply: &dyn Fn(&Message) -> Message| {
+        let tree = chromium_tree();
+        let mut walk = Walk::new(vec![(app(), Room::Open)], filter.clone(), 100);
+        while let Some((node, query, message)) = walk.next_call(0) {
+            let is_button = message.path.as_deref() == Some("/button");
+            if query == Query::Extents && is_button {
+                walk.take_reply(0, node, query, &reply(&message));
+            } else {
+                walk.take_reply(0, node, query, &answer(&tree, &message));
+            }
+        }
+        let button = walk.apps[0]
+            .nodes
+            .iter()
+            .find(|n| n.path == "/button")
+            .unwrap();
+        (button.extents, button.extents_refused.clone())
+    };
+    let from = |sender: &str, message: Message| {
+        let mut message = message;
+        message.sender = Some(sender.to_owned());
+        message
+    };
+    let error = |call: &Message| {
+        let mut call = call.clone();
+        call.serial = 5;
+        from(BUS, Message::error(&call, "org.a11y.Error", "no component"))
+    };
+    let (extents, why) = refused(&error);
+    assert_eq!(extents, None);
+    assert!(why.is_some_and(|why| why.contains("no component")));
+
+    let other_shape = |call: &Message| {
+        let mut call = call.clone();
+        call.serial = 5;
+        let reply = Message::method_return(&call, Body::new("(ii)", &(1_i32, 2_i32)).unwrap());
+        Message::decode(&reply.encode(9).unwrap()).unwrap()
+    };
+    assert_eq!(
+        refused(&other_shape),
+        (None, Some("a reply of another shape".to_owned()))
+    );
+
+    let bus_error = |call: &Message| {
+        let mut call = call.clone();
+        call.serial = 5;
+        let error = Message::error(&call, "org.freedesktop.DBus.Error.NoReply", "left");
+        from(BUS_NAME, error)
+    };
+    assert_eq!(refused(&bus_error), (None, None));
+
+    let tree = chromium_tree();
+    let mut walk = Walk::new(vec![(app(), Room::Open)], filter, 100);
+    while let Some((node, query, message)) = walk.next_call(0) {
+        if query == Query::Extents && message.path.as_deref() == Some("/button") {
+            walk.take_unsent(0, node, query);
+        } else {
+            walk.take_reply(0, node, query, &answer(&tree, &message));
+        }
+    }
+    let button = walk.apps[0]
+        .nodes
+        .iter()
+        .find(|n| n.path == "/button")
+        .unwrap();
+    assert_eq!(
+        (button.extents, button.extents_refused.clone()),
+        (None, None)
     );
 }
