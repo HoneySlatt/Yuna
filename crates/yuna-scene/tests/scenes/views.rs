@@ -209,3 +209,172 @@ fn a_view_configured_with_lists_out_returns_them_as_latched() {
     assert_eq!(list.size(), (200, 100));
     give_back(&mut stage.scene, list);
 }
+
+#[test]
+fn a_window_raised_changes_nothing_in_a_view_rooted_at_it() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let (window, _, _) = window_and_popup(&mut stage, Rect::new(100.0, 100.0, 200.0, 100.0));
+    let other = stage.group(root, Rect::new(500.0, 100.0, 200.0, 100.0));
+    stage.surface(other, Rect::new(0.0, 0.0, 200.0, 100.0), 3, (200, 100));
+    stage.apply();
+    let view = rooted_at(&mut stage, window, 200, 100);
+    latch_and_return(&mut stage.scene, view, 1);
+
+    stage
+        .batch
+        .move_node(window, Some(root), yuna_scene::ZOrder::Top);
+    stage.apply();
+    latch_unchanged(&mut stage.scene, view);
+}
+
+#[test]
+fn a_window_put_under_another_group_changes_nothing_in_a_view_rooted_at_it() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let (window, _, _) = window_and_popup(&mut stage, Rect::new(100.0, 100.0, 200.0, 100.0));
+    let workspace = stage.group(root, Rect::new(1_000.0, 500.0, 2_000.0, 1_000.0));
+    stage.apply();
+    let view = rooted_at(&mut stage, window, 200, 100);
+    let output = stage.view(2_000, 2_000, 120);
+    latch_and_return(&mut stage.scene, view, 1);
+    latch_and_return(&mut stage.scene, output, 1);
+
+    stage
+        .batch
+        .move_node(window, Some(workspace), yuna_scene::ZOrder::Top);
+    stage.apply();
+    latch_unchanged(&mut stage.scene, view);
+    let moved = latch(&mut stage.scene, output, 2);
+    assert!(
+        in_rects(&damage_rects(&moved), 1_150, 650),
+        "the output sees it at its new place"
+    );
+    give_back(&mut stage.scene, moved);
+}
+
+#[test]
+fn a_new_axis_of_a_views_root_draws_its_children_in_their_new_order() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let strip = stage.group(root, Rect::new(500.0, 300.0, 300.0, 100.0));
+    // The right one first, so that, unordered, the left one is in front where they overlap.
+    let right = stage.fill(strip, Rect::new(100.0, 0.0, 150.0, 100.0));
+    let left = stage.fill(strip, Rect::new(0.0, 0.0, 150.0, 100.0));
+    stage.batch.set_colour(right, crate::common::colour(1));
+    stage.apply();
+    let view = rooted_at(&mut stage, strip, 300, 100);
+    let unordered = latch(&mut stage.scene, view, 1);
+    assert_eq!(
+        unordered.entries().last().map(|entry| entry.node),
+        Some(left)
+    );
+    give_back(&mut stage.scene, unordered);
+
+    stage
+        .batch
+        .set_axis(strip, Some(yuna_scene::Axis::Horizontal));
+    stage.apply();
+    let ordered = latch(&mut stage.scene, view, 2);
+    assert_eq!(
+        ordered.entries().last().map(|entry| entry.node),
+        Some(right),
+        "ordered by place, the right one in front"
+    );
+    assert!(
+        in_rects(&damage_rects(&ordered), 120, 50),
+        "where they overlap: {:?}",
+        damage_rects(&ordered)
+    );
+    give_back(&mut stage.scene, ordered);
+}
+
+#[test]
+fn a_views_target_changed_alone_draws_it_whole() {
+    let mut stage = Stage::new();
+    stage.fill(stage.root, Rect::new(10.0, 10.0, 50.0, 50.0));
+    stage.apply();
+    let view = stage.view(100, 100, 120);
+    latch_and_return(&mut stage.scene, view, 1);
+
+    let mut changed = *stage.scene.view_config(view).expect("the view");
+    changed.target = yuna_colour::steps::BlendTarget::new(
+        yuna_colour::description::NamedPrimaries::Bt2020.chromaticities(),
+        yuna_colour::steps::BlendFormat::Float16,
+        16,
+    )
+    .expect("an HDR target");
+    stage
+        .scene
+        .configure_view(view, changed)
+        .expect("configured");
+    let list = latch(&mut stage.scene, view, 2);
+    assert_eq!(list.damage(1), Damage::Whole);
+    assert_eq!(list.target(), changed.target);
+    give_back(&mut stage.scene, list);
+}
+
+#[test]
+fn a_views_transform_changed_alone_draws_it_whole() {
+    let mut stage = Stage::new();
+    stage.fill(stage.root, Rect::new(10.0, 10.0, 50.0, 50.0));
+    stage.apply();
+    let view = stage.view(100, 100, 120);
+    latch_and_return(&mut stage.scene, view, 1);
+
+    let mut changed = *stage.scene.view_config(view).expect("the view");
+    // A flip keeps the view's size: only the transform changes.
+    changed.transform = yuna_types::Transform::Flipped180;
+    stage
+        .scene
+        .configure_view(view, changed)
+        .expect("configured");
+    let list = latch(&mut stage.scene, view, 2);
+    assert_eq!(list.damage(1), Damage::Whole);
+    give_back(&mut stage.scene, list);
+}
+
+/// A new size draws the next list whole, and no later list's ages reach back past it: none
+/// holds the damage of the old size.
+#[test]
+fn a_view_resized_counts_its_ages_from_its_first_list_at_its_new_size() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let lost = stage.fill(root, Rect::new(150.0, 0.0, 20.0, 20.0));
+    let kept = stage.fill(root, Rect::new(10.0, 0.0, 20.0, 20.0));
+    stage.apply();
+    let view = stage.view(200, 100, 120);
+    latch_and_return(&mut stage.scene, view, 1);
+    // A change in the part of the view its new size leaves out.
+    stage.place(lost, Rect::new(160.0, 0.0, 20.0, 20.0));
+    stage.apply();
+    latch_and_return(&mut stage.scene, view, 2);
+
+    let mut resized = *stage.scene.view_config(view).expect("the view");
+    resized.width = 100;
+    stage
+        .scene
+        .configure_view(view, resized)
+        .expect("configured");
+    let whole = latch(&mut stage.scene, view, 3);
+    assert_eq!(whole.damage(1), Damage::Whole);
+    give_back(&mut stage.scene, whole);
+    for (frame, x) in [(4, 40.0), (5, 70.0)] {
+        stage.place(kept, Rect::new(x, 0.0, 20.0, 20.0));
+        stage.apply();
+        let list = latch(&mut stage.scene, view, frame);
+        let known = (frame - 3) as usize;
+        for age in 1..=yuna_scene::BUFFER_AGES {
+            match list.damage(age) {
+                Damage::Rects(rects) => {
+                    assert!(age <= known, "age {age} of list {frame} is known");
+                    for rect in rects {
+                        assert!(rect.x + rect.width <= 100, "{rect:?} past the new size");
+                    }
+                }
+                Damage::Whole => assert!(age > known, "age {age} of list {frame} is drawn whole"),
+            }
+        }
+        give_back(&mut stage.scene, list);
+    }
+}

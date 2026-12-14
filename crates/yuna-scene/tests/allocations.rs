@@ -12,6 +12,10 @@
 //! the crate's. The batch each case applies is not counted: applying may allocate (a new node, a
 //! new group's children); the binary prints what it took. A batch of hundreds of commits, warm,
 //! allocates nothing either.
+//!
+//! Nor does a warm latch of the views a session adds to its output's: a capture that blanks a
+//! window never captured and leaves the cursors out, a capture that copies the output, and a view
+//! rooted at a window, while the lock comes and goes, with one frame in flight and with two.
 
 #![expect(
     unsafe_code,
@@ -69,6 +73,7 @@ fn allocations_of(work: impl FnOnce()) -> u64 {
 fn main() {
     a_warm_latch_allocates_nothing_in_any_case_of_the_example();
     steady_large_batches_allocate_nothing_once_warm();
+    captures_a_windows_view_and_the_lock_allocate_nothing_once_warm();
     println!("a warm latch and warm batches allocate nothing");
 }
 
@@ -205,4 +210,305 @@ fn steady_large_batches_allocate_nothing_once_warm() {
         after, [0; 4],
         "300 commits a batch, warm again after a larger one"
     );
+}
+
+/// A session's scene as its captures meet it: 30 windows, one never captured, and in front the
+/// output's lock group and the cursors' group, Yuna's, both shown while locked. Its views: the
+/// output, a capture that blanks and leaves the cursors out, a capture that copies the output,
+/// and a view rooted at a window. Each keeps its lists out up to its frames in flight less one.
+struct Captured {
+    scene: yuna_scene::Scene,
+    batch: yuna_scene::Batch,
+    effects: yuna_scene::Effects,
+    /// The views, and the lists each has out, oldest first.
+    views: Vec<(
+        yuna_scene::ViewId,
+        std::collections::VecDeque<yuna_scene::RenderList>,
+    )>,
+    frames_in_flight: u8,
+    pointer: yuna_scene::NodeId,
+    never_captured: yuna_scene::NodeId,
+    committing: yuna_scene::NodeId,
+    generation: u64,
+    turn: u64,
+    frame: u64,
+}
+
+/// What a run of turns latched: lists by view, in the order of [`Captured::views`], the lists
+/// that named a frame to copy, and those latched locked.
+#[derive(Debug, Default)]
+struct Latched {
+    lists: [u32; 4],
+    copies: u32,
+    locked: u32,
+}
+
+impl Captured {
+    fn new(frames_in_flight: u8) -> Captured {
+        use yuna_scene::{
+            Batch, BufferSize, Colour, Effects, Filter, NewBuffer, Owner, Scene, SceneId,
+            ViewConfig, ZOrder,
+        };
+        use yuna_types::{BufferId, ClientId, Point, Rect, Scale, Size, Transform};
+
+        let mut scene = Scene::new(SceneId(1));
+        let mut batch = Batch::new();
+        let mut effects = Effects::new();
+        let root = scene.new_node_id(Owner::Yuna);
+        batch.create_group(root, None, ZOrder::Top);
+        batch.set_size(
+            root,
+            Size {
+                w: 2_560.0,
+                h: 1_440.0,
+            },
+        );
+        let mut windows = Vec::new();
+        for index in 0..30_u64 {
+            let client = Owner::Client(ClientId(index + 1));
+            let group = scene.new_node_id(client);
+            batch.create_group(group, Some(root), ZOrder::Top);
+            batch.set_snaps_corner(group, true);
+            batch.set_position(
+                group,
+                Point {
+                    x: (index % 6) as f64 * 400.0 + 10.3,
+                    y: (index / 6) as f64 * 280.0 + 5.7,
+                },
+            );
+            batch.set_size(group, Size { w: 380.0, h: 260.0 });
+            let surface = scene.new_node_id(client);
+            batch.create_surface(surface, Some(group), ZOrder::Top);
+            batch.set_size(surface, Size { w: 380.0, h: 260.0 });
+            batch.set_opaque_region(surface, &[Rect::new(0.0, 0.0, 380.0, 260.0)]);
+            let buffer = NewBuffer {
+                id: BufferId(index + 1),
+                size: BufferSize {
+                    width: 570,
+                    height: 390,
+                },
+            };
+            batch.set_buffer(surface, Some(buffer), 1, &[]);
+            windows.push((group, surface));
+        }
+        let never_captured = windows[3].0;
+        batch.set_never_captured(never_captured, true);
+        let lock = scene.new_node_id(Owner::Yuna);
+        batch.create_group(lock, Some(root), ZOrder::Top);
+        batch.set_size(
+            lock,
+            Size {
+                w: 2_560.0,
+                h: 1_440.0,
+            },
+        );
+        batch.set_shown_locked(lock, true);
+        let locker = scene.new_node_id(Owner::Yuna);
+        batch.create_fill(locker, Some(lock), ZOrder::Top);
+        batch.set_size(locker, Size { w: 200.0, h: 200.0 });
+        batch.set_colour(
+            locker,
+            Colour {
+                red: 0.1,
+                green: 0.1,
+                blue: 0.2,
+                alpha: 1.0,
+            },
+        );
+        batch.set_opaque_region(locker, &[Rect::new(0.0, 0.0, 200.0, 200.0)]);
+        let cursors = scene.new_node_id(Owner::Yuna);
+        batch.create_group(cursors, Some(root), ZOrder::Top);
+        batch.set_size(
+            cursors,
+            Size {
+                w: 2_560.0,
+                h: 1_440.0,
+            },
+        );
+        batch.set_shown_locked(cursors, true);
+        batch.set_cursor(cursors, true);
+        let pointer = scene.new_node_id(Owner::Yuna);
+        batch.create_surface(pointer, Some(cursors), ZOrder::Top);
+        batch.set_size(pointer, Size { w: 24.0, h: 24.0 });
+        let pointer_buffer = NewBuffer {
+            id: BufferId(999),
+            size: BufferSize {
+                width: 36,
+                height: 36,
+            },
+        };
+        batch.set_buffer(pointer, Some(pointer_buffer), 1, &[]);
+        scene.apply(&batch, &mut effects).expect("the session");
+        batch.clear();
+
+        let config = |root| ViewConfig {
+            root,
+            origin: Point { x: 0.0, y: 0.0 },
+            scale: Scale::from_120ths(180).expect("scale 1.5"),
+            transform: Transform::Normal,
+            width: 3_840,
+            height: 2_160,
+            frames_in_flight,
+            steps: yuna_colour::steps::FinalSteps::NONE,
+            target: yuna_colour::steps::BlendTarget::new(
+                yuna_colour::description::NamedPrimaries::Srgb.chromaticities(),
+                yuna_colour::steps::BlendFormat::Unorm8,
+                8,
+            )
+            .expect("an sRGB target"),
+            filter: Filter::OUTPUT,
+            copies: None,
+        };
+        let output = scene.add_view(config(root)).expect("the output");
+        let blanking = scene
+            .add_view(ViewConfig {
+                filter: Filter {
+                    blank_never_captured: true,
+                    cursors: false,
+                },
+                copies: Some(output),
+                ..config(root)
+            })
+            .expect("a capture that blanks");
+        let copying = scene
+            .add_view(ViewConfig {
+                copies: Some(output),
+                ..config(root)
+            })
+            .expect("a capture that copies");
+        let window = scene
+            .add_view(ViewConfig {
+                width: 570,
+                height: 390,
+                ..config(windows[5].0)
+            })
+            .expect("a window's view");
+        Captured {
+            scene,
+            batch,
+            effects,
+            views: [output, blanking, copying, window]
+                .into_iter()
+                .map(|view| (view, std::collections::VecDeque::new()))
+                .collect(),
+            frames_in_flight,
+            pointer,
+            never_captured,
+            committing: windows[5].1,
+            generation: 1,
+            turn: 0,
+            frame: 0,
+        }
+    }
+
+    /// Applies turn `turn`'s batch, uncounted: the pointer moves, a window commits, the window
+    /// never captured moves; every 24 turns the scene locks, and 12 turns later unlocks.
+    fn change(&mut self) {
+        use yuna_types::{BufferRect, Point};
+
+        self.turn += 1;
+        self.generation += 1;
+        let step = (self.turn % 2) as f64;
+        self.batch.set_position(
+            self.pointer,
+            Point {
+                x: step * 100.0 + 40.0,
+                y: 40.0,
+            },
+        );
+        self.batch.damage_surface(
+            self.committing,
+            self.generation,
+            &[BufferRect {
+                x: 10,
+                y: 10,
+                width: 20,
+                height: 20,
+            }],
+        );
+        self.batch.set_position(
+            self.never_captured,
+            Point {
+                x: 1_210.3 + step * 30.0,
+                y: 5.7,
+            },
+        );
+        match self.turn % 24 {
+            0 => self.batch.set_locked(true),
+            12 => self.batch.set_locked(false),
+            _ => {}
+        }
+        self.scene
+            .apply(&self.batch, &mut self.effects)
+            .expect("a turn");
+        self.batch.clear();
+    }
+
+    /// Latches every view, then returns each view's oldest lists until it has its frames in
+    /// flight less one out. Gives the allocations of the latches and of the returns, and adds
+    /// what it latched to `latched`.
+    fn latch_all(&mut self, latched: &mut Latched) -> (u64, u64) {
+        use yuna_scene::Latch;
+
+        self.frame += 1;
+        let frame = yuna_types::FrameId(self.frame);
+        let (mut latching, mut returning) = (0, 0);
+        for (index, (view, out)) in self.views.iter_mut().enumerate() {
+            let scene = &mut self.scene;
+            let effects = &mut self.effects;
+            let mut latch = None;
+            latching += allocations_of(|| latch = Some(scene.latch(*view, frame, effects)));
+            if let Some(Ok(Latch::List(list))) = latch {
+                latched.lists[index] += 1;
+                latched.copies += u32::from(list.copy_of().is_some());
+                latched.locked += u32::from(list.locked());
+                out.push_back(list);
+            }
+            while out.len() >= usize::from(self.frames_in_flight) {
+                let Some(list) = out.pop_front() else {
+                    break;
+                };
+                returning += allocations_of(|| scene.return_list(list, effects));
+            }
+        }
+        (latching, returning)
+    }
+}
+
+fn captures_a_windows_view_and_the_lock_allocate_nothing_once_warm() {
+    for frames_in_flight in [1, 2] {
+        let mut session = Captured::new(frames_in_flight);
+        // Warm: six times the lock's cycle of 24 turns.
+        let mut warming = Latched::default();
+        for _ in 0..24 * 6 {
+            session.change();
+            session.latch_all(&mut warming);
+        }
+        let mut latched = Latched::default();
+        let mut allocating = Vec::new();
+        for _ in 0..24 * 2 {
+            session.change();
+            let (latching, returning) = session.latch_all(&mut latched);
+            if latching != 0 || returning != 0 {
+                allocating.push(format!(
+                    "turn {}: {latching} in the latches, {returning} in the returns",
+                    session.turn
+                ));
+            }
+        }
+        eprintln!(
+            "{frames_in_flight} in flight, captures, a window's view and the lock: {latched:?}"
+        );
+        assert!(
+            latched.lists.iter().all(|&lists| lists > 0)
+                && latched.copies > 0
+                && latched.locked > 0,
+            "{frames_in_flight} in flight: every view latched a list, a capture copied, the lock \
+             showed: {latched:?}"
+        );
+        assert!(
+            allocating.is_empty(),
+            "{frames_in_flight} in flight, warm latches of captures allocated: {allocating:?}"
+        );
+    }
 }

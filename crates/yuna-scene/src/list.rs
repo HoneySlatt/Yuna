@@ -19,6 +19,9 @@ use crate::{BUFFER_AGES, DescriptionIndex, NodeId, SceneId, ViewId};
 /// gives it back ([`Scene::return_list`](crate::Scene::return_list)) once the GPU has read it: the
 /// buffers it draws stay in use until then. Its storage is reused for the view's next frames.
 ///
+/// Its entries are drawn over opaque black, the empty background: what no entry covers is black.
+/// The lock relies on it: what it hides is drawn by no entry, and shows black.
+///
 /// It is a handle to storage its view allocated once: moving it moves a pointer.
 #[derive(Debug)]
 pub struct RenderList {
@@ -54,6 +57,8 @@ pub(crate) struct ListData {
     pub(crate) locked: bool,
     /// The view and frame whose image equals its own, for the renderer to copy.
     pub(crate) copy_of: Option<(ViewId, FrameId)>,
+    /// The view's configuration its steps and target were taken from: its count of changes.
+    pub(crate) configured: u32,
 }
 
 /// What one entry draws.
@@ -88,7 +93,9 @@ pub struct Entry {
     pub destination: DeviceRect,
     /// How the source is turned onto the destination: the buffer's transform, then the view's.
     pub transform: Transform,
-    /// Its opacity, its node's times every group's above it: from just above 0 to 1.
+    /// Its opacity, its node's times every group's above it up to the view's root, the root's
+    /// included: from just above 0 to 1. A blank, what a capture draws in place of a node never
+    /// captured, is at 1 whatever lies above it, so that nothing shows through it.
     pub opacity: f32,
     /// The radius of its destination's rounded corners, in the view's pixels.
     pub corner_radius: f32,
@@ -158,6 +165,7 @@ impl RenderList {
             height: 0,
             locked: false,
             copy_of: None,
+            configured: 0,
         };
         RenderList {
             data: Box::new(data),

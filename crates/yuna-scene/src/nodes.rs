@@ -5,7 +5,9 @@ use rustc_hash::FxHashMap;
 use yuna_types::{BufferRect, BufferSourceRect, ClientId, Point, Rect, Size, Transform};
 
 use crate::batch::{Axis, BufferSize, Colour, Placement};
-use crate::{Bound, CLIENT_NODES, NODES_PER_CLIENT, NodeId, Owner, UPLOAD_HISTORY, YUNA_NODES};
+use crate::{
+    Bound, CLIENT_NODES, GROUP_DEPTH, NODES_PER_CLIENT, NodeId, Owner, UPLOAD_HISTORY, YUNA_NODES,
+};
 
 /// What a node hangs from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,9 +30,11 @@ pub(crate) struct Node {
     /// Past a bound: never drawn, its operations ignored until it is destroyed, but for its moves
     /// in the tree and its content's generation.
     pub(crate) inert: bool,
-    /// When it last moved in the tree, re-parented or restacked: a value of the scene's counter.
-    /// The latch compares it, with its ancestors', against its record, since a change of order
-    /// changes what is drawn where the node overlaps its neighbours.
+    /// When it last moved in the tree, re-parented or restacked, or its group's order changed: a
+    /// value of the scene's counter. The latch compares it, with its ancestors' below the view's
+    /// root, against its record, since a change of order changes what is drawn where the node
+    /// overlaps its neighbours. A view's root's own stamp is not compared: its own view does not
+    /// show its neighbours.
     pub(crate) stamp: u64,
     pub(crate) position: Point,
     pub(crate) size: Size,
@@ -68,6 +72,11 @@ impl Marks {
         } else {
             Marks(self.0 & !mark.0)
         }
+    }
+
+    /// Its marks and those of `other`.
+    pub(crate) fn union(self, other: Marks) -> Marks {
+        Marks(self.0 | other.0)
     }
 }
 
@@ -594,6 +603,23 @@ impl NodeStore {
             SlotState::Created(node) => Some(node),
             _ => None,
         }
+    }
+
+    /// The marks of the groups above the node `id`, each covering what it holds: what a view
+    /// rooted at that node reads of its ancestors. It reads at most [`GROUP_DEPTH`] of them, as
+    /// many as a node that is not inert has, and none past an id handed out past a bound, under
+    /// which nothing is drawn.
+    pub(crate) fn marks_above(&self, id: NodeId) -> Marks {
+        let mut marks = Marks::NONE;
+        let mut parent = self.node(id).and_then(Node::parent_slot);
+        for _ in 0..GROUP_DEPTH {
+            let Some(node) = parent.and_then(|slot| self.at(slot)) else {
+                break;
+            };
+            marks = marks.union(node.marks);
+            parent = node.parent_slot();
+        }
+        marks
     }
 
     /// The id of the node at `slot`.

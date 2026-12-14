@@ -3,7 +3,9 @@
 //! their own record of the last
 //! ([ADR-0133](../../../docs/adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md),
 //! [ADR-0186](../../../docs/adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md)
-//! to [ADR-0189](../../../docs/adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)).
+//! to [ADR-0189](../../../docs/adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md);
+//! captures and the lock:
+//! [ADR-0199](../../../docs/adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md)).
 //!
 //! This crate is level 1 of the crate map
 //! ([ADR-0159](../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)):
@@ -43,22 +45,24 @@
 //!   in its upload history (ADR-0133). A node keeps only values, among them when it last moved in
 //!   the tree, a stamp the latch compares, since a change of order changes what shows where nodes
 //!   overlap. Each view keeps its own record of its last list: the entry each node drew (where,
-//!   how, its content's generation), and the latest stamp of it and the nodes above it. The latch
-//!   compares, through a slot index, adds each surface's own damage since the record (from its
-//!   upload history, mapped through source, transform and destination, as far as a linear filter
-//!   spreads it), damages the old place of what moved or went, and takes away what opaque entries
-//!   in front hide, clipped by their rounded corners; a group below opacity 1 hides nothing. An
-//!   entry is unchanged when what the renderer is given of it is: a place cut at the device limit
-//!   that stays the same is not a move. A node's damage is its own entry's and its view's:
-//!   another view never sees it.
+//!   how, its content's generation), and the latest stamp of it and of the nodes above it up to
+//!   the view's root, the root's own not counted. The latch compares, through a slot index, adds
+//!   each surface's own damage since the record (from its upload history, mapped through source,
+//!   transform and destination, as far as a linear filter spreads it), damages the old place of
+//!   what moved or went, and takes away what opaque entries in front hide, clipped by their
+//!   rounded corners; a group below opacity 1 hides nothing. An entry is unchanged when what the
+//!   renderer is given of it is: a place cut at the device limit that stays the same is not a
+//!   move. A node's damage is its own entry's and its view's: another view never sees it.
 //! - **Damage by buffer age.** A list gives what to draw again into a buffer of each age up to
 //!   [`BUFFER_AGES`]; older is drawn whole, as is a view's first list.
 //! - **A view sees its root in the root's own space.** The root's own position is not counted:
 //!   its corner is the origin from which the view's origin is measured, so that a view rooted at
 //!   a window (a window's capture, picture in picture) shows it in the same place wherever the
-//!   window lies, and its move changes nothing there. The root's size still bounds what it
-//!   draws, as any group's box. An output's root lies at the origin, where it makes no
-//!   difference.
+//!   window lies, and its move changes nothing there. Nor is its place in the tree: the window
+//!   raised, lowered or put under another group changes nothing there either. The root's size
+//!   still bounds what it draws, as any group's box, and its own opacity and clip count; those
+//!   of the nodes above it do not, but their marks do. An output's root lies at the origin, where
+//!   it makes no difference.
 //! - **The lock** (ADR-0108). [`Batch::set_locked`] locks or unlocks the scene when its batch
 //!   applies, after its operations; a refused batch does not. While locked, every view, one added
 //!   during the lock included, draws only its root, if it is marked shown while locked
@@ -73,8 +77,10 @@
 //!   marked never captured ([`Batch::set_never_captured`]) is drawn by a view that blanks such
 //!   nodes as one opaque black fill at its own place, cut as any entry is, at opacity 1, and
 //!   nothing below it is walked: a change inside it damages nothing in that view, a move or a new
-//!   size of it does. A mark covers what the node holds. An output's filter acts on no mark, and
-//!   its walk reads none.
+//!   size of it does. A mark covers what the node holds, in a view rooted below it too: a window
+//!   inside a group never captured is blanked in its own capture, and a view rooted inside the
+//!   cursors' group draws nothing when its filter leaves the cursors out. An output's filter acts
+//!   on no mark, and its walk reads none.
 //! - **A capture copies its output's image when it would draw the same** ([`ViewConfig::copies`]).
 //!   Its list names the output's last frame ([`RenderList::copy_of`]) when the output exists,
 //!   walked at the scene's current revision (its latch gave a list or found nothing changed),
@@ -161,8 +167,9 @@
 //!   7.0 million when the camera moves every entry (`docs/measurements.md`). When it gives a list, it copies every entry into it, and
 //!   returning the list ends each entry's use of its buffer. Only a group outside the view, and an
 //!   ordered group's children outside it, are skipped, and, for a capture, what its filter leaves
-//!   out or blanks. A capture's walk reads each node's marks; an output's reads none, and the
-//!   lock is read at the root alone.
+//!   out or blanks. A capture's walk reads each node's marks, and its root's ancestors' once a
+//!   latch, at most [`GROUP_DEPTH`]; an output's reads none, and the lock is read at the root
+//!   alone.
 //! - **In proportion to what changed:** the second pass reads the changed entries and the opaque
 //!   pieces in front of them; the region opaque entries hide takes only the pieces that overlap
 //!   some damage behind them, and it is not built once the damage covers the view. Each view's
@@ -171,15 +178,15 @@
 //!   once.
 //! - **Applying a batch** costs its operations, but for an ordered group, where putting a child in
 //!   or taking one out reads the chunks' lengths and moves one chunk, and finding a child among
-//!   several at the same place reads them. Two operations of an ordered group read every child:
-//!   giving it its axis, which sorts them, and a child of the greatest length leaving or
-//!   shrinking when no other has that length, which finds the longest again (a strip's one wide
-//!   column closed or narrowed). A window's root surface leaving its group, or no longer marked
-//!   so, reads the group's children for another. Destroying an id handed out past a bound, or
-//!   moving a node out from under one, reads what hangs under it. The check's map of the nodes a
-//!   batch touched is kept from batch to batch, and dropped only when one far larger batch grew
-//!   it past four times what the last batch used: steady batches of any size allocate nothing
-//!   once warm.
+//!   several at the same place reads them. Two operations read every child of a group: a new
+//!   axis, which stamps each child, and sorts them when it orders the group, and, in an ordered
+//!   group, a child of the greatest length leaving or shrinking when no other has that length,
+//!   which finds the longest again (a strip's one wide column closed or narrowed). A window's
+//!   root surface leaving its group, or no longer marked so, reads the group's children for
+//!   another. Destroying an id handed out past a bound, or moving a node out from under one,
+//!   reads what hangs under it. The check's map of the nodes a batch touched is kept from batch
+//!   to batch, and dropped only when one far larger batch grew it past four times what the last
+//!   batch used: steady batches of any size allocate nothing once warm.
 //!
 //! # Its failure behaviour
 //!

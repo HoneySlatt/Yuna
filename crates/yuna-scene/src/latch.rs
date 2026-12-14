@@ -153,7 +153,7 @@ struct Frame {
     /// What it may draw: its box cut by every box and clip above, and by the view.
     clip: Edges,
     opacity: f32,
-    /// The latest stamp of it and its ancestors.
+    /// The latest stamp of it and its ancestors up to the view's root, whose own is not counted.
     stamp: u64,
 }
 
@@ -255,9 +255,34 @@ impl Scene {
         let Some(mut list) = view.take_home_list() else {
             return Ok(Latch::Busy);
         };
-        let config = view.config;
         let locked = *locked;
-        prepare(&mut list, frame, &config, descriptions, locked);
+        prepare(
+            &mut list,
+            frame,
+            &view.config,
+            view.configured,
+            descriptions,
+            locked,
+        );
+        // The few values the walk reads, not the whole configuration: copying its final steps at
+        // every latch cost the small scenes more than the parity job's floor.
+        let ViewConfig {
+            root,
+            origin,
+            scale,
+            transform,
+            filter,
+            ..
+        } = view.config;
+        let (image, pixels) = (view.config.image_size(), view.config.pixels());
+        // A mark covers what its node holds, in a view rooted below it too: the root's ancestors'
+        // marks, read once a latch, and only by a view whose filter acts on some mark.
+        let filtered = filter.marks();
+        let marks_above = if filtered == Marks::NONE {
+            Marks::NONE
+        } else {
+            nodes.marks_above(root)
+        };
         if view.record_of.len() < nodes.slots.len() {
             view.record_of.resize(nodes.slots.len(), NO_RECORD);
         }
@@ -269,16 +294,15 @@ impl Scene {
         scratch.opaque.clear();
         scratch.content.clear();
 
-        let image = config.image_size();
         let mut walk = Walk {
             nodes,
             buffers,
             descriptions,
-            origin: config.origin,
-            scale: config.scale.get(),
+            origin,
+            scale: scale.get(),
             image,
-            transform: config.transform,
-            pixels: config.pixels(),
+            transform,
+            pixels,
             list: &mut list,
             changed: &mut scratch.changed,
             opaque_runs: &mut scratch.opaque_runs,
@@ -291,18 +315,19 @@ impl Scene {
             matched: &mut view.matched,
             next: &mut view.next_records,
             full: false,
-            filtered: config.filter.marks(),
+            filtered,
+            marks_above,
             locked,
             left_out: false,
             #[cfg(test)]
             visited: 0,
         };
-        if nodes.node(config.root).is_some() {
+        if nodes.node(root).is_some() {
             // The root's own space: its corner at the origin, from which the view's origin is
             // counted.
             let start = Frame {
                 anchor: (0, 0),
-                rel: (-config.origin.x, -config.origin.y),
+                rel: (-origin.x, -origin.y),
                 abs: (0.0, 0.0),
                 clip: Edges {
                     x0: 0,
@@ -314,24 +339,23 @@ impl Scene {
                 stamp: 0,
             };
             if walk.filtered == Marks::NONE {
-                walk.visit_root::<false>(config.root.slot, &start);
+                walk.visit_root::<false>(root.slot, &start);
             } else {
-                walk.visit_root::<true>(config.root.slot, &start);
+                walk.visit_root::<true>(root.slot, &start);
             }
         }
         effects.list_full = walk.full;
-        let left_out = walk.left_out;
+        view.left_out = walk.left_out;
         #[cfg(test)]
         {
             scratch.visited = walk.visited;
         }
 
-        scratch.damage.reset(config.pixels());
+        scratch.damage.reset(pixels);
         hide_and_gather(scratch, &mut view.next_records);
         retire_records(view, &mut scratch.coalescer, &mut scratch.damage);
         scratch.coalescer.flush(&mut scratch.damage);
         view.latched_revision = Some(revision);
-        view.left_out = left_out;
         let first = view.lists_since_whole == 0;
         if !first && scratch.damage.is_empty() {
             view.put_home(list);
@@ -351,25 +375,22 @@ impl Scene {
             }
         }
         view.lists_since_whole += 1;
-        view.last_frame = Some(frame);
-        if !left_out {
-            list.data.copy_of = copy_source(views, id, &config, revision);
+        view.last_frame = Some(list.data.frame);
+        if view.config.copies.is_some() && !view.left_out {
+            list.data.copy_of = copy_source(views, id, revision);
         }
         Ok(Latch::List(list))
     }
 }
 
-/// The view and frame whose image the view `id` of `config` may copy, having left nothing out of
+/// The view and frame whose image the view `id` may copy, having left nothing out of
 /// its walk at `revision`: the last list of the view it copies, when that view walked at
 /// `revision` too, left nothing out, and draws its root as this one does (ADR-0133). The same
 /// scene in the same pixels and colours, at the same revision, nothing left out of either: the
 /// same image, even when that view found nothing changed and kept its last list.
-fn copy_source(
-    views: &[ViewSlot],
-    id: ViewId,
-    config: &ViewConfig,
-    revision: u64,
-) -> Option<(ViewId, FrameId)> {
+#[cold]
+fn copy_source(views: &[ViewSlot], id: ViewId, revision: u64) -> Option<(ViewId, FrameId)> {
+    let config = &views.get(id.slot as usize)?.view.as_ref()?.config;
     let source = config.copies.filter(|&source| source != id)?;
     let copied = views
         .get(source.slot as usize)
@@ -389,6 +410,7 @@ fn prepare(
     list: &mut RenderList,
     frame: FrameId,
     config: &ViewConfig,
+    configured: u32,
     descriptions: &Descriptions,
     locked: bool,
 ) {
@@ -400,8 +422,13 @@ fn prepare(
     data.known_ages = 0;
     data.width = config.width;
     data.height = config.height;
-    data.steps = config.steps;
-    data.target = config.target;
+    // Taken only after a change: a list's every latch copying them cost the small scenes more
+    // than the parity job's floor.
+    if data.configured != configured {
+        data.steps = config.steps;
+        data.target = config.target;
+        data.configured = configured;
+    }
     data.locked = locked;
     data.copy_of = None;
     if data.descriptions_version != Some(descriptions.version) {
@@ -580,6 +607,8 @@ struct Walk<'a> {
     full: bool,
     /// The marks the view's filter acts on: none for an output, whose walk then reads no mark.
     filtered: Marks,
+    /// The marks of the root's ancestors, which cover it: read only when `filtered` holds some.
+    marks_above: Marks,
     /// Whether the scene is locked.
     locked: bool,
     /// Whether the filter left anything out: a blank drawn, or a cursor left out.
@@ -667,11 +696,12 @@ impl<'a> Walk<'a> {
     /// The walk's work at a node: places it, skips it whole if nothing of it shows, then draws
     /// what it holds or its content, as the lock and the view's filter leave it.
     ///
-    /// `ROOT` is the view's root, seen in its own space: its own position is not counted, so that
-    /// a view rooted at a window shows it in the same place wherever it lies. While the scene is
-    /// locked, a root not marked shown while locked is not drawn: only its children so marked
-    /// are, if it is a group, each whole and as the filter leaves it; the rest of the view is
-    /// black, the empty background.
+    /// `ROOT` is the view's root, seen in its own space: neither its own position nor its stamp
+    /// counts, so that a view rooted at a window shows it in the same place wherever it lies, and
+    /// a raise or a move of it in the tree changes nothing there. The marks of its ancestors count,
+    /// since a mark covers what its node holds. While the scene is locked, a root not marked shown
+    /// while locked is not drawn: only its children so marked are, if it is a group, each whole
+    /// and as the filter leaves it; the rest of the view is black, the empty background.
     ///
     /// `FILTERED` says whether the view's filter acts on any mark. Both are decided once a walk,
     /// so that an output's walk below its root, the usual one, reads no mark and no lock: it
@@ -749,13 +779,24 @@ impl<'a> Walk<'a> {
             abs,
             clip,
             opacity,
-            stamp: parent.stamp.max(node.stamp),
+            // The root's own stamp, when it last moved among its siblings or to another parent,
+            // changes nothing in its own space.
+            stamp: if ROOT {
+                parent.stamp
+            } else {
+                parent.stamp.max(node.stamp)
+            },
+        };
+        let marks = if ROOT {
+            node.marks.union(self.marks_above)
+        } else {
+            node.marks
         };
         if ROOT && self.locked && !node.marks.any(Marks::SHOWN_LOCKED) {
             // The lock first: a root it hides is never named in the list. A mark of the filter on
             // that root covers the children the lock would show, so nothing of them is drawn,
             // which is black, as a blank of the root would be; the walk still left something out.
-            if FILTERED && node.marks.any(self.filtered) {
+            if FILTERED && marks.any(self.filtered) {
                 self.left_out = true;
                 return;
             }
@@ -768,8 +809,8 @@ impl<'a> Walk<'a> {
             }
             return;
         }
-        if FILTERED && node.marks.any(self.filtered) {
-            self.filter_out(slot, node, place, &frame);
+        if FILTERED && marks.any(self.filtered) {
+            self.filter_out(slot, marks, place, &frame);
             return;
         }
         match &node.kind {
@@ -783,11 +824,11 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Draws a node the view's filter acts on: a cursor, left out whole, or a node never
-    /// captured, drawn as a blank in its place.
-    fn filter_out(&mut self, slot: u32, node: &Node, place: Edges, frame: &Frame) {
+    /// Draws a node the view's filter acts on, of `marks`, its own and those that cover it: a
+    /// cursor, left out whole, or a node never captured, drawn as a blank in its place.
+    fn filter_out(&mut self, slot: u32, marks: Marks, place: Edges, frame: &Frame) {
         self.left_out = true;
-        let cursor_left_out = self.filtered.any(Marks::CURSOR) && node.marks.any(Marks::CURSOR);
+        let cursor_left_out = self.filtered.any(Marks::CURSOR) && marks.any(Marks::CURSOR);
         if !cursor_left_out {
             self.blank(slot, place, frame);
         }
@@ -849,7 +890,27 @@ impl<'a> Walk<'a> {
             return;
         };
         let id = self.nodes.id_at(slot);
-        let (drawn, visible) = self.in_view(place, frame.clip);
+        // What `in_view` gives `blank`, written out: through it, even inlined, `emit` spilled more
+        // and cost 11 to 19 instructions an entry more, 33,000 to 57,000 a repeat of the case
+        // `grid-1500/commit` under callgrind, far past the parity job's 0.1 %.
+        let (width, height) = self.image;
+        // An output as it is, the usual view, maps nothing.
+        let normal = self.transform == Transform::Normal;
+        let destination = if normal {
+            place
+        } else {
+            map_rect(self.transform, place, width, height)
+        };
+        // Where the renderer draws the node: its destination as the list gives it, cut to what 32
+        // bits hold. What depends on where its content lands, its opaque region and its changes,
+        // is worked out on it.
+        let drawn = destination.cut_to_device_limit();
+        let clip = if normal {
+            frame.clip
+        } else {
+            map_rect(self.transform, frame.clip, width, height)
+        };
+        let visible = clip.intersection(&self.pixels);
         let (content, transform, generation, buffer_slot) = match &node.kind {
             Kind::Surface(surface) => {
                 let Some(shown) = surface.buffer else {
@@ -891,7 +952,7 @@ impl<'a> Walk<'a> {
         let opaque_start = self.opaque.len();
         if frame.opacity >= 1.0 {
             // The place drawn, back in the view's image, before its transform.
-            let drawn_place = if self.transform == Transform::Normal {
+            let drawn_place = if normal {
                 drawn
             } else {
                 map_rect(
@@ -966,6 +1027,7 @@ impl<'a> Walk<'a> {
     /// its `place`, cut as any entry is: what a capture draws of a node never captured. It is
     /// compared with its record as a fill is: a change inside the node damages nothing, a move or
     /// a new size of the node does.
+    #[cold]
     fn blank(&mut self, slot: u32, place: Edges, frame: &Frame) {
         if self.next.len() >= ENTRIES_PER_LIST {
             self.full = true;
@@ -1004,11 +1066,22 @@ impl<'a> Walk<'a> {
                 if let Some(matched) = self.matched.get_mut(at) {
                     *matched = true;
                 }
-                if record.stamp != frame.stamp || !new.looks_like(record) {
+                // A blank looks the same while it lies in the same place and shows the same part:
+                // its content, opacity and corners never change. Compared here rather than by
+                // `Record::looks_like`, so that the latch's every entry keeps that comparison
+                // inlined: a second caller had it called, at some instructions an entry.
+                let same = record.stamp == frame.stamp
+                    && record.entry.content == Content::Fill(BLANK)
+                    && record.entry.opacity.to_bits() == 1.0_f32.to_bits()
+                    && record.entry.corner_radius.to_bits() == 0.0_f32.to_bits()
+                    && record.entry.description.is_none()
+                    && record.entry.destination == new.entry.destination
+                    && record.entry.visible == new.entry.visible;
+                if same {
+                    (Own::Nothing, None)
+                } else {
                     let old = Some((record.visible(), record.stamp == frame.stamp));
                     (Own::Whole, old)
-                } else {
-                    (Own::Nothing, None)
                 }
             }
             _ => (Own::Whole, None),
@@ -1039,6 +1112,9 @@ impl<'a> Walk<'a> {
 
     /// The record of the view's last list for the node `id` at `slot`, and its index, if it drew
     /// one.
+    // Inlined into `emit`, as `note` is: called, the two cost `emit` 2.5 instructions an entry,
+    // 7,500 a repeat of the case `grid-1500/commit` under callgrind, past the parity job's 0.1 %.
+    #[inline(always)]
     fn previous(&self, slot: u32, id: NodeId) -> Option<(usize, &'a Record)> {
         let records = self.records;
         self.record_of
@@ -1050,6 +1126,8 @@ impl<'a> Walk<'a> {
 
     /// Notes, for the second pass, the entry at `index` of the walk: its opaque pieces, the
     /// `opaque` range of the scratch's, and what changed in it, if anything did.
+    // Inlined into `emit`: see `previous`.
+    #[inline(always)]
     fn note(
         &mut self,
         index: usize,

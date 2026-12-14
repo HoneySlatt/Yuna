@@ -1016,6 +1016,15 @@ impl Scene {
         if let Some(axis) = axis {
             children.sort_by(|&a, &b| self.lead_of(a, axis).total_cmp(&self.lead_of(b, axis)));
         }
+        if axis != old {
+            // The children's order may have changed: everything inside is drawn again. The
+            // children take the stamp, not the group, so that a view rooted at the group, which
+            // ignores its root's own stamp, sees the new order too.
+            let stamp = self.next_stamp();
+            for &child in children.iter() {
+                self.with_node(child, |node| node.stamp = stamp);
+            }
+        }
         self.put_children(slot, children);
         if let Some(group) = self
             .nodes
@@ -1025,13 +1034,6 @@ impl Scene {
             group.axis = axis;
         }
         self.recompute_longest(slot);
-        if axis != old {
-            // The children's order may have changed: everything inside is drawn again.
-            let stamp = self.next_stamp();
-            if let Some(node) = self.nodes.at_mut(slot) {
-                node.stamp = stamp;
-            }
-        }
     }
 
     /// Sets a surface's placement, and keeps its group's root: the surface, if marked so, or else

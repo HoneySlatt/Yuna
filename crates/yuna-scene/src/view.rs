@@ -44,8 +44,10 @@ impl Filter {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewConfig {
     /// The node the view draws, with everything below it, in the root's own space: the root's
-    /// own position is not counted, so that a view rooted at a window shows it at the same place
-    /// wherever the window moves.
+    /// own position is not counted, nor its place in the tree, so that a view rooted at a window
+    /// shows it at the same place wherever the window moves, raised or not. The root's size,
+    /// opacity and clip count, as for any node; the nodes above it count only by their marks,
+    /// which cover what they hold.
     pub root: NodeId,
     /// The logical point, in the root's own space, at the top-left corner of the view's image,
     /// before its transform.
@@ -123,7 +125,8 @@ pub(crate) enum PoolSlot {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Record {
     pub(crate) entry: Entry,
-    /// The latest stamp of the node and its ancestors: when one last moved in the tree.
+    /// The latest stamp of the node and its ancestors up to the view's root, the root's own not
+    /// counted: when one last moved in the tree.
     pub(crate) stamp: u64,
     /// The generation of its description's index, 0 without one: an index freed and taken by
     /// another description is another colour.
@@ -221,6 +224,9 @@ pub(crate) struct View {
     /// Whether its filter left anything out of its last walk: a node never captured blanked, or a
     /// cursor not drawn. Its image is then not another view's to copy.
     pub(crate) left_out: bool,
+    /// Its configuration's changes ([`Scene::configure_view`](crate::Scene::configure_view)): a
+    /// list takes the view's steps and target again when it holds an older count.
+    pub(crate) configured: u32,
 }
 
 /// No record for a node slot.
@@ -244,6 +250,7 @@ impl View {
             lists_since_whole: 0,
             latched_revision: None,
             last_frame: None,
+            configured: 0,
             left_out: false,
         };
         view.fill_pool(scene, id);
@@ -266,6 +273,11 @@ impl View {
 
     /// Drops the lists at home past its places, those at the end of its pool: a list out there
     /// keeps its place until it comes home.
+    // Cold, and called by `put_home` only for a list past its places, so that `put_home` stays
+    // small enough for the latch to inline and the latch's loops keep their registers. Without
+    // the mark, the case `grid-1500/camera` cost 6,200 instructions more a repeat under
+    // callgrind, past the parity job's 0.1 %, and `grid-15/camera` 89 more.
+    #[cold]
     fn trim_pool(&mut self) {
         while self.pool.len() > self.pool_places()
             && matches!(self.pool.last(), Some(PoolSlot::Home(_)))
@@ -280,13 +292,11 @@ impl View {
     pub(crate) fn configure(&mut self, scene: SceneId, id: ViewId, config: ViewConfig) {
         let old = self.config;
         self.config = config;
+        self.configured = self.configured.wrapping_add(1);
+        // Drawn whole, its next list starts its ages again: no later list reads the damage of an
+        // older one, of its old size or not.
         if config.redraws_from(&old) {
             self.lists_since_whole = 0;
-        }
-        if (config.width, config.height) != (old.width, old.height) {
-            for damage in &mut self.ring {
-                damage.reset(config.pixels());
-            }
         }
         if config.frames_in_flight != old.frames_in_flight {
             self.fill_pool(scene, id);
@@ -326,10 +336,15 @@ impl View {
     /// Puts `list` back in its place of the pool; a place past its frames in flight, after they
     /// were lowered, goes with its list.
     pub(crate) fn put_home(&mut self, list: RenderList) {
+        // Only a list past its places, its view's frames in flight lowered while it was out,
+        // leaves places to drop: the last of them to come home drops them all.
+        let past_places = list.data.pool_index >= self.pool_places();
         if let Some(slot) = self.pool.get_mut(list.data.pool_index) {
             *slot = PoolSlot::Home(list);
         }
-        self.trim_pool();
+        if past_places {
+            self.trim_pool();
+        }
     }
 
     /// Records this list's damage, newest first, dropping the oldest past `BUFFER_AGES`.

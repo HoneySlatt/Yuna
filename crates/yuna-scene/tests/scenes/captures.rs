@@ -418,3 +418,198 @@ fn two_captures_of_one_output_filter_on_their_own() {
     give_back(&mut stage.scene, first);
     give_back(&mut stage.scene, second);
 }
+
+/// What a capture of the stage's root, at its output's mapping, size and colours but for what
+/// `change` makes of its configuration, names to copy once the output latched frame 7, none when
+/// it would not draw the output's image; and the output. `change` is given the window's group.
+fn copy_of_a_capture_changed(
+    change: impl FnOnce(&mut yuna_scene::ViewConfig, NodeId),
+) -> (Option<(ViewId, FrameId)>, ViewId) {
+    let mut stage = Stage::new();
+    let (window, _) = window(&mut stage, Rect::new(100.0, 100.0, 200.0, 100.0), 1);
+    stage.apply();
+    let output = view_with(&mut stage, Filter::OUTPUT, None);
+    let mut capture = config(stage.root, 1_000, 1_000, 120);
+    capture.copies = Some(output);
+    change(&mut capture, window);
+    let capture = stage.scene.add_view(capture).expect("a capture");
+    latch_and_return(&mut stage.scene, output, 7);
+    let list = latch(&mut stage.scene, capture, 1);
+    let copy = list.copy_of();
+    give_back(&mut stage.scene, list);
+    (copy, output)
+}
+
+#[test]
+fn a_capture_unchanged_from_its_output_names_its_frame_to_copy() {
+    let (copy, output) = copy_of_a_capture_changed(|_, _| {});
+    assert_eq!(copy, Some((output, FrameId(7))));
+}
+
+#[test]
+fn a_capture_at_another_origin_draws_itself() {
+    let (copy, _) = copy_of_a_capture_changed(|capture, _| {
+        capture.origin = yuna_types::Point { x: 50.0, y: 0.0 };
+    });
+    assert_eq!(copy, None);
+}
+
+#[test]
+fn a_capture_of_another_root_draws_itself() {
+    let (copy, _) = copy_of_a_capture_changed(|capture, window| capture.root = window);
+    assert_eq!(copy, None);
+}
+
+#[test]
+fn a_capture_turned_otherwise_draws_itself() {
+    // A half turn keeps the view's size: only the transform differs.
+    let (copy, _) = copy_of_a_capture_changed(|capture, _| {
+        capture.transform = yuna_types::Transform::Rotate180;
+    });
+    assert_eq!(copy, None);
+}
+
+#[test]
+fn a_capture_with_another_target_alone_draws_itself() {
+    let hdr = BlendTarget::new(
+        NamedPrimaries::Bt2020.chromaticities(),
+        BlendFormat::Float16,
+        16,
+    )
+    .expect("an HDR target");
+    let (copy, _) = copy_of_a_capture_changed(|capture, _| capture.target = hdr);
+    assert_eq!(copy, None);
+}
+
+#[test]
+fn a_capture_of_a_view_that_left_something_out_draws_itself() {
+    let mut stage = Stage::new();
+    let (window, surface) = window(&mut stage, Rect::new(100.0, 100.0, 200.0, 100.0), 1);
+    stage.batch.set_never_captured(window, true);
+    stage.apply();
+    // The view copied blanks the window; the one copying shows it, its filter an output's.
+    let blanking = view_with(&mut stage, capture_filter(true), None);
+    let showing = view_with(&mut stage, Filter::OUTPUT, Some(blanking));
+    latch_and_return(&mut stage.scene, blanking, 7);
+    let list = latch(&mut stage.scene, showing, 1);
+    assert_eq!(list.copy_of(), None, "frame 7 holds a blank");
+    assert!(entry_of(&list, surface).is_some(), "it draws the window");
+    give_back(&mut stage.scene, list);
+}
+
+#[test]
+fn a_cursor_left_out_leaves_nothing_in_its_place() {
+    let mut stage = Stage::new();
+    let (_, surface) = window(&mut stage, Rect::new(300.0, 300.0, 200.0, 100.0), 1);
+    let cursors = yuna_group(&mut stage, Rect::new(0.0, 0.0, 100.0, 100.0));
+    let pointer = stage.surface(cursors, Rect::new(40.0, 40.0, 24.0, 24.0), 9, (24, 24));
+    stage.batch.set_cursor(cursors, true);
+    stage.apply();
+    let capture = view_with(&mut stage, capture_filter(false), None);
+    let list = latch(&mut stage.scene, capture, 1);
+    assert!(
+        entry_of(&list, cursors).is_none(),
+        "no blank of the cursors"
+    );
+    assert!(entry_of(&list, pointer).is_none(), "no pointer");
+    for entry in list.entries() {
+        let place = entry.visible;
+        assert!(
+            place.x >= 100 || place.y >= 100 || place.width == 0 || place.height == 0,
+            "nothing drawn where the cursors' group lies: {entry:?}"
+        );
+    }
+    assert!(entry_of(&list, surface).is_some(), "the window is drawn");
+    give_back(&mut stage.scene, list);
+}
+
+#[test]
+fn a_change_behind_a_blank_damages_nothing() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let behind = stage.surface(root, Rect::new(100.0, 100.0, 200.0, 100.0), 3, (200, 100));
+    let (window, _) = window(&mut stage, Rect::new(50.0, 50.0, 400.0, 300.0), 1);
+    stage.batch.set_never_captured(window, true);
+    stage.apply();
+    let capture = view_with(&mut stage, capture_filter(true), None);
+    latch_and_return(&mut stage.scene, capture, 1);
+
+    stage.batch.damage_surface(
+        behind,
+        2,
+        &[yuna_types::BufferRect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+        }],
+    );
+    stage.apply();
+    latch_unchanged(&mut stage.scene, capture);
+}
+
+#[test]
+fn a_window_inside_a_never_captured_group_is_blanked_in_its_own_capture() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let private = stage.group(root, Rect::new(0.0, 0.0, 1_000.0, 1_000.0));
+    stage.batch.set_never_captured(private, true);
+    let window = stage.group(private, Rect::new(100.0, 100.0, 200.0, 100.0));
+    stage.batch.set_snaps_corner(window, true);
+    let surface = stage.surface(window, Rect::new(0.0, 0.0, 200.0, 100.0), 1, (200, 100));
+    stage.apply();
+    let mut capture = config(window, 200, 100, 120);
+    capture.filter = capture_filter(true);
+    let capture = stage.scene.add_view(capture).expect("the window's capture");
+    let picture = stage
+        .scene
+        .add_view(config(window, 200, 100, 120))
+        .expect("the window's picture in picture");
+
+    let list = latch(&mut stage.scene, capture, 1);
+    assert!(entry_of(&list, surface).is_none(), "nothing of the window");
+    assert!(
+        is_blank(&list, window, pixels(0, 0, 200, 100)),
+        "a blank in its place: {:?}",
+        list.entries()
+    );
+    give_back(&mut stage.scene, list);
+    let shown = latch(&mut stage.scene, picture, 1);
+    assert!(
+        entry_of(&shown, surface).is_some(),
+        "a view whose filter acts on no mark shows it"
+    );
+    give_back(&mut stage.scene, shown);
+
+    // The group no longer never captured: the capture finds the window by comparison.
+    stage.batch.set_never_captured(private, false);
+    stage.apply();
+    let list = latch(&mut stage.scene, capture, 2);
+    assert!(entry_of(&list, surface).is_some());
+    assert!(entry_of(&list, window).is_none());
+    assert!(common::in_rects(&damage_rects(&list), 100, 50));
+    give_back(&mut stage.scene, list);
+}
+
+#[test]
+fn a_view_rooted_inside_the_cursors_group_draws_nothing_when_its_filter_leaves_cursors_out() {
+    let mut stage = Stage::new();
+    let cursors = yuna_group(&mut stage, Rect::new(0.0, 0.0, 1_000.0, 1_000.0));
+    stage.batch.set_cursor(cursors, true);
+    let icon = stage.scene.new_node_id(Owner::Yuna);
+    stage.batch.create_group(icon, Some(cursors), ZOrder::Top);
+    stage.place(icon, Rect::new(40.0, 40.0, 24.0, 24.0));
+    let drawn = stage.surface(icon, Rect::new(0.0, 0.0, 24.0, 24.0), 9, (24, 24));
+    stage.apply();
+    for (cursors, shown) in [(false, false), (true, true)] {
+        let mut view = config(icon, 24, 24, 120);
+        view.filter = capture_filter(cursors);
+        let view = stage.scene.add_view(view).expect("a view of the drag icon");
+        let list = latch(&mut stage.scene, view, 1);
+        assert_eq!(entry_of(&list, drawn).is_some(), shown);
+        if !shown {
+            assert!(list.entries().is_empty(), "{:?}", list.entries());
+        }
+        give_back(&mut stage.scene, list);
+    }
+}
