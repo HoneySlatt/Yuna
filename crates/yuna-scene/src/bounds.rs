@@ -2,7 +2,7 @@
 //! table. A bound reached is load, not a bug: the one node over it is inert, a view is refused, a
 //! buffer is drawn whole, or what is least needed is merged or dropped; nothing ends a client
 //! ([ADR-0164](../../../docs/adr/0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md)).
-//! Snapshots' bounds come with snapshots, at M2.7b.
+//! Snapshots' bounds come with snapshots, at M2.7c (ADR-0198).
 
 /// The nodes all clients together hold in a scene at most, created or only handed out
 /// ([`Scene::new_node_id`](crate::Scene::new_node_id)). A client's node past it is inert.

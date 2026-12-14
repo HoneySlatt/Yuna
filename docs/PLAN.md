@@ -17,7 +17,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   Waiting for the owner's go: the timed parity runs of M2.4b to M2.6c, `events_look`'s release
   figures, M2.6's worst cases at the bounds, the namespace's cost at a seat's first `spawn`, and
   the latch's time at 1,500 drawn windows (ADR-0189, [debt](debt.md#the-scene)).
-- **Next: M2.7b**.
+- **Now: M2.7b**, split from M2.7c (ADR-0198).
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -45,25 +45,9 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   *Done when* no test or example names a Smithay type and M2.1's figures hold.
 - **M2.3 WLCS.** `yuna-wlcs`, WLCS in CI, its passing tests recorded as a list. *Done when* CI
   fails if a passing test fails.
-- **M2.4a The map's checks and the contracts.** ADR-0151: `crates/map.toml` and
-  `scripts/crate-map.py` check the edges, the outside libraries' owners, the `unsafe` counts and
-  every global; `yuna` transitional, its lists only shrinking. Every public contract listed with
-  its version (ADR-0079); `Refusal` a variant per reason. *Done when* each breach of the map
-  fails the check and no `Refusal` holds text.
-- **M2.4b The table of tasks.** ADR-0152: one spawner, the table with each task's owner, inbox,
-  bound, stop order, failure, class and clock; joins and reaps bounded; the X11 manager on Yuna's
-  manual time, its inline running and the two retry stories at M2.17. *Done when* an unregistered thread
-  fails the check and the X11 drag and transfer stories step the manual clock past their limits.
-- **M2.4c One event stream and the pidfd.** ADR-0153 and ADR-0157: marks at the change points,
-  `yuna_ipc::Event` built once a round, MCP's log on it numbered per seat, `windows` paged, the
-  comparison a test oracle. ADR-0156: `SO_PEERPIDFD` at accept, the program resolved from its
-  record. *Done when* a window opened and closed in one round is told, a thousand titles in a round
-  are one event, `missed` is exact, `windows` pages, and a client's program comes from its pidfd.
-- **M2.4d A frame's identity.** ADR-0155: an opaque `FrameId`, rings of inputs, commits and
-  frames, the `frames` tool, exact causes, hidden windows by due time, wakes naming their task or
-  X11 client, the GPU priority granted logged. *Done when* a story reads a frame's inputs,
-  commits, causes and presentation through `frames`, a re-aimed refresh keeps its id, wakes name
-  their task or client, and the parity figures hold.
+- **M2.4a to M2.4d** done: the map's checks and the contracts (ADR-0151); the table of tasks
+  (ADR-0152); one event stream and the pidfd (ADR-0153, ADR-0156, ADR-0157); a frame's identity
+  (ADR-0155).
 - **M2.5 The boundary.** Its contract first, an ADR, put to the owner: roles, each module's
   double-buffered state applied at commit, checks before a commit, notices after, a read-only
   view and typed requests; the queue's crate placed in the map. Implemented over Smithay's cached
@@ -86,11 +70,16 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   *Done when* each is a test, a property test against a reference rasteriser passes, and the latch
   is counted at 15, 150 and 1,500 drawn windows and 10,000 on one strip, a warm latch allocating
   nothing.
-- **M2.7b Captures, snapshots and the lock.** The rest of
+- **M2.7b Captures, the lock and cursors.** Of
   [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md): captures and their
-  filters, the cursor, a copy of the output's image; views rooted at a window; snapshots, their
-  bounds set first; the lock shown on every output; cursors and drag icons. *Done when* each
-  requirement of ADR-0133 is a test.
+  filters, a copy of the output's image; views rooted at a window; the lock shown on every output;
+  cursors and drag icons. Split from M2.7c on 2026-12-14, snapshots' bounds set first
+  ([ADR-0198](adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md)).
+  *Done when* each of these requirements is a test.
+- **M2.7c Snapshots and live previews.** ADR-0198: a snapshot node, its buffers' bytes from the
+  core, its bounds; a node drawing a live subtree again; the latch's records keyed by what each
+  entry draws. *Done when* each bound and each release is a test, a snapshot at its window's
+  place draws it exactly at 1, 1.25 and 1.5, and the latch's counts are no worse.
 - **M2.8 The Vulkan renderer, behind a switch.** The binding and the shader compiler put to the
   owner first. First, in tests, today's state feeds the scene, its damage covering Smithay's on
   every scenario. It draws the scene, blends as
@@ -144,7 +133,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.7a, M2.18a to M2.18d done; M2.7b next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.7a, M2.18a to M2.18d done; M2.7b now, M2.7c next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas
