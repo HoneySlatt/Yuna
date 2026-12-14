@@ -52,6 +52,12 @@ with, coreutils and bash. CI never fetches it.
 A third, `nix develop .#parity`, is the default shell and valgrind, for the parity script; CI's
 `parity` job alone fetches it.
 
+A fourth, `nix develop .#accessibility`, adds Chromium, `YUNA_CHROMIUM`, and the libraries egui
+loads, `YUNA_HELLO_EGUI_LIBS`, for the accessibility stories that `scripts/check.sh` leaves
+`#[ignore]`: `nix develop .#accessibility -c scripts/accessibility.sh` builds uwui's egui hello
+world from `YUNA_UWUI_SOURCE` and runs them, as CI's accessibility job does
+([ADR-0192](docs/adr/0192-accessibilitys-real-programs-gtk-3-in-the-shell-chromium-and-egui-in-a-job-of-their-own.md)).
+
 `yuna --help` lists the variables Yuna's own code reads, `XDG_RUNTIME_DIR` and `YUNA_LOG` among
 them, and its exit statuses; its contract,
 [`crates/yuna/tests/contracts/help.txt`](crates/yuna/tests/contracts/help.txt), is their one
@@ -585,6 +591,13 @@ pins, uncached, and turns off the AppArmor rule of GitHub's Ubuntu 24.04 that ke
 unprivileged user from the network namespace the test runs Opium in. Its times go to
 [`docs/measurements.md`](docs/measurements.md) once it has run on GitHub's runners; none is
 recorded yet.
+[`.github/workflows/accessibility.yml`](.github/workflows/accessibility.yml) runs
+`scripts/accessibility.sh` in the shell `.#accessibility`, on each push to `main`, each pull
+request and on demand, with no path filter: a change of Chromium's or AccessKit's behaviour shows
+there first ([ADR-0192](docs/adr/0192-accessibilitys-real-programs-gtk-3-in-the-shell-chromium-and-egui-in-a-job-of-their-own.md)).
+It fetches Chromium from the binary cache with `--max-jobs 0`, so that a Chromium missing there
+fails at once rather than building, and keeps uwui's egui hello world, built with cargo, in
+GitHub's cache, keyed on `flake.lock`, the toolchain and the script.
 
 ## Dependencies
 

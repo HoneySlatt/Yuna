@@ -240,6 +240,31 @@
           }
         );
 
+        # The accessibility job's shell (ADR-0192, scripts/accessibility.sh): the default shell,
+        # Chromium, and the libraries uwui's egui hello world loads at run time, which the job
+        # builds with cargo from uwui's source (YUNA_UWUI_SOURCE). Kept out of the default shell,
+        # which every check fetches: Chromium alone is 171 MiB to fetch.
+        accessibility = pkgs.mkShell (
+          shell
+          // {
+            YUNA_CHROMIUM = "${pkgs.chromium}/bin/chromium";
+            # winit's and eframe's: Wayland, the keyboard, OpenGL through libglvnd with Mesa's
+            # drivers, fontconfig, and X11's, which winit loads even on Wayland.
+            YUNA_HELLO_EGUI_LIBS = pkgs.lib.makeLibraryPath [
+              pkgs.wayland
+              pkgs.libxkbcommon
+              pkgs.vulkan-loader
+              pkgs.libGL
+              pkgs.mesa
+              pkgs.fontconfig
+              pkgs.libx11
+              pkgs.libxcursor
+              pkgs.libxi
+              pkgs.libxrandr
+            ];
+          }
+        );
+
         # The rivals' bench (crates/yuna-bench, CONTRIBUTING.md): the default shell, and the
         # compositors and clients it runs, by their store paths. Kept out of the default shell, so
         # that CI, which fetches that shell at every run, never fetches KWin and its Qt.

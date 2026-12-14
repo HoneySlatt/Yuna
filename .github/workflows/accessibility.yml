@@ -1,0 +1,55 @@
+# Runs the accessibility job's stories (ADR-0192, scripts/accessibility.sh): Chromium's and
+# egui's nodes clicked right, and the buses at rest with them, in the shell `.#accessibility`,
+# which adds Chromium to the default one. A workflow of its own beside CI's, so that the check job
+# never fetches Chromium. It has no path filter: a change of Chromium's or AccessKit's behaviour
+# shows here first. egui is built with cargo from uwui's source the flake pins, and cached (the
+# cache step says on what). Actions are pinned to commit SHAs, their release in a comment.
+name: Accessibility
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to the same branch cancels the run in progress.
+concurrency:
+  group: accessibility-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  stories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # No later step pushes: the token need not stay in the checkout's configuration.
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      # The seats' namespaces (ADR-0174), as the check job lets them.
+      - name: Let an unprivileged user make namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Chromium from the binary cache, never built: --max-jobs 0 fails at once when it is
+      # missing there, rather than building it for hours. Without --no-update-lock-file, an
+      # incomplete flake.lock would be completed with an unpinned revision.
+      - name: Fetch Chromium
+        run: |
+          chromium=$(nix eval --raw --no-update-lock-file \
+            .#devShells.x86_64-linux.accessibility.YUNA_CHROMIUM)
+          nix build --no-link --max-jobs 0 "${chromium%/bin/chromium}"
+      # egui's program depends on uwui's source, pinned in flake.lock, on the toolchain that
+      # builds it, and on the script's build command. GitHub drops a cache unused for 7 days: a
+      # miss costs one build.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hello-egui
+          key: hello-egui-${{ hashFiles('flake.lock', 'rust-toolchain.toml', 'scripts/accessibility.sh') }}
+      - run: nix develop .#accessibility --no-update-lock-file --command scripts/accessibility.sh hello-egui
+        env:
+          YUNA_REQUIRE_NAMESPACES: "1"
