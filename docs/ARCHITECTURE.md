@@ -90,7 +90,7 @@ One Cargo workspace; its crates live in `crates/`.
 
 | Crate | What it is | Depends on |
 |---|---|---|
-| `yuna-types` | the shared vocabulary: the ids, `Direction`, `Tiling`, `PixelRect`, the logical geometry (`Point`, `Size`, `Rect`, `EPSILON`) and `WindowShell` ([ADR-0157](adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)); level 0 of the map in [ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | nothing |
+| `yuna-types` | the shared vocabulary: the ids, `Direction`, `Tiling`, `PixelRect`, the logical geometry (`Point`, `Size`, `Rect`, `EPSILON`) and `WindowShell` ([ADR-0157](adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)); an output's `Scale` in 120ths and its snapping to the pixel grid ([ADR-0187](adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)); level 0 of the map in [ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | nothing |
 | `yuna-ipc` | the commands a caller asks of the compositor, why one is refused ([ADR-0146](adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md)), and the events it tells ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)) | `yuna-types` |
 | `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
@@ -562,6 +562,12 @@ check.
 - **HDR**: an HDR output announces the owner's monitor's colours ([Colours](#colours)).
 
 ### Scale
+
+An output's scale is a whole number of 120ths, from 30 (0.25) to 960 (8): `yuna_types::Scale`,
+which the layout, the motion and the outputs share
+([ADR-0187](adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)).
+A scale asked by a command is taken at its nearest 120th and reported as taken, so that a client
+hears the scale Yuna draws at and sizes its buffer to Yuna's pixels.
 
 Each surface is told the scale of the output its window is shown on: `wp_fractional_scale_v1`'s
 preferred scale, and `wl_surface.preferred_buffer_scale`

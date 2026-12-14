@@ -48,10 +48,8 @@ fn duplicate_ids_are_refused() {
 fn nonsense_numbers_are_refused() {
     let mut m = Model::new();
     m.open(1);
+    // A scale out of its bounds cannot be made: `yuna_types::Scale`'s tests refuse it.
     let bad_outputs = [
-        output(0.0, 1920, 1080, 0.0),
-        output(0.0, 1920, 1080, f64::NAN),
-        output(0.0, 1920, 1080, 1e9),
         output(0.0, 0, 1080, 1.0),
         OutputConfig {
             position: Point {

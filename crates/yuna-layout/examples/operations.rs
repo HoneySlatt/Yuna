@@ -68,7 +68,7 @@ fn workspace_of(windows: u64, tiling: Tiling) -> Layout {
         position: Point { x: 0.0, y: 0.0 },
         physical_width: 3840,
         physical_height: 2160,
-        scale: 1.5,
+        scale: yuna_types::Scale::nearest(1.5).unwrap(),
     };
     layout
         .add_output(SEAT, OUTPUT, config)

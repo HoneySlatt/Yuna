@@ -37,7 +37,7 @@ impl Rig {
             position: Point { x: 0.0, y: 0.0 },
             physical_width: (1920.0 * scale) as u32,
             physical_height: (1080.0 * scale) as u32,
-            scale,
+            scale: yuna_types::Scale::nearest(scale).unwrap(),
         };
         layout.add_output(SEAT, OUTPUT, config).unwrap();
         let mut rig = Rig {
@@ -509,7 +509,7 @@ fn a_special_workspace_shown_elsewhere_does_not_fade_out_where_it_was() {
                 position: Point { x: 1920.0, y: 0.0 },
                 physical_width: 1920,
                 physical_height: 1080,
-                scale: 1.0,
+                scale: yuna_types::Scale::ONE,
             },
         )
     });

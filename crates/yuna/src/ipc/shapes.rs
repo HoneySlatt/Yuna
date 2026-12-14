@@ -54,7 +54,7 @@ use crate::compositor::{OutputDescription, WindowDescription};
 /// Raised by one in the same commit as any `changed-` or `removed-` changelog fragment of the
 /// socket, never for an `added-` one
 /// ([ADR-0181](../../../../docs/adr/0181-the-ipcs-contract-in-0-x-examples-checked-both-ways-a-protocol-revision.md)).
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// How many windows a page of `windows` lists at most, and by default. A window takes about 450
 /// bytes of JSON, so that a page is about 460 KB. Its three texts are cut at
@@ -923,7 +923,7 @@ pub(crate) fn output_json(output: &OutputDescription) -> Value {
         "width": mode.width(),
         "height": mode.height(),
         "refresh_mhz": mode.refresh_millihertz(),
-        "scale": mode.scale(),
+        "scale": mode.scale().get(),
         "vrr": mode.vrr_min().map(|min| json!({
             "min": min, "max": mode.rate(),
         })),

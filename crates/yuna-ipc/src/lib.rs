@@ -195,7 +195,8 @@ pub struct OutputSettings {
     pub height: Option<u32>,
     /// Its refresh rate, in Hz.
     pub rate: Option<f64>,
-    /// Its scale: physical pixels per logical unit.
+    /// Its scale: physical pixels per logical unit, taken at its nearest 120th, which the output
+    /// then reports ([ADR-0187](../../../docs/adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)).
     pub scale: Option<f64>,
     /// The least rate of its variable refresh rate's range, in Hz: it runs under VRR from this
     /// rate up to its own. Left out, an output added runs under the default output's range when

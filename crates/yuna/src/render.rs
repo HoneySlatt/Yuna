@@ -187,7 +187,7 @@ pub(crate) fn window_elements(
     alpha: f32,
     output: &VirtualOutput,
 ) -> Vec<WindowElement> {
-    let scale = output.mode.scale();
+    let scale = output.mode.scale().get();
     let crop = window_pixels(rect, output);
     let offset: Point<i32, Physical> = (
         (f64::from(geometry.loc.x) * scale).ceil() as i32,
@@ -212,7 +212,7 @@ pub(crate) fn window_elements(
 /// pixels, each edge rounded to the nearest: a window's rectangle lies on its output's pixel
 /// grid, its edges whole pixels up to rounding. Wayland and X11 windows are cut to it.
 fn window_pixels(rect: Rect, output: &VirtualOutput) -> Rectangle<i32, Physical> {
-    let scale = output.mode.scale();
+    let scale = output.mode.scale().get();
     let to_physical = |x: f64, y: f64| -> Point<i32, Physical> {
         (
             ((x - output.rect.x) * scale).round() as i32,
@@ -238,7 +238,7 @@ pub(crate) fn popup_elements(
     alpha: f32,
     output: &VirtualOutput,
 ) -> Vec<WindowElement> {
-    let scale = output.mode.scale();
+    let scale = output.mode.scale().get();
     let crop =
         Rectangle::from_size((to_i32(output.mode.width()), to_i32(output.mode.height())).into());
     let mut elements = Vec::new();

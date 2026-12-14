@@ -1,7 +1,9 @@
-//! Output scales, the physical pixel grid and the choice of the nearest rectangle in a direction.
+//! The choice of the nearest rectangle in a direction.
 //!
 //! The logical geometry itself, `Point`, `Size`, `Rect` and `EPSILON`, lives in `yuna-types`
-//! ([ADR-0157](../../../docs/adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)).
+//! ([ADR-0157](../../../docs/adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)),
+//! and so do an output's `Scale` and its snapping to the pixel grid
+//! ([ADR-0187](../../../docs/adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)).
 //!
 //! The model works in logical coordinates, shared by every output, as `f64`: at a fractional scale,
 //! most physical pixel edges fall between integer logical values (at 1.5, physical pixel 1 is at
@@ -11,65 +13,6 @@
 
 use crate::Direction;
 use yuna_types::{EPSILON, Rect};
-
-/// An output's scale: how many physical pixels one logical unit spans.
-///
-/// Always finite and positive; [`Scale::new`] refuses anything else.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Scale(f64);
-
-impl Scale {
-    /// The smallest scale accepted. Below it, a 4K output would be more than 16,000 logical units
-    /// wide, which no configuration means.
-    pub const MIN: f64 = 0.25;
-    /// The largest scale accepted.
-    pub const MAX: f64 = 10.0;
-
-    /// A scale, if `value` is finite and between [`Scale::MIN`] and [`Scale::MAX`].
-    pub fn new(value: f64) -> Option<Scale> {
-        (value.is_finite() && (Self::MIN..=Self::MAX).contains(&value)).then_some(Scale(value))
-    }
-
-    /// The scale as a number.
-    pub fn get(self) -> f64 {
-        self.0
-    }
-
-    /// `value` moved to the nearest edge of a physical pixel; a value half way between two goes
-    /// to the higher one, so that a value moved by whole pixels snaps by as many
-    /// ([ADR-0052](../../../docs/adr/0052-motion-in-a-pure-crate.md)).
-    pub fn snap(self, value: f64) -> f64 {
-        (value * self.0 + 0.5).floor() / self.0
-    }
-
-    /// Whether `value` lies on an edge of a physical pixel, to a ten-thousandth of a pixel: far
-    /// above the rounding error of the few operations a snapped value goes through.
-    pub fn is_on_grid(self, value: f64) -> bool {
-        let physical = value * self.0;
-        (physical - physical.round()).abs() < 1e-4
-    }
-
-    /// The rectangle with each of its four edges snapped to the physical grid. Two rectangles that
-    /// share an edge before snapping still share it after, since the edge snaps to one value.
-    pub fn snap_rect(self, rect: Rect) -> Rect {
-        let x = self.snap(rect.x);
-        let y = self.snap(rect.y);
-        Rect {
-            x,
-            y,
-            w: (self.snap(rect.right()) - x).max(0.0),
-            h: (self.snap(rect.bottom()) - y).max(0.0),
-        }
-    }
-
-    /// Whether the four edges of `rect` lie on the physical grid.
-    pub fn is_rect_on_grid(self, rect: &Rect) -> bool {
-        self.is_on_grid(rect.x)
-            && self.is_on_grid(rect.y)
-            && self.is_on_grid(rect.right())
-            && self.is_on_grid(rect.bottom())
-    }
-}
 
 /// The candidate nearest to `from` in `direction`: among those lying wholly on that side of it and
 /// overlapping it on the other axis, the closest; then the one sharing the most of that axis; then
@@ -133,36 +76,6 @@ mod tests {
             nearest_in_direction(from, Direction::Left, &candidates),
             None
         );
-    }
-
-    #[test]
-    fn scale_refuses_nonsense() {
-        assert!(Scale::new(0.0).is_none());
-        assert!(Scale::new(-1.0).is_none());
-        assert!(Scale::new(f64::NAN).is_none());
-        assert!(Scale::new(f64::INFINITY).is_none());
-        assert!(Scale::new(0.1).is_none());
-        assert!(Scale::new(11.0).is_none());
-        assert_eq!(Scale::new(1.5).map(Scale::get), Some(1.5));
-    }
-
-    #[test]
-    fn snapping_at_one_and_a_half_lands_on_whole_physical_pixels() {
-        let scale = Scale::new(1.5).unwrap();
-        // 1 logical unit is 1.5 physical pixels: snapped to 1 physical pixel, 0.667 logical.
-        assert!((scale.snap(0.9) - 2.0 / 3.0).abs() < EPSILON);
-        assert!(scale.is_on_grid(scale.snap(123.456)));
-        assert!(!scale.is_on_grid(1.0));
-    }
-
-    #[test]
-    fn neighbours_stay_neighbours_after_snapping() {
-        let scale = Scale::new(1.25).unwrap();
-        let left = Rect::new(0.3, 0.0, 100.37, 50.0);
-        let right = Rect::new(left.right(), 0.0, 77.1, 50.0);
-        let (left, right) = (scale.snap_rect(left), scale.snap_rect(right));
-        assert!((left.right() - right.x).abs() < EPSILON);
-        assert!(scale.is_rect_on_grid(&left) && scale.is_rect_on_grid(&right));
     }
 
     /// Four candidates around `from`, each at a distance of 10, 20, 30 or 40 on its side.

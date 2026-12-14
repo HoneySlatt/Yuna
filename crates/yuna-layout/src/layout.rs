@@ -30,7 +30,6 @@ use rustc_hash::FxHashMap;
 
 use crate::area::Area;
 use crate::floating::Floating;
-use crate::geometry::Scale;
 use crate::ids::Ids;
 use crate::scrolling::{ColumnWidth, Scrolling};
 use crate::sizing::{Sizing, whole_size};
@@ -39,7 +38,7 @@ use crate::{
     Direction, Layer, LayoutError, OpenOptions, Options, OutputConfig, OutputId, Placed, SeatId,
     ShownWorkspaces, Tiling, WindowId, WindowInfo, WindowPlace, WorkspaceId, WorkspaceInfo,
 };
-use yuna_types::{EPSILON, Point, Rect, Size};
+use yuna_types::{EPSILON, Point, Rect, Scale, Size};
 
 /// The layout of every seat's windows. See the crate's documentation.
 #[derive(Debug, Clone)]
@@ -484,7 +483,7 @@ impl Layout {
         if self.output_index(output).is_ok() {
             return Err(LayoutError::AlreadyExists);
         }
-        let scale = Scale::new(config.scale).ok_or(LayoutError::InvalidValue)?;
+        let scale = config.scale;
         let rect = output_rect(
             config.position,
             config.physical_width,
@@ -591,10 +590,9 @@ impl Layout {
         output: OutputId,
         physical_width: u32,
         physical_height: u32,
-        scale: f64,
+        scale: Scale,
     ) -> Result<(), LayoutError> {
         let (si, oi) = self.output_index(output)?;
-        let scale = Scale::new(scale).ok_or(LayoutError::InvalidValue)?;
         let old = self.seats[si].outputs[oi].rect;
         let corner = Point { x: old.x, y: old.y };
         let rect = output_rect(corner, physical_width, physical_height, scale)?;
@@ -2749,7 +2747,7 @@ mod tests {
             position: Point { x: 0.0, y: 0.0 },
             physical_width: 1920,
             physical_height: 1080,
-            scale: 1.0,
+            scale: Scale::ONE,
         };
         layout.add_output(SEAT, OutputId(1), config).unwrap();
         layout

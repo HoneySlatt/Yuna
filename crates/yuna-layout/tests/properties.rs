@@ -701,7 +701,7 @@ fn apply(layout: &mut Layout, op: &Op) -> Result<(), NotDone> {
                 },
                 physical_width: SIZES[size].0,
                 physical_height: SIZES[size].1,
-                scale: SCALES[scale],
+                scale: yuna_types::Scale::nearest(SCALES[scale]).unwrap(),
             },
         ),
         Op::RemoveOutput(o) => layout.remove_output(OutputId(o)),
@@ -713,7 +713,7 @@ fn apply(layout: &mut Layout, op: &Op) -> Result<(), NotDone> {
             OutputId(output),
             SIZES[size].0,
             SIZES[size].1,
-            SCALES[scale],
+            yuna_types::Scale::nearest(SCALES[scale]).unwrap(),
         ),
         Op::FocusOutput { seat, output } => layout.focus_output(s(seat), OutputId(output)),
         Op::AddWorkspace { seat, name, output } => {

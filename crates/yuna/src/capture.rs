@@ -190,7 +190,7 @@ fn widened_area(
     rect: Rect,
     size: CaptureSize,
 ) -> Result<Area, String> {
-    let scale = mode.scale();
+    let scale = mode.scale().get();
     let (physical_width, physical_height) = (f64::from(mode.width()), f64::from(mode.height()));
     let cut = |start: f64, length: f64, side: f64| (start.max(0.0), (start + length).min(side));
     let (x0, x1) = cut(rect.x, rect.w, physical_width / scale);
@@ -257,7 +257,7 @@ fn widened_area(
 /// An output's logical size in whole units, its last unit counted when the physical size does
 /// not divide by the scale.
 fn logical_units(mode: &OutputMode) -> (u32, u32) {
-    let units = |pixels: u32| (f64::from(pixels) / mode.scale() - ON_THE_GRID).ceil() as u32;
+    let units = |pixels: u32| (f64::from(pixels) / mode.scale().get() - ON_THE_GRID).ceil() as u32;
     (units(mode.width()), units(mode.height()))
 }
 
@@ -650,7 +650,7 @@ impl State {
                                 boundary: presented.seq,
                                 presented_at,
                                 area,
-                                scale: mode.scale(),
+                                scale: mode.scale().get(),
                                 pixels,
                             })
                         });
@@ -995,14 +995,28 @@ mod tests {
         );
     }
 
+    /// A scale is a whole number of 120ths (ADR-0187), so an output's last logical unit, when its
+    /// pixels do not divide by its scale, still holds at least 1/120 of a pixel row: never a
+    /// sliver of rounding, and a region on it is captured. `ON_THE_GRID` stays for the floating
+    /// point's own error on sizes that divide exactly.
     #[test]
-    fn a_region_on_an_outputs_last_sliver_that_holds_no_pixel_is_refused() {
-        // 3 pixels at 0.7499998 are 4.0000011 units: the fifth unit holds no whole pixel row.
-        let mode = OutputMode::new(4, 3, 60.0, 0.7499998).expect("a mode");
-        assert_eq!(logical_units(&mode).1, 5);
-        let sliver = Rect::new(0.0, 4.0, 1.0, 1.0);
-        assert!(area(OUTPUT, &mode, sliver, CaptureSize::Logical).is_err());
-        assert!(area(OUTPUT, &mode, sliver, CaptureSize::Physical).is_err());
+    fn an_outputs_last_unit_always_holds_part_of_a_pixel_row_and_is_captured() {
+        let heights = (1..=512).chain([768, 1080, 1366, 1440, 2160, 3840, 4096]);
+        for height in heights {
+            for count in yuna_types::Scale::MIN_120THS..=yuna_types::Scale::MAX_120THS {
+                let scale = f64::from(count) / 120.0;
+                let mode = OutputMode::new(4, height, 60.0, scale).expect("a mode");
+                let units = logical_units(&mode).1;
+                let last_unit_pixels = f64::from(height) - f64::from(units - 1) * scale;
+                assert!(
+                    last_unit_pixels >= 1.0 / 120.0 - 1e-9,
+                    "{height} pixels at {count}/120: the last unit holds {last_unit_pixels}"
+                );
+                let last = Rect::new(0.0, f64::from(units - 1), 1.0, 1.0);
+                assert!(area(OUTPUT, &mode, last, CaptureSize::Logical).is_ok());
+                assert!(area(OUTPUT, &mode, last, CaptureSize::Physical).is_ok());
+            }
+        }
     }
 
     #[test]

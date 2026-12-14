@@ -1,5 +1,5 @@
 {
-  "protocol": 1,
+  "protocol": 2,
   "requests": [
     { "kind": "version" },
     { "kind": "outputs" },
@@ -64,7 +64,7 @@
     { "kind": "configure_output", "output": 2 }
   ],
   "replies": {
-    "version": { "ok": { "version": "0.1.0", "protocol": 1 } },
+    "version": { "ok": { "version": "0.1.0", "protocol": 2 } },
     "outputs": {
       "ok": {
         "outputs": [

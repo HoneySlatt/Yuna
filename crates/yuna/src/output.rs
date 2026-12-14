@@ -39,10 +39,6 @@ use crate::vrr::Panel;
 const MIN_RATE: f64 = 1.0;
 /// The fastest refresh rate accepted, in Hz.
 const MAX_RATE: f64 = 1_000.0;
-/// The smallest scale accepted.
-const MIN_SCALE: f64 = 0.25;
-/// The largest scale accepted.
-const MAX_SCALE: f64 = 8.0;
 /// Picoseconds in a second over millihertz: a refresh period in nanoseconds is this over the
 /// rate in millihertz.
 const NANOS_PER_SECOND_IN_MILLIHERTZ: u128 = 1_000_000_000_000;
@@ -55,7 +51,7 @@ pub struct OutputMode {
     width: u32,
     height: u32,
     refresh_millihertz: u32,
-    scale: f64,
+    scale: yuna_types::Scale,
     vrr_min_millihertz: Option<u32>,
     hdr: Option<Monitor>,
 }
@@ -74,9 +70,11 @@ impl std::error::Error for InvalidOutput {}
 
 impl OutputMode {
     /// A mode of `width` × `height` physical pixels, refreshed `rate` times a second, at
-    /// `scale` physical pixels per logical unit. Refused unless both sides are positive, the
-    /// rate between 1 and 1,000 Hz and the scale between 0.25 and 8. The renderer's own limit
-    /// on sizes is checked when the output is created.
+    /// `scale` physical pixels per logical unit, taken at its nearest 120th
+    /// ([`yuna_types::Scale::nearest`]): 1.33 is taken as 160/120, and the mode reports the scale
+    /// taken. Refused unless both sides are positive, the rate between 1 and 1,000 Hz and the
+    /// scale between 0.25 and 8. The renderer's own limit on sizes is checked when the output is
+    /// created.
     pub fn new(
         width: u32,
         height: u32,
@@ -93,18 +91,18 @@ impl OutputMode {
                 "a refresh rate of {rate} Hz is outside {MIN_RATE}–{MAX_RATE} Hz"
             )));
         }
-        if !(MIN_SCALE..=MAX_SCALE).contains(&scale) {
+        let Some(taken) = yuna_types::Scale::nearest(scale) else {
             return Err(InvalidOutput(format!(
-                "a scale of {scale} is outside {MIN_SCALE}–{MAX_SCALE}"
+                "a scale of {scale} is outside 0.25–8"
             )));
-        }
+        };
         // Within 1–1,000 Hz, the rate in millihertz fits a u32 and is at least 1,000.
         let refresh_millihertz = (rate * 1_000.0).round() as u32;
         Ok(OutputMode {
             width,
             height,
             refresh_millihertz,
-            scale,
+            scale: taken,
             vrr_min_millihertz: None,
             hdr: None,
         })
@@ -172,8 +170,8 @@ impl OutputMode {
         self.vrr_min_millihertz.map(hertz)
     }
 
-    /// Its scale: physical pixels per logical unit.
-    pub fn scale(&self) -> f64 {
+    /// Its scale: physical pixels per logical unit, in 120ths.
+    pub fn scale(&self) -> yuna_types::Scale {
         self.scale
     }
 
@@ -248,7 +246,7 @@ impl Default for OutputMode {
             width: 3840,
             height: 2160,
             refresh_millihertz: 240_000,
-            scale: 1.5,
+            scale: yuna_types::Scale::from_120ths(180).expect("1.5 is within the bounds"),
             vrr_min_millihertz: None,
             hdr: None,
         }
@@ -421,7 +419,7 @@ impl State {
         output.change_current_state(
             Some(smithay_mode),
             Some(Transform::Normal),
-            Some(Scale::Fractional(mode.scale())),
+            Some(Scale::Fractional(mode.scale().get())),
             Some((rect.x.round() as i32, rect.y.round() as i32).into()),
         );
         output.set_preferred(smithay_mode);
@@ -487,7 +485,7 @@ impl State {
             width = mode.width(),
             height = mode.height(),
             millihertz = mode.refresh_millihertz(),
-            scale = mode.scale(),
+            scale = mode.scale().get(),
             "virtual output created"
         );
         // A new output starts at rest (ADR-0052): nothing else need show at once, and every
@@ -608,7 +606,7 @@ impl State {
         output.output.change_current_state(
             (new_mode != old_mode).then_some(new_mode),
             None,
-            rescaled.then_some(Scale::Fractional(mode.scale())),
+            rescaled.then_some(Scale::Fractional(mode.scale().get())),
             None,
         );
         if resized || rescaled {
@@ -634,7 +632,7 @@ impl State {
             width = mode.width(),
             height = mode.height(),
             millihertz = mode.refresh_millihertz(),
-            scale = mode.scale(),
+            scale = mode.scale().get(),
             "virtual output configured"
         );
         // Its windows, and those of the outputs that moved, start at rest in their new places

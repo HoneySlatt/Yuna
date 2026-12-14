@@ -80,7 +80,7 @@ impl State {
     fn preferred_on(&self, output: OutputId) -> Option<Preferred> {
         let output = &self.outputs[self.output_index(output)?];
         Some(Preferred {
-            scale: output.mode.scale(),
+            scale: output.mode.scale().get(),
             transform: output.output.current_transform(),
         })
     }

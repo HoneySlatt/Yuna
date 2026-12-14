@@ -143,7 +143,7 @@ fn an_output_made_smaller_places_its_windows_again_inside_it() {
         place(&m, 2),
         ((968.0, 16.0, 936.0, 1048.0), (936.0, 1048.0))
     );
-    m.ok(|l| l.configure_output(MAIN, 1280, 720, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 1280, 720, scale(1.0)));
     assert_rect(
         m.layout.output_rect(MAIN).expect("the output exists"),
         rect(0.0, 0.0, 1280.0, 720.0),
@@ -160,7 +160,7 @@ fn an_output_made_larger_places_its_windows_again_in_all_of_it() {
     let mut m = Model::new();
     m.open(1);
     m.open(2);
-    m.ok(|l| l.configure_output(MAIN, 2560, 1440, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 2560, 1440, scale(1.0)));
     assert_rect(
         m.layout.output_rect(MAIN).expect("the output exists"),
         rect(0.0, 0.0, 2560.0, 1440.0),
@@ -190,7 +190,7 @@ fn a_scale_raised_then_lowered_places_the_windows_again_on_its_grid() {
         place(&m, 2),
         ((1288.0, 16.0, 1256.0, 1408.0), (1256.0, 1408.0))
     );
-    m.ok(|l| l.configure_output(MAIN, 3840, 2160, 2.0));
+    m.ok(|l| l.configure_output(MAIN, 3840, 2160, scale(2.0)));
     assert_eq!(
         m.layout
             .output_scale(MAIN)
@@ -207,7 +207,7 @@ fn a_scale_raised_then_lowered_places_the_windows_again_on_its_grid() {
         place(&m, 2),
         ((968.0, 16.0, 936.0, 1048.0), (936.0, 1048.0))
     );
-    m.ok(|l| l.configure_output(MAIN, 3840, 2160, 1.25));
+    m.ok(|l| l.configure_output(MAIN, 3840, 2160, scale(1.25)));
     assert_rect(
         m.layout.output_rect(MAIN).expect("the output exists"),
         rect(0.0, 0.0, 3072.0, 1728.0),
@@ -253,7 +253,7 @@ fn a_window_that_keeps_its_size_waits_at_its_asked_size_for_its_next_commit() {
     assert_rect(m.rect(1), rect(320.0, 180.0, 1280.0, 720.0));
     assert!(!m.layout.awaits_commit(w(1)));
 
-    m.ok(|l| l.configure_output(MAIN, 2560, 1440, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 2560, 1440, scale(1.0)));
     assert!(m.layout.awaits_commit(w(1)));
     assert!(!m.layout.awaits_commit(w(2)));
     let p = m.placement(1);
@@ -315,7 +315,7 @@ fn windows_are_placed_for_the_sizes_the_new_mode_asks_not_their_old_commits() {
     m.ok(|l| l.commit_size(w(3), Size { w: 300.0, h: 200.0 }));
     m.ok(|l| l.focus_window(w(2)));
 
-    m.ok(|l| l.configure_output(MAIN, 1280, 720, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 1280, 720, scale(1.0)));
     assert_eq!(place(&m, 1), ((16.0, 16.0, 616.0, 688.0), (616.0, 688.0)));
     assert_eq!(place(&m, 2), ((648.0, 16.0, 616.0, 688.0), (616.0, 688.0)));
     for n in [1, 2] {
@@ -324,7 +324,7 @@ fn windows_are_placed_for_the_sizes_the_new_mode_asks_not_their_old_commits() {
     assert_eq!(place(&m, 1), ((16.0, 16.0, 616.0, 688.0), (616.0, 688.0)));
     assert_eq!(place(&m, 2), ((648.0, 16.0, 616.0, 688.0), (616.0, 688.0)));
 
-    m.ok(|l| l.configure_output(MAIN, 1920, 1080, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 1920, 1080, scale(1.0)));
     assert_eq!(place(&m, 1), ((16.0, 16.0, 936.0, 1048.0), (936.0, 1048.0)));
     assert_eq!(
         place(&m, 2),
@@ -352,7 +352,7 @@ fn fullscreen_windows_take_the_new_size_and_floating_ones_stay_within_reach() {
     m.ok(|l| l.set_floating_rect(w(2), rect(100.0, 100.0, 400.0, 300.0)));
     m.ok(|l| l.set_floating_rect(w(3), rect(1700.0, 900.0, 200.0, 150.0)));
 
-    m.ok(|l| l.configure_output(MAIN, 1280, 720, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 1280, 720, scale(1.0)));
     assert_rect(m.rect(2), rect(100.0, 100.0, 400.0, 300.0));
     assert_rect(m.rect(3), rect(1230.0, 683.0, 200.0, 150.0));
     m.ok(|l| l.focus_window(w(1)));
@@ -370,7 +370,7 @@ fn a_mode_that_keeps_the_rectangle_keeps_the_windows_where_they_were() {
     m.open(1);
     m.open(2);
     let before = m.placed(MAIN);
-    m.ok(|l| l.configure_output(MAIN, 3840, 2160, 2.0));
+    m.ok(|l| l.configure_output(MAIN, 3840, 2160, scale(2.0)));
     assert_rect(
         m.layout.output_rect(MAIN).expect("the output exists"),
         rect(0.0, 0.0, 1920.0, 1080.0),
@@ -384,7 +384,7 @@ fn a_mode_that_keeps_the_rectangle_keeps_the_windows_where_they_were() {
     );
     assert_eq!(m.placed(MAIN), before);
     let layout = format!("{:?}", m.layout);
-    m.ok(|l| l.configure_output(MAIN, 3840, 2160, 2.0));
+    m.ok(|l| l.configure_output(MAIN, 3840, 2160, scale(2.0)));
     assert_eq!(format!("{:?}", m.layout), layout);
 }
 
@@ -400,7 +400,7 @@ fn the_outputs_on_its_right_move_with_its_right_edge_and_no_other_seats() {
     m.ok(|l| l.add_output(AGENT, AGENTS_OUTPUT, output(1920.0, 1920, 1080, 1.0)));
     assert_eq!(place(&m, 2), ((1936.0, 16.0, 616.0, 768.0), (616.0, 768.0)));
 
-    m.ok(|l| l.configure_output(MAIN, 2560, 1440, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 2560, 1440, scale(1.0)));
     assert_rect(
         m.layout.output_rect(SIDE).expect("the output exists"),
         rect(2560.0, 0.0, 1280.0, 800.0),
@@ -414,7 +414,7 @@ fn the_outputs_on_its_right_move_with_its_right_edge_and_no_other_seats() {
     );
 
     // Smaller again: it comes back, keeping its distance.
-    m.ok(|l| l.configure_output(MAIN, 1280, 720, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 1280, 720, scale(1.0)));
     assert_rect(
         m.layout.output_rect(SIDE).expect("the output exists"),
         rect(1280.0, 0.0, 1280.0, 800.0),
@@ -422,7 +422,7 @@ fn the_outputs_on_its_right_move_with_its_right_edge_and_no_other_seats() {
     assert_eq!(place(&m, 2), ((1296.0, 16.0, 616.0, 768.0), (616.0, 768.0)));
 
     // The output on the right changed: nothing on its left moves.
-    m.ok(|l| l.configure_output(SIDE, 2560, 1600, 1.0));
+    m.ok(|l| l.configure_output(SIDE, 2560, 1600, scale(1.0)));
     assert_rect(
         m.layout.output_rect(MAIN).expect("the output exists"),
         rect(0.0, 0.0, 1280.0, 720.0),
@@ -433,27 +433,22 @@ fn the_outputs_on_its_right_move_with_its_right_edge_and_no_other_seats() {
     );
 }
 
-/// A mode the model cannot take is refused, and nothing changes: an unknown output, a scale or
-/// a size out of range, and a move that would take an output on its right past the
-/// coordinates' range.
+/// A mode the model cannot take is refused, and nothing changes: an unknown output, a size out
+/// of range, and a move that would take an output on its right past the coordinates' range. A
+/// scale out of range cannot be made (`yuna_types::Scale`'s tests).
 #[test]
 fn a_mode_out_of_range_is_refused_and_changes_nothing() {
     let mut m = two_outputs();
     let unknown = yuna_types::OutputId(9);
     m.refused(LayoutError::UnknownOutput(unknown), |l| {
-        l.configure_output(unknown, 1280, 720, 1.0)
+        l.configure_output(unknown, 1280, 720, scale(1.0))
     });
-    for scale in [0.0, -1.0, 0.1, 11.0, f64::NAN, f64::INFINITY] {
-        m.refused(LayoutError::InvalidValue, |l| {
-            l.configure_output(MAIN, 1920, 1080, scale)
-        });
-    }
     m.refused(LayoutError::InvalidValue, |l| {
-        l.configure_output(MAIN, 0, 1080, 1.0)
+        l.configure_output(MAIN, 0, 1080, scale(1.0))
     });
     // 30,000 pixels at 0.25 are 120,000 units, past the widest size.
     m.refused(LayoutError::InvalidValue, |l| {
-        l.configure_output(MAIN, 30_000, 1080, 0.25)
+        l.configure_output(MAIN, 30_000, 1080, scale(0.25))
     });
 
     let mut far = Model::bare(Options::default());
@@ -461,6 +456,6 @@ fn a_mode_out_of_range_is_refused_and_changes_nothing() {
     far.ok(|l| l.add_output(OWNER, MAIN, output(0.0, 1920, 1080, 1.0)));
     far.ok(|l| l.add_output(OWNER, SIDE, output(999_000.0, 1920, 1080, 1.0)));
     far.refused(LayoutError::InvalidValue, |l| {
-        l.configure_output(MAIN, 3840, 1080, 1.0)
+        l.configure_output(MAIN, 3840, 1080, scale(1.0))
     });
 }

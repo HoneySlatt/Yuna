@@ -70,7 +70,8 @@ pub fn definitions() -> Value {
                     "rate": { "type": "number", "minimum": 1, "maximum": 1000,
                         "description": "create: refreshes a second; default 240" },
                     "scale": { "type": "number", "minimum": 0.25, "maximum": 8,
-                        "description": "create: physical pixels per logical unit; default 1.5" },
+                        "description": "create: physical pixels per logical unit, taken at its nearest \
+                            120th; default 1.5" },
                     "vrr_min": vrr_min(1, ""),
                     "hdr": hdr(""),
                     "seat": { "type": "integer", "minimum": 2, "description": "close: its handle" }
@@ -110,7 +111,8 @@ pub fn definitions() -> Value {
                         "description": format!("create: refreshes a second; default 240{own}") },
                     "scale": { "type": "number", "minimum": 0.25, "maximum": 8,
                         "description": format!(
-                            "create: physical pixels per logical unit; default 1.5{own}") },
+                            "create: physical pixels per logical unit, taken at its nearest 120th; \
+                            default 1.5{own}") },
                     "vrr_min": vrr_min(0, &format!(
                         "{own}, kept when rate changes; 0 runs it at a fixed rate"
                     )),

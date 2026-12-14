@@ -313,7 +313,7 @@ impl World {
                     },
                     physical_width: SIZES[size].0,
                     physical_height: SIZES[size].1,
-                    scale: SCALES[scale],
+                    scale: yuna_types::Scale::nearest(SCALES[scale]).unwrap(),
                 };
                 let added = l.add_output(s(seat), OutputId(output), config);
                 if added.is_ok() {
@@ -599,7 +599,7 @@ fn run(options: Options, settings: Settings, steps: &[Step]) -> Result<(), TestC
         position: Point { x: 0.0, y: 0.0 },
         physical_width: 1920,
         physical_height: 1080,
-        scale: 1.0,
+        scale: yuna_types::Scale::ONE,
     };
     layout.add_output(SeatId(1), OutputId(1), config).unwrap();
     for window in 1..=3 {

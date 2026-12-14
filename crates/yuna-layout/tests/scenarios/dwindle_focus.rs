@@ -219,7 +219,7 @@ fn a_window_hidden_behind_a_fullscreen_one_awaits_a_commit_after_its_output_chan
     }
     m.ok(|l| l.set_fullscreen(w(2), true));
     assert!(!m.layout.awaits_commit(w(1)));
-    m.ok(|l| l.configure_output(MAIN, 1280, 720, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 1280, 720, scale(1.0)));
     assert!(
         m.layout.awaits_commit(w(1)),
         "the slot it is hidden in has another size"

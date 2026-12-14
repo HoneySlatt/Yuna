@@ -761,7 +761,7 @@ mod tests {
         let records = crate::layout::Windows::default();
         let area = Area::new(
             Rect::new(0.0, 0.0, 2560.0, 1440.0),
-            crate::geometry::Scale::new(1.5).unwrap(),
+            yuna_types::Scale::nearest(1.5).unwrap(),
             16.0,
             &records,
         );

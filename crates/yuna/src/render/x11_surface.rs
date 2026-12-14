@@ -172,7 +172,7 @@ pub(crate) fn x11_menu_rect(
 
 /// The top-left corner of `placement`'s whole surface, in logical coordinates.
 fn logical_corner(placement: Placement, output: &VirtualOutput) -> Point<f64, Logical> {
-    let scale = output.mode.scale();
+    let scale = output.mode.scale().get();
     (
         output.rect.x + f64::from(placement.buffer.loc.x) / scale,
         output.rect.y + f64::from(placement.buffer.loc.y) / scale,
@@ -201,7 +201,7 @@ pub(crate) fn x11_offset_on(
     x11_scale: f64,
     output: &VirtualOutput,
 ) -> Point<i32, Physical> {
-    let in_pixels = x11_to_pixels(output.mode.scale(), x11_scale);
+    let in_pixels = x11_to_pixels(output.mode.scale().get(), x11_scale);
     corner
         + Point::from((
             in_pixels(offset.0).round() as i32,
@@ -229,7 +229,7 @@ fn offset_pixels(
     x11_scale: f64,
     output: &VirtualOutput,
 ) -> Point<i32, Physical> {
-    let in_pixels = x11_to_pixels(output.mode.scale(), x11_scale);
+    let in_pixels = x11_to_pixels(output.mode.scale().get(), x11_scale);
     (
         in_pixels(geometry_offset.x).ceil() as i32,
         in_pixels(geometry_offset.y).ceil() as i32,
@@ -381,7 +381,7 @@ impl X11SurfaceElement {
         alpha: f32,
         output: &VirtualOutput,
     ) -> X11SurfaceElement {
-        let filter = filter(renderer, output.mode.scale(), x11_scale);
+        let filter = filter(renderer, output.mode.scale().get(), x11_scale);
         let source = Rectangle::from_size(surface.texture.size().to_f64());
         X11SurfaceElement::assemble(surface, source, placement, alpha, filter)
     }
@@ -474,7 +474,7 @@ fn place_in(
     x11_scale: f64,
     output: &VirtualOutput,
 ) -> Option<Placement> {
-    let in_pixels = x11_to_pixels(output.mode.scale(), x11_scale);
+    let in_pixels = x11_to_pixels(output.mode.scale().get(), x11_scale);
     let offset = offset_pixels(geometry_offset, x11_scale, output);
     // From the geometry's corner to the far edge: the X11 pixels past the offset, rounded once.
     let past_corner =
@@ -1488,7 +1488,7 @@ mod tests {
                 )
             })
             .expect("an element");
-            let scale = Scale::from(scene.state.outputs[output].mode.scale());
+            let scale = Scale::from(scene.state.outputs[output].mode.scale().get());
             let damaged: Vec<_> = element
                 .damage_since(scale, Some(before))
                 .iter()

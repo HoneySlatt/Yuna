@@ -1,6 +1,6 @@
 //! Yuna's shared vocabulary: the ids of what the compositor names, the directions and tilings a
-//! caller asks for, the logical geometry (`Point`, `Size`, `Rect` and `EPSILON`), the shell behind
-//! a window, and a region of an output's pixels.
+//! caller asks for, the logical geometry (`Point`, `Size`, `Rect` and `EPSILON`), an output's
+//! scale in 120ths, the shell behind a window, and a region of an output's pixels.
 //!
 //! This crate is level 0 of the crate map
 //! ([ADR-0082](../../../docs/adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)'s
@@ -22,17 +22,20 @@
 //!
 //! A type comes when more than one crate needs it, not before
 //! ([ADR-0157](../../../docs/adr/0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md)
-//! brought the geometry and `WindowShell`). The rest of level 0 (coordinate
-//! spaces, transforms, the scale in 120ths, time values, dma-buf descriptors) comes with the code
-//! that needs it. No crate re-exports these types: each names `yuna_types` itself.
+//! brought the geometry and `WindowShell`;
+//! [ADR-0187](../../../docs/adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)
+//! the scale in 120ths). The rest of level 0 (coordinate spaces, transforms, time values, dma-buf
+//! descriptors) comes with the code that needs it. No crate re-exports these types: each names `yuna_types` itself.
 
 #![forbid(unsafe_code)]
 
 mod geometry;
+mod scale;
 
 use std::num::NonZeroU64;
 
 pub use geometry::{EPSILON, Point, Rect, Size};
+pub use scale::Scale;
 
 /// A window, named by the caller. The caller keeps ids unique among the windows it opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -2,7 +2,7 @@
 //! so that a scenario fails at the step that breaks one.
 
 use yuna_layout::{Layout, LayoutError, OpenOptions, Options, OutputConfig, Placed, WindowInfo};
-use yuna_types::{OutputId, Point, Rect, SeatId, WindowId, WorkspaceId};
+use yuna_types::{OutputId, Point, Rect, Scale, SeatId, WindowId, WorkspaceId};
 
 /// The owner's seat.
 pub const OWNER: SeatId = SeatId(1);
@@ -29,8 +29,13 @@ pub fn output(x: f64, width: u32, height: u32, scale: f64) -> OutputConfig {
         position: Point { x, y: 0.0 },
         physical_width: width,
         physical_height: height,
-        scale,
+        scale: self::scale(scale),
     }
+}
+
+/// The scale nearest to `value`, which the test keeps within the bounds.
+pub fn scale(value: f64) -> Scale {
+    Scale::nearest(value).expect("a scale within the bounds")
 }
 
 pub struct Model {

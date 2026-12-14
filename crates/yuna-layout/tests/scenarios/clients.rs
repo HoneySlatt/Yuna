@@ -121,7 +121,7 @@ fn configure_sizes_are_whole_logical_units() {
         position: yuna_types::Point { x: 0.0, y: 0.0 },
         physical_width: 3840,
         physical_height: 2160,
-        scale: 1.5,
+        scale: yuna_types::Scale::nearest(1.5).unwrap(),
     };
     m.ok(|l| l.add_output(OWNER, MAIN, output));
     m.open(1);

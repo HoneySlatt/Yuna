@@ -95,7 +95,7 @@ impl Rig {
             position: Point { x: 0.0, y: 0.0 },
             physical_width: 1920,
             physical_height: 1080,
-            scale: 1.0,
+            scale: yuna_types::Scale::ONE,
         };
         layout.add_output(SEAT, OUTPUT, config).unwrap();
         let mut rig = Rig {
@@ -1018,7 +1018,7 @@ fn an_instant_change_for_some_seats_ends_their_outputs_motions_alone() {
             },
             physical_width: 1920,
             physical_height: 1080,
-            scale: 1.0,
+            scale: yuna_types::Scale::ONE,
         };
         layout.add_output(seat, OutputId(n), config).unwrap();
         for window in 1..=3 {
@@ -1227,7 +1227,7 @@ fn outputs_and_seats_coming_and_going_never_break_it() {
         position: Point { x: 0.0, y: 0.0 },
         physical_width: 2560,
         physical_height: 1440,
-        scale: 1.5,
+        scale: yuna_types::Scale::nearest(1.5).unwrap(),
     };
     rig.op(|l| l.add_output(SEAT, OUTPUT, config));
     rig.animated();

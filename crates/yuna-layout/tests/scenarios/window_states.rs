@@ -183,7 +183,7 @@ fn a_dialog_opens_centred_on_its_parent_on_an_output_that_is_not_at_the_origin()
                 position: Point { x: 1920.0, y: 40.0 },
                 physical_width: 1920,
                 physical_height: 1080,
-                scale: 1.0,
+                scale: yuna_types::Scale::ONE,
             },
         )
     });

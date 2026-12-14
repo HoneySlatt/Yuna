@@ -44,11 +44,10 @@
 
 #![forbid(unsafe_code)]
 
-pub mod geometry;
-
 mod area;
 mod dwindle;
 mod floating;
+mod geometry;
 mod ids;
 mod layout;
 mod scrolling;
@@ -127,7 +126,7 @@ pub struct OutputConfig {
     /// The mode's height in physical pixels.
     pub physical_height: u32,
     /// The scale: physical pixels per logical unit.
-    pub scale: f64,
+    pub scale: yuna_types::Scale,
 }
 
 /// How a window opens.

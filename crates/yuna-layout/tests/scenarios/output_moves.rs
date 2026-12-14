@@ -26,12 +26,12 @@ fn an_output_changing_mode_moves_the_outputs_on_its_right_by_as_much() {
     let mut m = three_outputs();
     let left = OutputId(4);
     m.ok(|l| l.add_output(OWNER, left, output(-1920.0, 1920, 1080, 1.0)));
-    m.ok(|l| l.configure_output(MAIN, 2560, 1440, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 2560, 1440, scale(1.0)));
     assert_eq!(m.layout.output_rect(MAIN).unwrap().right(), 2560.0);
     assert_eq!(m.layout.output_rect(SIDE).unwrap().x, 2560.0);
     assert_eq!(m.layout.output_rect(THIRD).unwrap().x, 4480.0);
     assert_eq!(m.layout.output_rect(left).unwrap().x, -1920.0);
-    m.ok(|l| l.configure_output(MAIN, 1280, 720, 1.0));
+    m.ok(|l| l.configure_output(MAIN, 1280, 720, scale(1.0)));
     assert_eq!(m.layout.output_rect(SIDE).unwrap().x, 1280.0);
     assert_eq!(m.layout.output_rect(THIRD).unwrap().x, 3200.0);
     assert_eq!(m.layout.output_rect(left).unwrap().x, -1920.0);
@@ -190,11 +190,11 @@ fn a_mode_change_moves_only_the_outputs_right_of_the_changed_one() {
                 },
                 physical_width: 1920,
                 physical_height: 1080,
-                scale: 1.0,
+                scale: yuna_types::Scale::ONE,
             },
         )
     });
-    m.ok(|l| l.configure_output(SIDE, 2560, 1440, 1.0));
+    m.ok(|l| l.configure_output(SIDE, 2560, 1440, scale(1.0)));
     assert_eq!(m.layout.output_rect(SIDE).unwrap().right(), 4480.0);
     assert_eq!(m.layout.output_rect(THIRD).unwrap().x, 4480.0);
     assert_eq!(m.layout.output_rect(MAIN).unwrap().x, 0.0);

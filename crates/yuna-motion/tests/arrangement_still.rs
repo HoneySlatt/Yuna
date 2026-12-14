@@ -41,7 +41,7 @@ impl Rig {
             position: Point { x: 0.0, y: 0.0 },
             physical_width: 1920,
             physical_height: 1080,
-            scale: 1.0,
+            scale: yuna_types::Scale::ONE,
         };
         layout.add_output(SEAT, OUTPUT, config).unwrap();
         let mut rig = Rig {

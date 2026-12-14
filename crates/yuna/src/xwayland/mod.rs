@@ -1127,7 +1127,7 @@ fn largest_scale(state: &State, seat: SeatId) -> f64 {
         .outputs
         .iter()
         .filter(|output| output.seat == seat)
-        .map(|output| output.mode.scale())
+        .map(|output| output.mode.scale().get())
         .reduce(f64::max)
         .unwrap_or(1.0)
 }

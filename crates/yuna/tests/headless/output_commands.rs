@@ -65,6 +65,35 @@ fn assert_refused(compositor: &mut Compositor, caller: Caller, command: Command,
     assert_eq!(compositor.take_events(), Vec::<Event>::new(), "{command:?}");
 }
 
+/// A scale that is not a whole number of 120ths is taken at the nearest one, which clients hear
+/// (`wp_fractional_scale_v1`), and the output reports the scale taken: 1.33 is 160/120
+/// (ADR-0187). The usual scales are exact.
+#[test]
+fn a_scale_asked_is_taken_at_its_nearest_120th_and_reported_so() {
+    let mut compositor = manual_compositor();
+    let (agent, first) = agents_seat(&mut compositor);
+    let mut settings = sized(1920, 1080);
+    settings.scale = Some(1.33);
+    let output = add(&mut compositor, agent, settings);
+    let taken = described(&compositor, output).mode.scale();
+    assert_eq!(taken.in_120ths(), 160);
+    assert_eq!(taken.get(), 160.0 / 120.0);
+
+    let mut exact = OutputSettings::default();
+    exact.scale = Some(1.25);
+    assert_eq!(
+        compositor.command(
+            agent,
+            Command::ConfigureOutput {
+                output: first,
+                settings: exact,
+            },
+        ),
+        Ok(Done::Applied)
+    );
+    assert_eq!(described(&compositor, first).mode.scale().get(), 1.25);
+}
+
 /// An agent's seat adds an output, answered with its id, with the values it gives and the
 /// default output's for the others; gives it another rate alone, which keeps its size, its
 /// scale, its VRR range and its HDR; is refused a side past the agent's bound, nothing changed;
@@ -108,7 +137,7 @@ fn an_agents_seat_adds_configures_and_removes_its_outputs_by_commands() {
             retimed.width(),
             retimed.height(),
             retimed.rate(),
-            retimed.scale(),
+            retimed.scale().get(),
             retimed.vrr_min(),
             retimed.hdr(),
         ),

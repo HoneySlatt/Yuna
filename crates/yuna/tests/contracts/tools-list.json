@@ -29,7 +29,7 @@
           "type": "number"
         },
         "scale": {
-          "description": "create: physical pixels per logical unit; default 1.5",
+          "description": "create: physical pixels per logical unit, taken at its nearest 120th; default 1.5",
           "maximum": 8,
           "minimum": 0.25,
           "type": "number"
@@ -95,7 +95,7 @@
           "type": "number"
         },
         "scale": {
-          "description": "create: physical pixels per logical unit; default 1.5; configure: the output's own by default",
+          "description": "create: physical pixels per logical unit, taken at its nearest 120th; default 1.5; configure: the output's own by default",
           "maximum": 8,
           "minimum": 0.25,
           "type": "number"
