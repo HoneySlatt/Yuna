@@ -20,7 +20,6 @@ use yuna_types::{OutputId, SeatId, WindowId};
 use super::arguments::Button;
 use super::bounds::{MAX_REPLY, MAX_TEXT_REPLY, TextBudget, text_block_cost, too_long};
 use crate::colour::SurfaceColourDescription;
-use crate::colour::description::Chromaticities;
 use crate::compositor::WindowDescription;
 use crate::input::PointerDescription;
 use crate::ipc::protocol_error_json;
@@ -30,6 +29,7 @@ use crate::mcp::programs::{End, LogRead, Program, ProgramWakes};
 use crate::mcp::protocol::{self, Revision};
 use crate::rest::{Cause, RestCounts, Source};
 use crate::{CaptureMapping, CapturedFrame, FramePage, InputDevice, RefreshAt};
+use yuna_colour::description::Chromaticities;
 
 /// A tool's result, given once, in `content`
 /// ([ADR-0178](../../../../../docs/adr/0178-a-tools-result-given-once-in-content.md)).

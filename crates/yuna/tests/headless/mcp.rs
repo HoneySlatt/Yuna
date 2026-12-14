@@ -10,13 +10,13 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yuna::colour::description::PG32UCDM;
 use yuna::mcp::{
     MAX_CLIPBOARD_BYTES, MAX_LINE, MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE, MAX_PROMISED,
     MAX_QUEUED_OUTPUT, MAX_TEXT_REPLY, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME,
     MODERN_REVISION, Server, Stop,
 };
 use yuna::{ClockMode, Compositor, Config, OutputMode};
+use yuna_colour::description::PG32UCDM;
 use yuna_ipc::{Caller, Command};
 use yuna_types::{OutputId, SeatId};
 

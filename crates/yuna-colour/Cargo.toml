@@ -1,0 +1,13 @@
+[package]
+name = "yuna-colour"
+description = "Yuna's colour vocabulary: image descriptions as color-management-v1 carries them, with no Wayland object"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

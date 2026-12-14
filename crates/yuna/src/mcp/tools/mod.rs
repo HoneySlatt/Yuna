@@ -122,9 +122,6 @@ mod tests {
     use super::arguments::Button;
     use super::*;
     use crate::OutputMode;
-    use crate::colour::description::{
-        Chromaticities, Description, Luminances, PG32UCDM, TransferFunction,
-    };
     use crate::colour::{SurfaceColourDescription, SurfaceRole};
     use crate::compositor::{ClientProcess, OutputDescription, WindowDescription};
     use crate::mcp::events::{EventLog, Kind};
@@ -132,6 +129,9 @@ mod tests {
     use crate::mcp::protocol::Revision;
     use crate::rest::{RestCounts, Source};
     use crate::xwayland::Selection;
+    use yuna_colour::description::{
+        Chromaticities, Description, Luminances, PG32UCDM, TransferFunction,
+    };
     use yuna_types::{OutputId, Rect, SeatId, WindowId, WindowShell, WorkspaceId};
 
     fn args(value: Value) -> Map<String, Value> {

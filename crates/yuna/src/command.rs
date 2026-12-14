@@ -16,9 +16,9 @@ use yuna_layout::{Layout, LayoutError};
 use yuna_motion::Change;
 use yuna_types::{OutputId, SeatId, Size, WindowId};
 
-use crate::colour::description::PG32UCDM;
 use crate::output::{InvalidOutput, MAX_OUTPUTS, OutputMode};
 use crate::state::{OWNER_SEAT, State};
+use yuna_colour::description::PG32UCDM;
 
 /// The longest side of an output an agent's seat adds or configures: 8,192 pixels, twice a 4K
 /// monitor's width and over any monitor's height, where a buffer of 8,192 × 8,192 takes

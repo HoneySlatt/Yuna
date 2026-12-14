@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use yuna::colour::SurfaceRole;
-use yuna::colour::description::{NamedPrimaries, PG32UCDM, TransferFunction as Tf};
 use yuna::{ClockMode, Compositor, Config, OWNER_SEAT, OutputMode};
+use yuna_colour::description::{NamedPrimaries, PG32UCDM, TransferFunction as Tf};
 use yuna_ipc::Command;
 use yuna_types::{OutputId, WindowId};
 

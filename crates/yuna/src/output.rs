@@ -27,12 +27,12 @@ use crate::Error;
 use crate::capture::Failure;
 use crate::clock::Deadline;
 use crate::colour::Record;
-use crate::colour::description::{Monitor, PG32UCDM, sdr_description};
 use crate::command::refusal;
 use crate::compositor::OutputDescription;
 use crate::frames::{Drawings, FailedDrawings};
 use crate::state::State;
 use crate::vrr::Panel;
+use yuna_colour::description::{Monitor, PG32UCDM, sdr_description};
 
 /// The slowest refresh rate accepted, in Hz.
 const MIN_RATE: f64 = 1.0;

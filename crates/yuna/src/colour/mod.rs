@@ -11,9 +11,9 @@
 //! agents to read (`Compositor::window_colours`). A description changes nothing Yuna draws: no
 //! pixel is converted until the colour pipeline of Stage 5.
 //!
-//! [`description`] holds the descriptions, with no Wayland object; `protocol.rs` the handler.
+//! `yuna_colour::description` holds the descriptions, with no Wayland object; `protocol.rs` the
+//! handler.
 
-pub mod description;
 pub(crate) mod protocol;
 
 use std::collections::HashMap;
@@ -32,12 +32,12 @@ use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_types::{OutputId, WindowId};
 
-use self::description::{Description, sdr_description};
 use crate::input::window_of_surface;
 use crate::popups::window_surface_trees;
 use crate::seats::seat_of_surface;
 use crate::state::State;
 use crate::surfaces::DoubleBuffered;
+use yuna_colour::description::{Description, sdr_description};
 
 /// An image description record: a description and its identity, which no other record ever
 /// has, so that clients can tell copies apart from new ones.

@@ -647,7 +647,7 @@ fn print_error(text: &str) {
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStringExt;
-    use yuna::colour::description::PG32UCDM;
+    use yuna_colour::description::PG32UCDM;
 
     fn request(arguments: &[&str]) -> Request {
         read_request(arguments.iter().map(OsString::from))

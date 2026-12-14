@@ -94,9 +94,10 @@ One Cargo workspace; its crates live in `crates/`.
 | `yuna-ipc` | the commands a caller asks of the compositor, why one is refused ([ADR-0146](adr/0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md)), and the events it tells ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)) | `yuna-types` |
 | `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
+| `yuna-colour` | the colour vocabulary: image descriptions as `color-management-v1` carries them, with no Wayland object ([ADR-0186](adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md)) | nothing |
 | `yuna-surfaces` | the queue of commits and the surfaces' store, not yet wired ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) to [ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)) | `yuna-types`, rustc-hash |
 | `yuna-process` | what every program Yuna starts shares, a seat's programs under their init, `yuna-init`, its second executable ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)), what Yuna reads of a process in `/proc`, its limit of open files, the bounded reap of a process it killed, the signal handlers' pipes, the variables everything Yuna starts keeps, and random bytes ([ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)); level 2 of the map, with `unsafe` code | rustix, tracing |
-| `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-types`, and the crates below |
+| `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-types`, and the crates below |
 | `yuna-wlcs` | [WLCS](#wlcs)'s integration module, a shared library WLCS loads, on the `yuna` library's interface | `yuna`, `yuna-types` |
 | `yuna-bench` | the rivals' bench, the parity script and WLCS's runner | nothing of Yuna's |
 
@@ -115,7 +116,7 @@ One Cargo workspace; its crates live in `crates/`.
 - At run time Yuna needs libxkbcommon, linked; libglvnd's EGL and Mesa, loaded; Xwayland, found
   on `PATH`; and `dbus-daemon` for the accessibility buses, named by `YUNA_DBUS_DAEMON`, else
   found on `PATH`. The development shell and Yuna's package give all four (`flake.nix`).
-- The rules: `yuna-types`, `yuna-ipc`, `yuna-layout`, `yuna-motion` and `yuna-surfaces` hold no
+- The rules: `yuna-types`, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion` and `yuna-surfaces` hold no
   Wayland or Smithay object;
   `yuna-types` depends on nothing; no crate re-exports another's types: each names the crate
   that defines them (ADR-0146); `yuna-bench` depends on nothing of `yuna`, so that it measures Yuna as it measures the
@@ -805,7 +806,9 @@ Smithay's surface data ([`surfaces.rs`](../crates/yuna/src/surfaces.rs),
 Yuna's own handler rather than Smithay's
 ([ADR-0112](adr/0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md),
 [ADR-0047](adr/0047-color-management-v1-kwins-list.md),
-[ADR-0128](adr/0128-hdr-virtual-outputs-and-when-colour-is-chosen.md)). Each output announces
+[ADR-0128](adr/0128-hdr-virtual-outputs-and-when-colour-is-chosen.md)); the descriptions
+themselves, with no Wayland object, are `yuna-colour`'s
+([`description.rs`](../crates/yuna-colour/src/description.rs)). Each output announces
 one description: the owner's monitor's PQ volume when it is HDR, gamma 2.2 and sRGB otherwise. A
 surface's preferred description is its window's workspace's output's. Each surface's own
 description is double-buffered in the module's own record of the surface, current once Smithay

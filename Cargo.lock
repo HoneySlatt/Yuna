@@ -943,6 +943,7 @@ dependencies = [
  "x11rb",
  "xkbcommon",
  "yuna-bench",
+ "yuna-colour",
  "yuna-ipc",
  "yuna-layout",
  "yuna-motion",
@@ -962,6 +963,10 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-misc",
 ]
+
+[[package]]
+name = "yuna-colour"
+version = "0.1.0"
 
 [[package]]
 name = "yuna-ipc"

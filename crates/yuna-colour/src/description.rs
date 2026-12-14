@@ -1,5 +1,5 @@
 //! Image descriptions: what a surface's or an output's colours mean, as `color-management-v1`
-//! carries them, with no Wayland object ([ADR-0047](../../../../docs/adr/0047-color-management-v1-kwins-list.md)).
+//! carries them, with no Wayland object ([ADR-0047](../../../docs/adr/0047-color-management-v1-kwins-list.md)).
 //!
 //! Values keep the protocol's units, so that what a client sent is what tests read back:
 //! chromaticities in millionths, minimum luminances in ten-thousandths of a cd/m², other
@@ -504,7 +504,7 @@ impl Params {
 }
 
 /// A monitor whose colours an HDR virtual output announces
-/// ([ADR-0048](../../../../docs/adr/0048-hdr-virtual-outputs-pq-announced-drawn-at-stage-5.md)).
+/// ([ADR-0048](../../../docs/adr/0048-hdr-virtual-outputs-pq-announced-drawn-at-stage-5.md)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Monitor {
     /// The name `outputs list` shows.

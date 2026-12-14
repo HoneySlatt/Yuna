@@ -29,11 +29,11 @@ use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum, Weak,
 };
 
-use super::description::{
-    Chromaticities, Description, Luminances, NamedPrimaries, Params, ParamsError, TransferFunction,
-};
 use super::{ColourState, Record};
 use crate::state::State;
+use yuna_colour::description::{
+    Chromaticities, Description, Luminances, NamedPrimaries, Params, ParamsError, TransferFunction,
+};
 
 /// The version Yuna offers: wayland-protocols 0.32.13's.
 pub const VERSION: u32 = 3;
