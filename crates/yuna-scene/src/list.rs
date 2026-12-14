@@ -50,6 +50,10 @@ pub(crate) struct ListData {
     pub(crate) target: BlendTarget,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// Whether the scene was locked at its latch.
+    pub(crate) locked: bool,
+    /// The view and frame whose image equals its own, for the renderer to copy.
+    pub(crate) copy_of: Option<(ViewId, FrameId)>,
 }
 
 /// What one entry draws.
@@ -152,6 +156,8 @@ impl RenderList {
             target,
             width: 0,
             height: 0,
+            locked: false,
+            copy_of: None,
         };
         RenderList {
             data: Box::new(data),
@@ -227,5 +233,21 @@ impl RenderList {
     /// What the view blends into.
     pub fn target(&self) -> BlendTarget {
         self.data.target
+    }
+
+    /// Whether it was latched while the scene was locked: it then draws only what the lock shows
+    /// ([`Batch::set_locked`](crate::Batch::set_locked)). A buffer drawn from it carries the mark,
+    /// so that nothing drawn unlocked is shown or restored while the session is locked
+    /// ([ADR-0133](../../../docs/adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).
+    pub fn locked(&self) -> bool {
+        self.data.locked
+    }
+
+    /// The output view's frame whose image this list's view may copy rather than draw again: its
+    /// image is that frame's ([`ViewConfig::copies`](crate::ViewConfig::copies)); none to draw it.
+    /// Its entries and its damage are its own view's either way, its damage counted from its own
+    /// view's last list.
+    pub fn copy_of(&self) -> Option<(ViewId, FrameId)> {
+        self.data.copy_of
     }
 }

@@ -206,6 +206,8 @@ pub fn config(root: NodeId, width: u32, height: u32, count: u16) -> ViewConfig {
         frames_in_flight: 1,
         steps: FinalSteps::NONE,
         target: target(),
+        filter: yuna_scene::Filter::OUTPUT,
+        copies: None,
     }
 }
 

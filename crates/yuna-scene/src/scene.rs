@@ -22,6 +22,9 @@ pub struct Scene {
     pub(crate) views: Vec<ViewSlot>,
     /// Moves on at every batch that applies: a view latched at the current one has nothing new.
     pub(crate) revision: u64,
+    /// Whether the scene is locked: every view draws only what the lock shows
+    /// ([`Batch::set_locked`](crate::Batch::set_locked)).
+    pub(crate) locked: bool,
     /// The last stamp given to a node moved in the tree.
     pub(crate) stamps: u64,
     pub(crate) checking: Checking,
@@ -47,6 +50,7 @@ impl Scene {
             descriptions: Descriptions::default(),
             views: Vec::new(),
             revision: 0,
+            locked: false,
             stamps: 0,
             checking: Checking::default(),
             scratch: LatchScratch::default(),
@@ -136,24 +140,7 @@ impl Scene {
         if self.view_count() >= VIEWS {
             return Err(ViewRefusal::TooManyViews);
         }
-        if !matches!(
-            self.node_state(config.root),
-            NodeState::Live | NodeState::Inert
-        ) {
-            return Err(ViewRefusal::UnknownRoot);
-        }
-        if !(config.origin.x.is_finite() && config.origin.y.is_finite()) {
-            return Err(ViewRefusal::InvalidOrigin);
-        }
-        // Device coordinates are cut to the device limit from the view's corner: a view past it
-        // would cut entries inside itself (ADR-0193).
-        let side_fits = |side: u32| side > 0 && i64::from(side) <= crate::region::DEVICE_LIMIT;
-        if !(side_fits(config.width) && side_fits(config.height)) {
-            return Err(ViewRefusal::InvalidSize);
-        }
-        if !(1..=crate::FRAMES_IN_FLIGHT).contains(&config.frames_in_flight) {
-            return Err(ViewRefusal::InvalidFramesInFlight);
-        }
+        self.check_view_config(&config)?;
         let slot = match self.views.iter().position(|slot| slot.view.is_none()) {
             Some(slot) => slot,
             None => {
@@ -174,6 +161,55 @@ impl Scene {
         };
         place.view = Some(View::new(self.id, id, config));
         Ok(id)
+    }
+
+    /// Changes a view's configuration, checked as [`Scene::add_view`] checks it; a configuration
+    /// refused, or a view not there ([`ViewRefusal::UnknownView`]), leaves every view as it was.
+    /// A change of its scale, transform, size, final steps or target draws its next list whole,
+    /// as a first list; a change of its root, origin, filter or source to copy is found by
+    /// comparison, as any change of what it shows. Either way its next latch walks.
+    ///
+    /// A change of its frames in flight holds from its next latch, and its lists out stay
+    /// counted: it latches once fewer than its new frames in flight are out. Its pool takes the
+    /// new count of lists, its frames in flight plus one: a list added at once, or one dropped,
+    /// at once if it is at home, else when the renderer returns it, which still ends its uses.
+    ///
+    /// Its lists out keep what they were latched with: their size, final steps and target.
+    pub fn configure_view(&mut self, view: ViewId, config: ViewConfig) -> Result<(), ViewRefusal> {
+        if self.view_place(view).is_none() {
+            return Err(ViewRefusal::UnknownView);
+        }
+        self.check_view_config(&config)?;
+        let scene = self.id;
+        let Some(place) = self.view_place(view).and_then(|place| place.view.as_mut()) else {
+            return Err(ViewRefusal::UnknownView);
+        };
+        place.configure(scene, view, config);
+        Ok(())
+    }
+
+    /// Checks a view's configuration, as [`Scene::add_view`] and [`Scene::configure_view`] take
+    /// it.
+    fn check_view_config(&self, config: &ViewConfig) -> Result<(), ViewRefusal> {
+        if !matches!(
+            self.node_state(config.root),
+            NodeState::Live | NodeState::Inert
+        ) {
+            return Err(ViewRefusal::UnknownRoot);
+        }
+        if !(config.origin.x.is_finite() && config.origin.y.is_finite()) {
+            return Err(ViewRefusal::InvalidOrigin);
+        }
+        // Device coordinates are cut to the device limit from the view's corner: a view past it
+        // would cut entries inside itself (ADR-0193).
+        let side_fits = |side: u32| side > 0 && i64::from(side) <= crate::region::DEVICE_LIMIT;
+        if !(side_fits(config.width) && side_fits(config.height)) {
+            return Err(ViewRefusal::InvalidSize);
+        }
+        if !(1..=crate::FRAMES_IN_FLIGHT).contains(&config.frames_in_flight) {
+            return Err(ViewRefusal::InvalidFramesInFlight);
+        }
+        Ok(())
     }
 
     /// Removes a view: an output turned off. Its lists at home go; those out stay counted until

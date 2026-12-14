@@ -2,19 +2,53 @@
 //! its last list and its damage by buffer age.
 
 use yuna_colour::steps::{BlendTarget, FinalSteps};
-use yuna_types::{Point, Scale, Transform};
+use yuna_types::{FrameId, Point, Scale, Transform};
 
 use crate::list::{Content, Entry, RenderList};
+use crate::nodes::Marks;
 use crate::region::{DamageSet, Edges};
 use crate::{BUFFER_AGES, DAMAGE_RECTS, NodeId, SceneId, ViewId};
 
-/// What a view shows and how ([`Scene::add_view`](crate::Scene::add_view)). An output's view is
-/// the one kind now; a capture's filter comes at M2.7b.
+/// What a view leaves out of what it shows: an output's view shows everything; a capture's may
+/// blank the windows never captured and leave the cursors out
+/// ([ADR-0133](../../../docs/adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).
+/// The lock applies before it ([`Batch::set_locked`](crate::Batch::set_locked)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Filter {
+    /// Whether a node marked never captured
+    /// ([`Batch::set_never_captured`](crate::Batch::set_never_captured)) shows as an opaque black
+    /// fill in its place, nothing below it drawn.
+    pub blank_never_captured: bool,
+    /// Whether the nodes marked cursors or drag icons
+    /// ([`Batch::set_cursor`](crate::Batch::set_cursor)) are drawn.
+    pub cursors: bool,
+}
+
+impl Filter {
+    /// An output's: everything shown.
+    pub const OUTPUT: Filter = Filter {
+        blank_never_captured: false,
+        cursors: true,
+    };
+
+    /// The marks it acts on: none for an output's.
+    pub(crate) fn marks(self) -> Marks {
+        Marks::NONE
+            .with(Marks::NEVER_CAPTURED, self.blank_never_captured)
+            .with(Marks::CURSOR, !self.cursors)
+    }
+}
+
+/// What a view shows and how ([`Scene::add_view`](crate::Scene::add_view)): an output, a
+/// capture of an output, or a view rooted at one window (a window's capture, picture in picture).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewConfig {
-    /// The node the view draws, with everything below it.
+    /// The node the view draws, with everything below it, in the root's own space: the root's
+    /// own position is not counted, so that a view rooted at a window shows it at the same place
+    /// wherever the window moves.
     pub root: NodeId,
-    /// The logical point at the top-left corner of the view's image, before its transform.
+    /// The logical point, in the root's own space, at the top-left corner of the view's image,
+    /// before its transform.
     pub origin: Point,
     /// Its pixels per logical unit.
     pub scale: Scale,
@@ -32,6 +66,13 @@ pub struct ViewConfig {
     pub steps: FinalSteps,
     /// What it blends into.
     pub target: BlendTarget,
+    /// What it leaves out.
+    pub filter: Filter,
+    /// The output view whose image it may copy rather than draw again: a capture of that output.
+    /// Its lists name that view's frame to copy ([`RenderList::copy_of`]) when its root, mapping,
+    /// final steps and target equal that view's, that view latched since the scene last changed,
+    /// and neither view's filter left anything out of what it drew. A view never copies itself.
+    pub copies: Option<ViewId>,
 }
 
 impl ViewConfig {
@@ -48,6 +89,23 @@ impl ViewConfig {
     /// Its pixels, after the transform.
     pub(crate) fn pixels(&self) -> Edges {
         Edges::of_size(self.width, self.height)
+    }
+
+    /// Whether a view of `self` draws its root into the same pixels, in the same colours, as a
+    /// view of `other`: their filters apart, what each leaves out.
+    pub(crate) fn draws_as(&self, other: &ViewConfig) -> bool {
+        self.root == other.root && self.origin == other.origin && !self.redraws_from(other)
+    }
+
+    /// Whether its next list is to be drawn whole after a change from `old` to it: its pixels or
+    /// its colours changed, which no comparison of entries sees.
+    fn redraws_from(&self, old: &ViewConfig) -> bool {
+        self.scale != old.scale
+            || self.transform != old.transform
+            || self.width != old.width
+            || self.height != old.height
+            || self.steps != old.steps
+            || self.target != old.target
     }
 }
 
@@ -153,10 +211,16 @@ pub(crate) struct View {
     /// The damage of each of the last lists after the first, newest at `ring_head`.
     pub(crate) ring: Vec<DamageSet>,
     pub(crate) ring_head: usize,
-    /// The lists latched since the view was added.
-    pub(crate) lists_latched: u64,
+    /// The lists latched since the view was added, or since a change of its configuration drew
+    /// it whole: 0 before its first, which is drawn whole.
+    pub(crate) lists_since_whole: u64,
     /// The scene's revision at the last latch that walked.
     pub(crate) latched_revision: Option<u64>,
+    /// The frame of the last list it gave: the image a view that copies it copies.
+    pub(crate) last_frame: Option<FrameId>,
+    /// Whether its filter left anything out of its last walk: a node never captured blanked, or a
+    /// cursor not drawn. Its image is then not another view's to copy.
+    pub(crate) left_out: bool,
 }
 
 /// No record for a node slot.
@@ -165,21 +229,10 @@ pub(crate) const NO_RECORD: u32 = u32::MAX;
 impl View {
     /// The view `id` of the scene `scene`.
     pub(crate) fn new(scene: SceneId, id: ViewId, config: ViewConfig) -> View {
-        let lists = usize::from(config.frames_in_flight) + 1;
         let pixels = config.pixels();
-        View {
+        let mut view = View {
             config,
-            pool: (0..lists)
-                .map(|index| {
-                    PoolSlot::Home(RenderList::new(
-                        scene,
-                        id,
-                        index,
-                        config.steps,
-                        config.target,
-                    ))
-                })
-                .collect(),
+            pool: Vec::new(),
             records: Vec::new(),
             record_of: Vec::new(),
             next_records: Vec::new(),
@@ -188,8 +241,59 @@ impl View {
                 .map(|_| DamageSet::new(pixels, DAMAGE_RECTS))
                 .collect(),
             ring_head: 0,
-            lists_latched: 0,
+            lists_since_whole: 0,
             latched_revision: None,
+            last_frame: None,
+            left_out: false,
+        };
+        view.fill_pool(scene, id);
+        view
+    }
+
+    /// The lists its pool holds when every list is home: its frames in flight plus one.
+    fn pool_places(&self) -> usize {
+        usize::from(self.config.frames_in_flight) + 1
+    }
+
+    /// Adds lists to its pool, at home, until it holds its places.
+    fn fill_pool(&mut self, scene: SceneId, id: ViewId) {
+        while self.pool.len() < self.pool_places() {
+            let index = self.pool.len();
+            let list = RenderList::new(scene, id, index, self.config.steps, self.config.target);
+            self.pool.push(PoolSlot::Home(list));
+        }
+    }
+
+    /// Drops the lists at home past its places, those at the end of its pool: a list out there
+    /// keeps its place until it comes home.
+    fn trim_pool(&mut self) {
+        while self.pool.len() > self.pool_places()
+            && matches!(self.pool.last(), Some(PoolSlot::Home(_)))
+        {
+            self.pool.pop();
+        }
+    }
+
+    /// Takes `config`, checked, for the view `id` of the scene `scene`. A change of its pixels or
+    /// colours draws its next list whole; any change makes its next latch walk. Its pool takes
+    /// its new frames in flight.
+    pub(crate) fn configure(&mut self, scene: SceneId, id: ViewId, config: ViewConfig) {
+        let old = self.config;
+        self.config = config;
+        if config.redraws_from(&old) {
+            self.lists_since_whole = 0;
+        }
+        if (config.width, config.height) != (old.width, old.height) {
+            for damage in &mut self.ring {
+                damage.reset(config.pixels());
+            }
+        }
+        if config.frames_in_flight != old.frames_in_flight {
+            self.fill_pool(scene, id);
+            self.trim_pool();
+        }
+        if config != old {
+            self.latched_revision = None;
         }
     }
 
@@ -219,11 +323,13 @@ impl View {
         })
     }
 
-    /// Puts `list` back in its place of the pool.
+    /// Puts `list` back in its place of the pool; a place past its frames in flight, after they
+    /// were lowered, goes with its list.
     pub(crate) fn put_home(&mut self, list: RenderList) {
         if let Some(slot) = self.pool.get_mut(list.data.pool_index) {
             *slot = PoolSlot::Home(list);
         }
+        self.trim_pool();
     }
 
     /// Records this list's damage, newest first, dropping the oldest past `BUFFER_AGES`.

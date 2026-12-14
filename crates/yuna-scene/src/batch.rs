@@ -182,6 +182,18 @@ pub(crate) enum Op {
         generation: u64,
         damage: Range<usize>,
     },
+    NeverCaptured {
+        node: NodeId,
+        never: bool,
+    },
+    Cursor {
+        node: NodeId,
+        cursor: bool,
+    },
+    ShownLocked {
+        node: NodeId,
+        shown: bool,
+    },
 }
 
 impl Op {
@@ -205,7 +217,10 @@ impl Op {
             | Op::Transform { node, .. }
             | Op::Placement { node, .. }
             | Op::Buffer { node, .. }
-            | Op::Damage { node, .. } => node,
+            | Op::Damage { node, .. }
+            | Op::NeverCaptured { node, .. }
+            | Op::Cursor { node, .. }
+            | Op::ShownLocked { node, .. } => node,
         }
     }
 }
@@ -225,6 +240,8 @@ pub struct Batch {
     pub(crate) damage: Vec<BufferRect>,
     pub(crate) opaque: Vec<Rect>,
     pub(crate) descriptions: Vec<Description>,
+    /// Whether the batch locks the scene, unlocks it, or leaves it as it is.
+    pub(crate) locked: Option<bool>,
 }
 
 impl Batch {
@@ -239,6 +256,7 @@ impl Batch {
         self.damage.clear();
         self.opaque.clear();
         self.descriptions.clear();
+        self.locked = None;
     }
 
     /// Its count of operations. A refusal names an operation by its index in this order.
@@ -246,9 +264,46 @@ impl Batch {
         self.ops.len()
     }
 
-    /// Whether it holds no operation.
+    /// Whether it holds no operation and does not lock or unlock the scene.
     pub fn is_empty(&self) -> bool {
-        self.ops.is_empty()
+        self.ops.is_empty() && self.locked.is_none()
+    }
+
+    /// Locks the scene, or unlocks it, when the batch applies, after its operations; the last call
+    /// of a batch wins, and a refused batch changes nothing
+    /// ([ADR-0108](../../../docs/adr/0108-the-lock-begun-by-yuna-a-dead-or-frozen-locker-relieved.md)).
+    /// While it is locked, every view draws only the nodes marked shown while locked
+    /// ([`Batch::set_shown_locked`]) that hang directly under its root, or its whole root if the
+    /// root is marked; the rest of its image is black. Every list latched while locked says so
+    /// ([`RenderList::locked`](crate::RenderList::locked)). A view added while the scene is locked
+    /// is locked from its first list.
+    pub fn set_locked(&mut self, locked: bool) {
+        self.locked = Some(locked);
+    }
+
+    /// Marks a node never captured, with all it holds, or no longer: a view whose filter blanks
+    /// such nodes ([`Filter::blank_never_captured`](crate::Filter::blank_never_captured)) draws an
+    /// opaque black fill in its place, cut as the node is, and nothing below it. A change inside it
+    /// damages nothing there. Any node may be marked.
+    pub fn set_never_captured(&mut self, node: NodeId, never: bool) {
+        self.ops.push(Op::NeverCaptured { node, never });
+    }
+
+    /// Marks a node a cursor or a drag icon, with all it holds, or no longer: a view whose filter
+    /// leaves cursors out ([`Filter::cursors`](crate::Filter::cursors)) draws nothing of it. Any node
+    /// may be marked.
+    pub fn set_cursor(&mut self, node: NodeId, cursor: bool) {
+        self.ops.push(Op::Cursor { node, cursor });
+    }
+
+    /// Marks a node of Yuna's own shown while the scene is locked, with all it holds, or no longer
+    /// ([`Batch::set_locked`]): the lock's group of an output, holding the locker's surface or
+    /// Yuna's dead-locker screen, and the cursors' group. Only a node of
+    /// [`Owner::Yuna`](crate::Owner::Yuna) may be marked: a client's node refuses the batch
+    /// ([`Refusal::NotYuna`](crate::Refusal::NotYuna)). A marked node shows while locked when it
+    /// hangs directly under a view's root, or is that root.
+    pub fn set_shown_locked(&mut self, node: NodeId, shown: bool) {
+        self.ops.push(Op::ShownLocked { node, shown });
     }
 
     /// Creates a group: a node that holds others, its children, drawn back to front. `node` is an

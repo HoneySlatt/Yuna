@@ -20,6 +20,11 @@
 //! generation. Every surface's content is opaque, and a fill not wholly opaque is given no opaque
 //! region, as the core does: an opaque region tells the truth wherever it is set.
 //!
+//! The runs also mark nodes never captured and cursors, and lock and unlock the scene, a group of
+//! Yuna's own marked shown while locked under the root. A second view, a capture of the first,
+//! blanks the nodes never captured and leaves the cursors out; its lists are checked as the first
+//! view's are, and, when a list names the first view's frame to copy, its image is that frame's.
+//!
 //! The test prints how often the runs reached each of these.
 
 use std::cell::RefCell;
@@ -28,7 +33,7 @@ use std::collections::HashMap;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use yuna_scene::{
-    Axis, Batch, BufferSize, Colour, Content, DAMAGE_RECTS, DESCRIPTIONS, Damage, Effects,
+    Axis, Batch, BufferSize, Colour, Content, DAMAGE_RECTS, DESCRIPTIONS, Damage, Effects, Filter,
     GROUP_DEPTH, Latch, NewBuffer, NodeId, Owner, Placement, RenderList, Scene, SceneId,
     ViewConfig, ViewId, ZOrder,
 };
@@ -142,6 +147,20 @@ enum Raw {
         colour: u8,
         vertical: bool,
     },
+    /// A node marked never captured, with all it holds, or no longer.
+    NeverCaptured {
+        pick: u8,
+        never: bool,
+    },
+    /// A node marked a cursor, with all it holds, or no longer.
+    Cursor {
+        pick: u8,
+        cursor: bool,
+    },
+    /// The scene locked, or unlocked.
+    Lock {
+        locked: bool,
+    },
 }
 
 fn rect4() -> impl Strategy<Value = (u8, u8, u8, u8)> {
@@ -185,6 +204,10 @@ fn raw() -> impl Strategy<Value = Raw> {
             .prop_map(|(count, shape, colour, radius)| Raw::Tiles { count, shape, colour, radius }),
         1 => (any::<u8>(), any::<u8>(), any::<bool>())
             .prop_map(|(count, colour, vertical)| Raw::Strip { count, colour, vertical }),
+        2 => (any::<u8>(), any::<bool>())
+            .prop_map(|(pick, never)| Raw::NeverCaptured { pick, never }),
+        2 => (any::<u8>(), any::<bool>()).prop_map(|(pick, cursor)| Raw::Cursor { pick, cursor }),
+        2 => any::<bool>().prop_map(|locked| Raw::Lock { locked }),
     ]
 }
 
@@ -262,6 +285,16 @@ struct Run {
     /// What positions and sizes are multiplied by, so that they cover the view.
     spread: f64,
     reach: Reach,
+    /// The capture of the first view: its own filter, the first view's mapping, and the first
+    /// view to copy.
+    capture: ViewId,
+    capture_config: ViewConfig,
+    /// The images of the capture's last lists, oldest first, whole.
+    capture_images: Vec<Image>,
+    /// The capture's lists out.
+    capture_out: Vec<RenderList>,
+    /// The frame of the first view's last list.
+    view_frame: u64,
 }
 
 /// How often the runs reached what they are for, summed over them.
@@ -282,6 +315,16 @@ struct Reach {
     tiles: usize,
     /// Children of ordered strips past one chunk of 128.
     strip_children: usize,
+    /// The capture's lists checked.
+    capture_lists_checked: usize,
+    /// Blanks the capture drew, in place of nodes never captured.
+    blanks_drawn: usize,
+    /// Lists of either view latched while the scene was locked.
+    locked_lists: usize,
+    /// Entries those lists drew: what the lock shows.
+    entries_drawn_locked: usize,
+    /// The capture's lists that named the first view's frame, whose images were compared.
+    copies_checked: usize,
 }
 
 impl Reach {
@@ -298,6 +341,11 @@ impl Reach {
         self.made_inert += other.made_inert;
         self.tiles += other.tiles;
         self.strip_children += other.strip_children;
+        self.capture_lists_checked += other.capture_lists_checked;
+        self.blanks_drawn += other.blanks_drawn;
+        self.locked_lists += other.locked_lists;
+        self.entries_drawn_locked += other.entries_drawn_locked;
+        self.copies_checked += other.copies_checked;
     }
 }
 
@@ -384,6 +432,19 @@ impl Run {
                 batch.set_description(fill, Some(&common::description(10_000 + index)));
             }
         }
+        // A group of Yuna's own under the root, the root's size, shown while the scene is locked:
+        // the lock's. The run's operations put nodes in it, and mark and move it, as any group.
+        let lock = scene.new_node_id(Owner::Yuna);
+        batch.create_group(lock, Some(root), ZOrder::Top);
+        batch.set_size(lock, Size { w: 400.0, h: 400.0 });
+        batch.set_shown_locked(lock, true);
+        nodes.push(ModelNode {
+            id: lock,
+            kind: KindOf::Group,
+            parent: Some(root),
+            size: (400.0, 400.0),
+            translucent: false,
+        });
         scene
             .apply(&batch, &mut effects)
             .expect("the start applies");
@@ -397,6 +458,15 @@ impl Run {
         };
         config.frames_in_flight = setting.frames_in_flight;
         let view = scene.add_view(config).expect("a view");
+        let capture_config = ViewConfig {
+            filter: Filter {
+                blank_never_captured: true,
+                cursors: false,
+            },
+            copies: Some(view),
+            ..config
+        };
+        let capture = scene.add_view(capture_config).expect("a capture");
         let reach = Reach {
             runs: 1,
             large: usize::from(setting.large),
@@ -423,6 +493,11 @@ impl Run {
             out: Vec::new(),
             spread: if setting.large { 4.0 } else { 1.0 },
             reach,
+            capture,
+            capture_config,
+            capture_images: Vec::new(),
+            capture_out: Vec::new(),
+            view_frame: 0,
         }
     }
 
@@ -733,6 +808,19 @@ impl Run {
                 colour,
                 vertical,
             } => self.strip(count, colour, vertical),
+            Raw::NeverCaptured { pick, never } => {
+                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
+                if let Some(index) = self.pick(pick, &all, false) {
+                    self.batch.set_never_captured(self.nodes[index].id, never);
+                }
+            }
+            Raw::Cursor { pick, cursor } => {
+                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
+                if let Some(index) = self.pick(pick, &all, false) {
+                    self.batch.set_cursor(self.nodes[index].id, cursor);
+                }
+            }
+            Raw::Lock { locked } => self.batch.set_locked(locked),
         }
     }
 
@@ -794,7 +882,9 @@ impl Run {
         let (step_x, step_y) = (width / columns as f64, height / rows as f64);
         let radius = [0.0, 1.5, 3.0][usize::from(radius) % 3];
         for tile in 0..count {
-            // The root lies at (-8, -8): tiles start at the view's corner, a fraction in.
+            // The view sees its root in its own space, the root's position (-8, -8) not counted:
+            // tiles start 8 units and a fraction from the root's corner, 0 to 16 units into the
+            // view, whose origin lies within 8 units of that corner.
             let place = Rect::new(
                 8.0 + (tile % columns) as f64 * step_x + 0.25,
                 8.0 + (tile / columns) as f64 * step_y + 0.5,
@@ -895,6 +985,8 @@ impl Run {
         {
             Ok(Latch::List(list)) => {
                 self.check(&list)?;
+                self.view_frame = self.frame;
+                self.count_locked(&list);
                 self.out.push(list);
                 if self.out.len() >= usize::from(self.config.frames_in_flight) {
                     let newest = self.out.len() - 1;
@@ -924,7 +1016,73 @@ impl Run {
                 )));
             }
         }
+        self.step_capture(newer_first)
+    }
+
+    /// Latches the capture after the first view and checks its list as the first view's is
+    /// checked; a list that names the first view's frame to copy must draw that frame's image.
+    /// Its lists out are returned as the first view's are.
+    fn step_capture(&mut self, newer_first: bool) -> Result<(), TestCaseError> {
+        match self
+            .scene
+            .latch(self.capture, FrameId(self.frame), &mut self.effects)
+        {
+            Ok(Latch::List(list)) => {
+                let whole = check_list(&list, &self.contents, &mut self.capture_images)?;
+                self.reach.capture_lists_checked += 1;
+                self.reach.blanks_drawn += list
+                    .entries()
+                    .iter()
+                    .filter(|entry| entry.content == Content::Fill(BLANK))
+                    .count();
+                self.count_locked(&list);
+                if let Some((view, frame)) = list.copy_of() {
+                    prop_assert_eq!(view, self.view);
+                    prop_assert_eq!(frame, FrameId(self.view_frame));
+                    prop_assert!(
+                        self.images.last() == Some(&whole),
+                        "the capture names the first view's frame {frame:?}, whose image differs"
+                    );
+                    self.reach.copies_checked += 1;
+                }
+                self.capture_out.push(list);
+                if self.capture_out.len() >= usize::from(self.capture_config.frames_in_flight) {
+                    let newest = self.capture_out.len() - 1;
+                    let index = if newer_first { newest } else { 0 };
+                    let list = self.capture_out.remove(index);
+                    self.scene.return_list(list, &mut self.effects);
+                }
+            }
+            Ok(Latch::Unchanged) => {
+                // A new capture of the same scene draws exactly its last image.
+                let fresh = self
+                    .scene
+                    .add_view(self.capture_config)
+                    .expect("room for a view");
+                let list = common::latch(&mut self.scene, fresh, 0);
+                let now = common::draw_whole(&list, &self.contents);
+                prop_assert!(
+                    self.capture_images.last() == Some(&now),
+                    "the capture found nothing changed, but the scene shows it something else"
+                );
+                self.scene.return_list(list, &mut self.effects);
+                self.scene.remove_view(fresh).expect("the new view");
+            }
+            other => {
+                return Err(TestCaseError::fail(format!(
+                    "a capture with fewer lists out than its frames in flight latched {other:?}"
+                )));
+            }
+        }
         Ok(())
+    }
+
+    /// Counts a list latched while the scene was locked, and what it drew.
+    fn count_locked(&mut self, list: &RenderList) {
+        if list.locked() {
+            self.reach.locked_lists += 1;
+            self.reach.entries_drawn_locked += list.entries().len();
+        }
     }
 
     /// Checks `list` against the rasteriser: for every age it knows, the image of that age
@@ -982,6 +1140,57 @@ impl Run {
             .filter(|entry| matches!(entry.content, Content::Fill(colour) if colour.alpha < 1.0))
             .count();
     }
+}
+
+/// What the capture draws in place of a node never captured; no fill of the palette is black.
+const BLANK: Colour = Colour {
+    red: 0.0,
+    green: 0.0,
+    blue: 0.0,
+    alpha: 1.0,
+};
+
+/// Checks `list` against the rasteriser as [`Run::check`] checks the first view's, `images` the
+/// whole images of its view's last lists: every entry's damage inside its visible region, and
+/// for every age it knows, the image of that age redrawn inside its damage the list drawn whole.
+/// Keeps the list drawn whole in `images`, and gives it.
+fn check_list(
+    list: &RenderList,
+    contents: &HashMap<NodeId, Content2d>,
+    images: &mut Vec<Image>,
+) -> Result<Image, TestCaseError> {
+    let whole = common::draw_whole(list, contents);
+    for entry in list.entries() {
+        if let Some(damage) = entry.damage {
+            prop_assert!(
+                inside(&damage, &entry.visible),
+                "an entry's damage {damage:?} passes its visible region {:?}",
+                entry.visible
+            );
+        }
+    }
+    for age in 1..=yuna_scene::BUFFER_AGES {
+        let Damage::Rects(rects) = list.damage(age) else {
+            continue;
+        };
+        prop_assert!(
+            age <= images.len(),
+            "age {age} known after {} images",
+            images.len()
+        );
+        let older = &images[images.len() - age];
+        if let Some(first) = common::redrawn_differs(&whole, older, rects, list.size().0) {
+            return Err(TestCaseError::fail(format!(
+                "age {age}: the image redrawn inside {rects:?} differs from the whole first at \
+                 pixel {first:?}"
+            )));
+        }
+    }
+    images.push(whole.clone());
+    if images.len() > yuna_scene::BUFFER_AGES + 1 {
+        images.remove(0);
+    }
+    Ok(whole)
 }
 
 fn buffer_rects(damage: &[(u8, u8, u8, u8)]) -> Vec<BufferRect> {

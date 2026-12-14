@@ -10,6 +10,7 @@ use yuna_types::{
 };
 
 use crate::nodes::{Kind, Parent, SlotState};
+use crate::view::PoolSlot;
 use crate::{
     Axis, Batch, BufferSize, Colour, Effects, GROUP_DEPTH, Latch, NewBuffer, NodeId, NodeState,
     Owner, Placement, Scene, SceneId, ViewConfig, ViewId, ZOrder,
@@ -963,6 +964,8 @@ fn random_batches(start: Start) {
                     frames_in_flight: 2,
                     steps: FinalSteps::NONE,
                     target: target(),
+                    filter: crate::Filter::OUTPUT,
+                    copies: None,
                 })
                 .expect("a view");
             let mut frame = 0;
@@ -1112,6 +1115,8 @@ impl Small {
                 frames_in_flight: 1,
                 steps: FinalSteps::NONE,
                 target: target(),
+                filter: crate::Filter::OUTPUT,
+                copies: None,
             })
             .expect("a view");
         Small {
@@ -1310,4 +1315,212 @@ fn a_column_added_in_the_middle_of_the_strip_is_found() {
     assert!(drawn.contains(&added));
     assert!(drawn.contains(&columns[304]));
     assert!(visited <= STRIP_VISITS + 1, "{visited} nodes visited");
+}
+
+// ----- A view's configuration changed in place, and the lock's mark refused -----
+
+impl Small {
+    /// Configures the view with `change` applied to its configuration.
+    fn configure(&mut self, change: impl FnOnce(&mut ViewConfig)) {
+        let mut config = *self.scene.view_config(self.view).expect("the view");
+        change(&mut config);
+        self.scene
+            .configure_view(self.view, config)
+            .expect("a valid configuration");
+    }
+
+    /// Moves `fill` to `x` and latches: a list, or `Busy` when the view has its frames out.
+    fn move_and_latch(&mut self, fill: NodeId, x: f64) -> Latch {
+        self.batch.set_position(fill, Point { x, y: 0.0 });
+        self.apply();
+        self.scene
+            .latch(self.view, FrameId(1), &mut self.effects)
+            .expect("the view")
+    }
+
+    fn pool_len(&self) -> usize {
+        self.scene
+            .views
+            .get(self.view.slot as usize)
+            .and_then(|place| place.view.as_ref())
+            .map_or(0, |view| view.pool.len())
+    }
+}
+
+fn list_of(latch: Latch) -> crate::RenderList {
+    match latch {
+        Latch::List(list) => list,
+        other => panic!("expected a list, got {other:?}"),
+    }
+}
+
+/// Frames in flight lowered while two lists are out: both stay counted, so the view latches
+/// nothing until both are back, and a list out returned still ends its buffers' uses. The pool
+/// takes its new count of lists, its frames in flight plus one, at once: its last place, never
+/// filled while a list is at home before it (ADR-0193), is at home.
+#[test]
+fn frames_in_flight_lowered_keep_the_lists_out_counted() {
+    let mut small = Small::new();
+    small.configure(|config| config.frames_in_flight = 2);
+    assert_eq!(small.pool_len(), 3);
+    let fill = small.fill(small.root, 0.0, 10.0);
+    let surface = small.new_id();
+    let root = small.root;
+    small.batch.create_surface(surface, Some(root), ZOrder::Top);
+    small.batch.set_size(surface, Size { w: 10.0, h: 10.0 });
+    small.batch.set_position(surface, Point { x: 50.0, y: 0.0 });
+    let buffer = BufferId(7);
+    small.batch.set_buffer(
+        surface,
+        Some(NewBuffer {
+            id: buffer,
+            size: BufferSize {
+                width: 10,
+                height: 10,
+            },
+        }),
+        1,
+        &[],
+    );
+    small.apply();
+    let first = list_of(small.move_and_latch(fill, 1.0));
+    let second = list_of(small.move_and_latch(fill, 2.0));
+    small.configure(|config| config.frames_in_flight = 1);
+    assert_eq!(small.pool_len(), 2);
+    assert!(matches!(small.move_and_latch(fill, 3.0), Latch::Busy));
+    small.scene.return_list(first, &mut small.effects);
+    assert!(
+        matches!(small.move_and_latch(fill, 4.0), Latch::Busy),
+        "one list out, at one frame in flight"
+    );
+    // The surface goes: the list out still holds its buffer, released when it returns.
+    small.batch.destroy(surface);
+    small.apply();
+    assert_eq!(small.scene.buffer_uses(buffer), 1);
+    small.scene.return_list(second, &mut small.effects);
+    assert_eq!(small.effects.released(), &[buffer]);
+    let third = list_of(small.move_and_latch(fill, 5.0));
+    small.scene.return_list(third, &mut small.effects);
+    assert_eq!(small.pool_len(), 2);
+}
+
+/// A list out at a place past lowered frames in flight, which a pool that fills its last place
+/// would have: the place stays, the list counted, until the list returns; then it goes.
+#[test]
+fn a_list_out_past_the_lowered_frames_in_flight_keeps_its_place_until_it_returns() {
+    let mut small = Small::new();
+    small.configure(|config| config.frames_in_flight = 2);
+    let fill = small.fill(small.root, 0.0, 10.0);
+    small.apply();
+    // The renderer holds the pool's last list, as if the latch had filled it.
+    let place = small.scene.view_place(small.view).expect("the view");
+    let pool = &mut place.view.as_mut().expect("the view").pool;
+    let Some(PoolSlot::Home(last)) = pool
+        .get_mut(2)
+        .map(|slot| std::mem::replace(slot, PoolSlot::Out))
+    else {
+        panic!("the pool's last list at home");
+    };
+    small.configure(|config| config.frames_in_flight = 1);
+    assert_eq!(small.pool_len(), 3, "the place of the list out stays");
+    assert!(matches!(small.move_and_latch(fill, 1.0), Latch::Busy));
+    small.scene.return_list(last, &mut small.effects);
+    assert_eq!(small.pool_len(), 2, "and goes with it");
+    let list = list_of(small.move_and_latch(fill, 2.0));
+    assert!(matches!(small.move_and_latch(fill, 3.0), Latch::Busy));
+    small.scene.return_list(list, &mut small.effects);
+}
+
+/// Frames in flight raised while a list is out: the view latches one list more at once.
+#[test]
+fn frames_in_flight_raised_let_the_view_latch_one_list_more_at_once() {
+    let mut small = Small::new();
+    let fill = small.fill(small.root, 0.0, 10.0);
+    small.apply();
+    let first = list_of(small.move_and_latch(fill, 1.0));
+    assert!(matches!(small.move_and_latch(fill, 2.0), Latch::Busy));
+    small.configure(|config| config.frames_in_flight = 2);
+    assert_eq!(small.pool_len(), 3);
+    let second = list_of(small.move_and_latch(fill, 3.0));
+    assert!(matches!(small.move_and_latch(fill, 4.0), Latch::Busy));
+    small.scene.return_list(first, &mut small.effects);
+    small.scene.return_list(second, &mut small.effects);
+}
+
+/// A list out when the view's final steps change keeps its own; it comes back, and latched again
+/// takes the new ones.
+#[test]
+fn a_list_latched_again_after_the_steps_changed_takes_the_new_steps() {
+    let mut small = Small::new();
+    small.configure(|config| config.frames_in_flight = 2);
+    let fill = small.fill(small.root, 0.0, 10.0);
+    small.apply();
+    let first = list_of(small.move_and_latch(fill, 1.0));
+    let warm = FinalSteps {
+        night_light: yuna_colour::steps::ChannelGains::new([1.0, 0.8, 0.6]),
+        ..FinalSteps::NONE
+    };
+    small.configure(|config| config.steps = warm);
+    assert_eq!(
+        *first.steps(),
+        FinalSteps::NONE,
+        "a list out keeps its steps"
+    );
+    let second = list_of(small.move_and_latch(fill, 2.0));
+    assert_eq!(*second.steps(), warm);
+    assert_eq!(second.damage(1), crate::Damage::Whole, "drawn whole");
+    small.scene.return_list(first, &mut small.effects);
+    small.scene.return_list(second, &mut small.effects);
+    // Every list of the pool has been out and back: each latched again takes the new steps.
+    for x in 3..6 {
+        let list = list_of(small.move_and_latch(fill, f64::from(x)));
+        assert_eq!(*list.steps(), warm);
+        small.scene.return_list(list, &mut small.effects);
+    }
+}
+
+/// A view told to copy itself draws itself: its own last frame is not its image now.
+#[test]
+fn a_view_never_copies_itself() {
+    let mut small = Small::new();
+    let view = small.view;
+    small.configure(|config| config.copies = Some(view));
+    let fill = small.fill(small.root, 0.0, 10.0);
+    small.apply();
+    for x in 1..3 {
+        let list = list_of(small.move_and_latch(fill, f64::from(x)));
+        assert_eq!(list.copy_of(), None);
+        small.scene.return_list(list, &mut small.effects);
+    }
+}
+
+/// Only Yuna's nodes may be shown while locked, ids past a bound included: an id past Yuna's
+/// bound is Yuna's, accepted and ignored; one past a client's is refused.
+#[test]
+fn an_id_past_a_bound_is_marked_shown_while_locked_only_if_it_is_yunas() {
+    let mut scene = Scene::new(SceneId(1));
+    let mut batch = Batch::new();
+    let mut effects = Effects::new();
+    for _ in 0..crate::YUNA_NODES {
+        scene.new_node_id(Owner::Yuna);
+    }
+    let yunas = scene.new_node_id(Owner::Yuna);
+    assert_eq!(scene.node_state(yunas), NodeState::Inert);
+    batch.set_shown_locked(yunas, true);
+    assert_eq!(scene.apply(&batch, &mut effects), Ok(()));
+    batch.clear();
+    let client = ClientId(9);
+    for _ in 0..crate::NODES_PER_CLIENT {
+        scene.new_node_id(Owner::Client(client));
+    }
+    let clients = scene.new_node_id(Owner::Client(client));
+    assert_eq!(scene.node_state(clients), NodeState::Inert);
+    batch.set_shown_locked(clients, false);
+    assert_eq!(
+        scene.apply(&batch, &mut effects),
+        Err(crate::Refusal::NotYuna {
+            index: 0,
+            node: clients
+        })
+    );
 }

@@ -71,6 +71,14 @@ pub enum Refusal {
         /// The surface.
         node: NodeId,
     },
+    /// A client's node marked shown while the scene is locked: only Yuna's own nodes may be
+    /// ([`Batch::set_shown_locked`](crate::Batch::set_shown_locked)).
+    NotYuna {
+        /// The operation's index.
+        index: usize,
+        /// The node.
+        node: NodeId,
+    },
 }
 
 impl Refusal {
@@ -84,12 +92,14 @@ impl Refusal {
             | Refusal::NotAGroup { index, .. }
             | Refusal::WrongKind { index, .. }
             | Refusal::InvalidValue { index, .. }
-            | Refusal::StaleGeneration { index, .. } => index,
+            | Refusal::StaleGeneration { index, .. }
+            | Refusal::NotYuna { index, .. } => index,
         }
     }
 }
 
-/// Why a view was refused ([`Scene::add_view`](crate::Scene::add_view)).
+/// Why a view, or a view's new configuration, was refused
+/// ([`Scene::add_view`](crate::Scene::add_view), [`Scene::configure_view`](crate::Scene::configure_view)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewRefusal {
     /// The scene holds [`VIEWS`](crate::VIEWS) views already.
@@ -102,6 +112,9 @@ pub enum ViewRefusal {
     InvalidSize,
     /// Its frames in flight are neither 1 nor 2.
     InvalidFramesInFlight,
+    /// The view to configure is not there: never added, or removed
+    /// ([`Scene::configure_view`](crate::Scene::configure_view)).
+    UnknownView,
 }
 
 /// A view id that names no view: never given, or removed.

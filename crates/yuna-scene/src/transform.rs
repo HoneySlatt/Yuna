@@ -62,17 +62,23 @@ pub(crate) fn apply(transform: Transform, a: f64, b: f64) -> (f64, f64) {
     )
 }
 
-/// The transform that does `inner`, then `outer`. Found by where the two take three corners,
-/// which tell the eight apart.
+/// The transform that does `inner`, then `outer`.
+// Inlined, the turns apart: the usual case at each entry the latch emits, a buffer shown as it
+// is or an output as it is, is two comparisons there, whatever codegen unit the turns land in.
+#[inline]
 pub(crate) fn compose(outer: Transform, inner: Transform) -> Transform {
-    // The usual case at each entry the latch emits: a buffer shown as it is, or an output as it
-    // is.
     if inner == Transform::Normal {
         return outer;
     }
     if outer == Transform::Normal {
         return inner;
     }
+    compose_turns(outer, inner)
+}
+
+/// The transform that does `inner`, then `outer`, neither the identity. Found by where the two
+/// take three corners, which tell the eight apart.
+fn compose_turns(outer: Transform, inner: Transform) -> Transform {
     let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)];
     let both = corners.map(|(a, b)| {
         let (a, b) = apply(inner, a, b);

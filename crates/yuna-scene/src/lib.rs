@@ -23,7 +23,9 @@
 //!   opacity and a clip; surfaces and fills also a corner radius, an opaque region and a colour
 //!   description.
 //! - Views ([`Scene::add_view`], [`ViewConfig`]): a root, a mapping to pixels (origin, [`Scale`]
-//!   in 120ths, output [`Transform`]), frames in flight, final colour steps and a blend target.
+//!   in 120ths, output [`Transform`]), frames in flight, final colour steps, a blend target, a
+//!   [`Filter`] and the view whose image it may copy. [`Scene::configure_view`] changes one in
+//!   place.
 //! - [`Scene::latch`]: a view's frame as a [`RenderList`] of [`Entry`]s, with each entry's damage
 //!   and the view's for each buffer age; [`Scene::return_list`] takes it back.
 //! - [`Effects`]: what a call caused, in a buffer the caller owns: buffers released, nodes made
@@ -51,6 +53,39 @@
 //!   another view never sees it.
 //! - **Damage by buffer age.** A list gives what to draw again into a buffer of each age up to
 //!   [`BUFFER_AGES`]; older is drawn whole, as is a view's first list.
+//! - **A view sees its root in the root's own space.** The root's own position is not counted:
+//!   its corner is the origin from which the view's origin is measured, so that a view rooted at
+//!   a window (a window's capture, picture in picture) shows it in the same place wherever the
+//!   window lies, and its move changes nothing there. The root's size still bounds what it
+//!   draws, as any group's box. An output's root lies at the origin, where it makes no
+//!   difference.
+//! - **The lock** (ADR-0108). [`Batch::set_locked`] locks or unlocks the scene when its batch
+//!   applies, after its operations; a refused batch does not. While locked, every view, one added
+//!   during the lock included, draws only its root, if it is marked shown while locked
+//!   ([`Batch::set_shown_locked`]), or else its root's direct children so marked, each whole; the
+//!   rest is black, the empty background. Nothing else is drawn, however deep a marked node lies.
+//!   Only Yuna's own nodes may be marked ([`Refusal::NotYuna`]). Every list says whether it was
+//!   latched locked ([`RenderList::locked`]). A lock or an unlock draws every view's next list
+//!   whole, so that no buffer mixes pixels drawn locked and unlocked; a root the lock hides is
+//!   never named in a list, its filter's marks covering the children the lock shows.
+//! - **The filter, after the lock** ([`Filter`]). A node marked a cursor or a drag icon
+//!   ([`Batch::set_cursor`]) is left out whole by a view whose filter leaves cursors out. A node
+//!   marked never captured ([`Batch::set_never_captured`]) is drawn by a view that blanks such
+//!   nodes as one opaque black fill at its own place, cut as any entry is, at opacity 1, and
+//!   nothing below it is walked: a change inside it damages nothing in that view, a move or a new
+//!   size of it does. A mark covers what the node holds. An output's filter acts on no mark, and
+//!   its walk reads none.
+//! - **A capture copies its output's image when it would draw the same** ([`ViewConfig::copies`]).
+//!   Its list names the output's last frame ([`RenderList::copy_of`]) when the output exists,
+//!   walked at the scene's current revision (its latch gave a list or found nothing changed),
+//!   draws the same root through the same mapping, size, final steps and target, and neither
+//!   view's filter left anything out of its last walk. The capture's entries and damage are its
+//!   own either way, its damage counted from its own last list. A view never copies itself.
+//! - **A view changed in place** ([`Scene::configure_view`]), its configuration checked as a new
+//!   view's. A new scale, transform, size, final steps or target draws its next list whole; a
+//!   new root, origin, filter or view to copy is found by comparison. New frames in flight hold
+//!   from its next latch, its lists out still counted against them. Its lists out keep what they
+//!   were latched with.
 //! - **Nothing changed, nothing done.** A latch with no batch applied since the view's last
 //!   returns [`Latch::Unchanged`] at once, and one whose walk finds nothing it shows changed
 //!   returns it too.
@@ -85,7 +120,8 @@
 //!   batch is not released. A removed view's lists still release their buffers when returned. A
 //!   list carries its scene's [`SceneId`]: returned to another scene, it ends no use there.
 //! - **No more lists out than frames in flight** (ADR-0188). A view with as many lists out as its
-//!   frames in flight does not latch ([`Latch::Busy`]); its pool holds one list more.
+//!   frames in flight does not latch ([`Latch::Busy`]); its pool holds one list more. Its frames
+//!   in flight lowered while lists are out, every list out stays counted until it returns.
 //! - **Uploads.** Each surface keeps the boxes of its last [`UPLOAD_HISTORY`] content changes; an
 //!   entry whose content changed carries them, so that the renderer uploads only what changed
 //!   since the generation its texture holds ([`RenderList::upload`]).
@@ -95,7 +131,8 @@
 //! - **No allocation in a warm latch.** A list's storage, the view's records and the latch's
 //!   scratch keep their capacity: a latch of a scene whose shape and changes it has met before
 //!   allocates nothing. A list's damage, for one, grows until its view knows its
-//!   [`BUFFER_AGES`] ages. Applying a batch may allocate: a new node, a new group's children.
+//!   [`BUFFER_AGES`] ages. Applying a batch may allocate: a new node, a new group's children. So
+//!   may configuring a view: a list added to its pool.
 //!
 //! # Its bounds
 //!
@@ -123,7 +160,9 @@
 //!   window's root surface at an offset, 3.3 to 3.5 million instructions a case whatever changed,
 //!   7.0 million when the camera moves every entry (`docs/measurements.md`). When it gives a list, it copies every entry into it, and
 //!   returning the list ends each entry's use of its buffer. Only a group outside the view, and an
-//!   ordered group's children outside it, are skipped.
+//!   ordered group's children outside it, are skipped, and, for a capture, what its filter leaves
+//!   out or blanks. A capture's walk reads each node's marks; an output's reads none, and the
+//!   lock is read at the root alone.
 //! - **In proportion to what changed:** the second pass reads the changed entries and the opaque
 //!   pieces in front of them; the region opaque entries hide takes only the pieces that overlap
 //!   some damage behind them, and it is not built once the damage covers the view. Each view's
@@ -147,9 +186,11 @@
 //! Bad input never panics: a finite value of any size is placed without overflow. A batch with an
 //! invalid operation is refused whole: an unknown, stale or uncreated node, a cycle, a child under
 //! a node that is not a group, an operation for another kind of node, a value not finite, negative
-//! or out of range, a content generation that does not grow. A latch or a call on an unknown view
-//! returns [`UnknownView`]; a view with a bad configuration is refused ([`ViewRefusal`]). A list
-//! of another scene is dropped and ends no use.
+//! or out of range, a content generation that does not grow, a client's node marked shown while
+//! locked; nothing of it applies, its lock included. A latch or a call on an unknown view
+//! returns [`UnknownView`]; a view with a bad configuration is refused ([`ViewRefusal`]), and a
+//! view configured badly, or not there, is left as it was. A view that names a removed view to
+//! copy draws itself. A list of another scene is dropped and ends no use.
 //!
 //! # What it never does
 //!
@@ -203,4 +244,4 @@ pub use latch::Latch;
 pub use list::{Content, Damage, Entry, RenderList, Upload};
 pub use refusal::{Bound, Inert, NodeState, Refusal, UnknownView, ViewRefusal};
 pub use scene::Scene;
-pub use view::ViewConfig;
+pub use view::{Filter, ViewConfig};

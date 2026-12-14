@@ -36,7 +36,39 @@ pub(crate) struct Node {
     pub(crate) size: Size,
     pub(crate) opacity: f32,
     pub(crate) clip: Option<Rect>,
+    /// What views' filters and the lock read of it, none at its creation.
+    pub(crate) marks: Marks,
     pub(crate) kind: Kind,
+}
+
+/// A node's marks, each covering everything it holds: a set of bits, so that the walk tests a
+/// node against what its view's filter acts on in one comparison.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Marks(u8);
+
+impl Marks {
+    /// None.
+    pub(crate) const NONE: Marks = Marks(0);
+    /// Never captured: a capture that blanks such nodes draws an opaque black fill in its place.
+    pub(crate) const NEVER_CAPTURED: Marks = Marks(1);
+    /// A cursor or a drag icon: a capture without cursors draws nothing of it.
+    pub(crate) const CURSOR: Marks = Marks(1 << 1);
+    /// Shown while the scene is locked: Yuna's own nodes alone.
+    pub(crate) const SHOWN_LOCKED: Marks = Marks(1 << 2);
+
+    /// Whether it holds any of `marks`.
+    pub(crate) fn any(self, marks: Marks) -> bool {
+        self.0 & marks.0 != 0
+    }
+
+    /// It with `mark` given or taken away.
+    pub(crate) fn with(self, mark: Marks, on: bool) -> Marks {
+        if on {
+            Marks(self.0 | mark.0)
+        } else {
+            Marks(self.0 & !mark.0)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -684,6 +716,7 @@ pub(crate) fn new_node(
         size: Size::default(),
         opacity: 1.0,
         clip: None,
+        marks: Marks::NONE,
         kind,
     }
 }

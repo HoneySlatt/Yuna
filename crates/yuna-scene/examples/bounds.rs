@@ -166,6 +166,8 @@ impl Bench {
                         8,
                     )
                     .expect("an sRGB target"),
+                    filter: yuna_scene::Filter::OUTPUT,
+                    copies: None,
                 })
                 .expect("a view within the bound");
             self.views.push(view);
@@ -267,6 +269,8 @@ impl Bench {
                     8,
                 )
                 .expect("an sRGB target"),
+                filter: yuna_scene::Filter::OUTPUT,
+                copies: None,
             })
             .expect("a view");
         self.views.push(view);

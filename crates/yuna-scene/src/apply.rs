@@ -22,10 +22,12 @@ use yuna_types::Rect;
 
 use crate::batch::{Axis, NewKind, Op, Placement, ZOrder};
 use crate::nodes::{
-    Changed, Children, Fill, Group, HistoryStep, Kind, Parent, ShownBuffer, SlotState, damage_box,
-    new_node, new_surface,
+    Changed, Children, Fill, Group, HistoryStep, Kind, Marks, Parent, ShownBuffer, SlotState,
+    damage_box, new_node, new_surface,
 };
-use crate::{Batch, Bound, Effects, GROUP_DEPTH, Inert, NodeId, OPAQUE_RECTS, Refusal, Scene};
+use crate::{
+    Batch, Bound, Effects, GROUP_DEPTH, Inert, NodeId, OPAQUE_RECTS, Owner, Refusal, Scene,
+};
 
 /// The kinds of node, as the check tells them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +106,9 @@ impl Scene {
     /// Applies `batch`, whole or not at all. A batch with an invalid operation is refused: nothing
     /// of it applies, and the refusal names the first invalid operation. A bound reached is not
     /// a refusal: the one node over it is made inert, listed in `effects`, and the rest applies.
-    /// The buffers whose last use the batch ended are listed in `effects`.
+    /// The buffers whose last use the batch ended are listed in `effects`. A lock or an unlock the
+    /// batch holds ([`Batch::set_locked`]) applies after its operations, and only if it applies;
+    /// one that changes the lock's state draws every view's next list whole.
     pub fn apply(&mut self, batch: &Batch, effects: &mut Effects) -> Result<(), Refusal> {
         effects.clear();
         self.check(batch)?;
@@ -114,7 +118,18 @@ impl Scene {
         for op in &batch.ops {
             self.apply_op(op, batch, effects);
         }
+        if let Some(locked) = batch.locked
+            && locked != self.locked
+        {
+            self.locked = locked;
+            // The first list after a lock or an unlock is drawn whole, so that a buffer drawn
+            // while locked never holds pixels drawn unlocked, nor the reverse (ADR-0133).
+            for view in self.views.iter_mut().filter_map(|slot| slot.view.as_mut()) {
+                view.lists_since_whole = 0;
+            }
+        }
         self.buffers.flush(effects);
+        // Every view's next latch walks, a change of the lock included.
         self.revision += 1;
         Ok(())
     }
@@ -278,8 +293,30 @@ impl Scene {
                 self.check_kind(index, node, &[KindTag::Surface])?;
                 self.check_generation(index, node, generation)?;
             }
+            Op::NeverCaptured { .. } | Op::Cursor { .. } => {
+                self.check_kind(index, node, &[])?;
+            }
+            Op::ShownLocked { .. } => {
+                self.check_kind(index, node, &[])?;
+                if !self.is_yunas(node) {
+                    return Err(Refusal::NotYuna { index, node });
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Whether `node`, created or created earlier in the batch, is one of Yuna's own. An id past
+    /// a bound names no slot, but says which bound it was past: Yuna's, or a client's.
+    fn is_yunas(&self, node: NodeId) -> bool {
+        if let Some(bound) = node.slotless_bound() {
+            return bound == Bound::YunaNodes;
+        }
+        match self.nodes.slot(node).map(|slot| &slot.state) {
+            Some(SlotState::Handed(owner)) => *owner == Owner::Yuna,
+            Some(SlotState::Created(created)) => created.owner == Owner::Yuna,
+            _ => false,
+        }
     }
 
     /// What `id` names, as the batch so far leaves it.
@@ -539,7 +576,14 @@ impl Scene {
                 let damage = batch.damage.get(damage.clone()).unwrap_or(&[]);
                 self.damage_surface(slot, generation, damage);
             }
+            Op::NeverCaptured { never, .. } => self.set_mark(slot, Marks::NEVER_CAPTURED, never),
+            Op::Cursor { cursor, .. } => self.set_mark(slot, Marks::CURSOR, cursor),
+            Op::ShownLocked { shown, .. } => self.set_mark(slot, Marks::SHOWN_LOCKED, shown),
         }
+    }
+
+    fn set_mark(&mut self, slot: u32, mark: Marks, on: bool) {
+        self.with_node(slot, |node| node.marks = node.marks.with(mark, on));
     }
 
     /// What an operation on the inert node at `slot` still does, its moves apart: a buffer it is

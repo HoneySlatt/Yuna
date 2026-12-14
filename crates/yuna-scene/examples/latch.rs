@@ -211,6 +211,8 @@ impl Bench {
                     8,
                 )
                 .unwrap_or_else(|| panic!("an sRGB target")),
+                filter: yuna_scene::Filter::OUTPUT,
+                copies: None,
             })
             .unwrap_or_else(|refusal| panic!("a view: {refusal:?}"));
         Bench {

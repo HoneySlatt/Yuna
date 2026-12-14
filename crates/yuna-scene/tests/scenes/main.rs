@@ -4,11 +4,14 @@
 
 mod batches;
 mod bounds;
+mod captures;
 mod common;
 mod damage;
 mod inert;
 mod interning;
 mod latching;
+mod lock;
 mod placement;
 mod rasteriser;
 mod release;
+mod views;
