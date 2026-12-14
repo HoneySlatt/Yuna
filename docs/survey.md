@@ -606,6 +606,39 @@ servers named below.
   (RUSTSEC-2026-0370), its code moved into zbus 6 as `zbus::wire`; zbus 6.3 without default
   features adds six crates and no runtime.
 
+Read again on 2026-12-14 for [ADR-0190](adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)
+and [ADR-0191](adr/0191-accessibilitys-rectangles-units-found-from-the-window-node-right-or-null.md),
+in accesskit_unix 0.24.1 and accesskit_atspi_common 0.21.1 (egui 0.37.0's), egui 0.37.0, dbus
+1.16.4, GLib of nixpkgs 27.05.20261209 and Chromium 159.0.8154.58; then run in a headless Yuna.
+
+- **AccessKit** opens the session bus first (`src/context.rs:58`) and watches `IsEnabled` of
+  `org.a11y.Status` on `org.a11y.Bus` (`:184-200`); only when it is true does it read
+  `AT_SPI_BUS_ADDRESS`, else `GetAddress` (`src/atspi/bus.rs:43-45`). It sends its events with no
+  listener asked (`:491`). Its window coordinates count from the window's content
+  (`accesskit_atspi_common/src/util.rs:43-46`); egui scales its root by its pixels per point
+  (`egui/src/context.rs:567`) and gives the root no bounds of its own.
+- **GLib**'s shared session-bus connection has `exit-on-close` true (`gio/gdbusconnection.c:7983`):
+  its program gets SIGTERM when the bus closes. The ATK bridge opens it too
+  (at-spi2-core `atk-adaptor/bridge.c:1333`).
+- **dbus-daemon**'s `reply_timeout` defaults to "never" (`bus/config-parser.c:551`); set, it leaves
+  one wake after the last reply (`bus/expirelist.c:146-181`). A call to a program that leaves is
+  answered at once (`bus/connection.c:1895-1910`).
+- **Chromium** turns its ATK bridge on with `ACCESSIBILITY_ENABLED`, `GNOME_ACCESSIBILITY` or
+  `QT_ACCESSIBILITY`, else with the session bus's `IsEnabled`
+  (`ui/accessibility/platform/atk_util_auralinux.cc:30-35,125-166`); its toolkit is `Chromium`,
+  version `1.0` (`:110-111`). A page's tree needs a mode with native APIs: the switch
+  `--force-renderer-accessibility` (bare: complete and screen reader; `=basic` lighter), or an
+  AT-SPI client's `GetAttributes`, as Orca calls (`ax_platform_node_auralinux.cc:2272`). Its
+  window coordinates count from its surface (`ui/ozone/platform/wayland/host/wayland_window.cc:797-801`
+  places the window geometry at the insets); a browser window keeps a 10-unit resize border while
+  tiled (`chrome/browser/ui/views/frame/browser_frame_view_layout_linux.cc:16`); a page's extents
+  are scaled by the device scale factor (`browser_accessibility_manager.cc:1531-1553`).
+- **Run at scale 1.5**, a tiled window of 616 × 688 logical units: GTK 3 on X11 reports a window
+  node of 924 × 1032 (X11 pixels); GTK 3 on Wayland 656 × 728 (its shadow kept while tiled);
+  Chromium's browser window 636 × 708, a page's 240 × 80 button 360 × 120; Chromium `--app` 616 ×
+  688; Chromium on X11 924 × 1032, the button 240 × 80. Without the switch, Yuna saw Chromium's
+  application and frame alone; after one `GetAttributes` on the frame, the page's button.
+
 ## Scenes, damage and planes
 
 Read in their sources on 2026-11-19 for [ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)

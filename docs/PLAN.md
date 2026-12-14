@@ -16,7 +16,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   2026-12-14 (0178, 0179).
   Waiting for the owner's go: the timed parity runs of M2.4b to M2.6c, `events_look`'s release
   figures, M2.6's worst cases at the bounds, and the namespace's cost at a seat's first `spawn`.
-- **Next: M2.7a**, designed on 2026-12-14; M2.18c may run beside it.
+- **Next: M2.7a and M2.18c**, designed on 2026-12-14.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -129,19 +129,19 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   longer locks its inbox nor waits on its reap (ADR-0152), nor on a seat's init's answer
   (ADR-0177). *Done when* its debt's stories pass on
   the own core, the two retry stories without retrying.
-- **M2.18a The programs contained.** Done: `yuna-process`, `yuna-init`, a namespace per seat,
-  a tree where refused (ADR-0174 to ADR-0177). *Done when* no program outlives a killed `yuna mcp`
-  or its group, both paths tested in CI.
-- **M2.18b Replies bounded, other clients.** Done: results given once, replies bounded in bytes,
-  revisions recorded. *Done when* (changed): Codex replayed,
-  OpenCode connected; their stories wait ([debt](debt.md#the-mcp-server)).
-- **M2.18c Accessibility.** AccessKit read; Chromium's and GTK 3's coordinates corrected; no wake
-  at rest. *Done when* egui's and Chromium's nodes are read and clicked right.
+- **M2.18a The programs contained.** Done: a namespace per seat, a tree where refused; no
+  program outlives a killed `yuna mcp`, both paths tested in CI.
+- **M2.18b Replies bounded.** Done: results given once, replies bounded in bytes; Codex's and
+  OpenCode's stories wait ([debt](debt.md#the-mcp-server)).
+- **M2.18c The buses.** A second bus per seat, no reply timeout (ADR-0190). *Done
+  when* egui's nodes are read and nothing wakes at rest.
+- **M2.18d The coordinates.** Units found or null; Chromium's pages woken; a CI job
+  (ADR-0191, 0192). *Done when* egui's, Chromium's and GTK 3's nodes are clicked right.
 - **M2.19 The switch, and Smithay removed.** Yuna's store the default a week under agents' use;
   Smithay, its fork and `smithay-patches.md` removed. *Done when* no `State` shared by handlers
   remains, ADR-0139's gate scenarios pass, and 2a's gate review is done.
 
-M2.18c may run any time. A milestone that turns out too large is split with the owner.
+M2.18c and M2.18d may run any time; a milestone too large is split with the owner.
 
 ## Status
 

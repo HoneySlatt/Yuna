@@ -1,6 +1,6 @@
 # 0094. The accessibility tree: Yuna as the registry of each seat's bus
 
-- Status: Accepted
+- Status: Superseded by 0190
 - Date: 2026-11-18
 
 ## Context

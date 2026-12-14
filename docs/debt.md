@@ -660,17 +660,21 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 
 - AccessKit's programs, egui's among them, are not read: `accesskit_unix` 0.24 turns on only when
   a session bus's `org.a11y.Status` says `IsEnabled`, and a program of Yuna's has no session bus
-  ([survey](survey.md#the-agents-toolbox)). Paid at Stage 2a, M2.18c (accessibility), when a
-  seat's bus tells that accessibility is on.
-- Tested: GTK 4.24 on Wayland, Qt 6.12 on Wayland and on X11 at scale 1.5. Untested: GTK 3,
-  Firefox, Chromium and Electron (which need `--force-renderer-accessibility`), Java. Their
-  coordinates are given as their toolkit counts them, uncorrected: Chromium counts from its
-  surface, its shadow included, and an X11 toolkit that does not scale by `Xft.dpi`, GTK 3 on
-  X11, counts in X11 pixels, 1.5 times Yuna's units at scale 1.5. Paid at Stage 2a, M2.18c: until
-  then, an agent clicks the wrong place in the owner's Brave and VS Code.
+  ([survey](survey.md#the-agents-toolbox)). Paid at Stage 2a, M2.18c (the buses), by a session
+  bus beside each seat's on which Yuna says that accessibility is on
+  ([ADR-0190](adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
+- Tested: GTK 4.24 on Wayland, Qt 6.12 on Wayland and on X11 at scale 1.5. Untested: Firefox,
+  Electron, Java. Other toolkits' coordinates are given as they count them, uncorrected, as run
+  at scale 1.5 ([survey](survey.md#the-agents-toolbox)): GTK 3 on X11 in X11 pixels, 1.5 times
+  Yuna's units; GTK 3 on Wayland and Chromium from their surface, a shadow or a resize border
+  included; Chromium's pages and egui in device pixels. Chromium's pages need
+  `--force-renderer-accessibility`. Paid at Stage 2a, M2.18d (the coordinates,
+  [ADR-0191](adr/0191-accessibilitys-rectangles-units-found-from-the-window-node-right-or-null.md)):
+  until then, an agent clicks the wrong place in the owner's Brave and VS Code.
 - A node on a surface of its own, a GTK 4 popover or a menu in a window of its own, is placed as
   its toolkit counts it from its window: untested. Kept: tested when an owner's program needs it.
-- Yuna registers no event listener, so that programs send nothing: a waiting call walks the trees
+- Yuna registers no event listener, so that GTK, Qt and the ATK bridge send nothing (AccessKit
+  sends its events all the same): a waiting call walks the trees
   again when a client commits, an application embeds, and every second, rather than when a tree
   changes. A walk makes three calls a node; the ATK bridge's `Collection.GetMatches`, which
   would search Firefox's and Chromium's large trees on their side, is not used. Kept: programs send
@@ -680,7 +684,7 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   program runs on agents' buses.
 - The daemon wakes once, up to 5 s after a walk's last call, its timer of calls waiting for a
   reply firing to find none ([measurements](measurements.md#m111-accessibility-at-rest-2026-11-18)).
-  Paid at Stage 2a, M2.18c: at rest nothing should wake.
+  Paid at Stage 2a, M2.18c (the buses), by buses with no reply timeout (ADR-0190).
 - A Flatpak program's connection is its D-Bus proxy's, whose process is not the program's: its
   nodes would get no window. Kept: no agent runs a Flatpak program.
 - The D-Bus code has property tests on random and broken messages, no fuzz target yet
