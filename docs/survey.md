@@ -681,6 +681,46 @@ wlroots 0.20.2, KWin 6.8.2, Mutter 51.0, niri 26.04, Hyprland 0.57.1 with aquama
   4K Firefox video 13.3 W without overlays, 11.5 W with; 1080p 11 W and 9.6 W; 4K HDR in mpv
   13.4 W and 12.4 W; the laptop idle, about 4.5 W.
 
+Read again on 2026-12-14 for [ADR-0187](adr/0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)
+and [ADR-0188](adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md),
+in wlroots 0.20.2, KWin 6.8.2, jay 1.15.0, niri 26.04, Smithay master `385347e` (2026-12-09),
+sway 1.11 and Mutter 51.0 (four files only):
+
+- **Rounding to device pixels.**
+  - wlroots: positions are whole logical units; a box's size is
+    `round((offset + length) * scale) - round(offset * scale)`, so each edge is rounded
+    (`types/scene/wlr_scene.c:352-360`).
+  - KWin snaps each item's position relative to its parent at paint time
+    (`src/scene/item.cpp:303`) and rounds a rectangle's four edges (`src/core/rect.h:2439`).
+  - Smithay sizes a surface element as `round(loc + size) - round(loc)`
+    (`src/backend/renderer/element/surface.rs:326-330`).
+  - niri rounds a tile's position to physical pixels every frame, also in motion
+    (`src/layout/scrolling.rs:2391`).
+  - jay places a root surface by origin and size, a subsurface by its two corners
+    (`src/renderer.rs:500-506`).
+- **Damage bounds.** jay merges a connector's damage past 32 rectangles
+  (`MAX_CONNECTOR_DAMAGE`, `src/tree/output.rs:2047`). Smithay keeps 4 ages and reduces many
+  rectangles to their bounding box when the largest covers 0.9 of it
+  (`src/backend/renderer/damage/shaper.rs:84-89`). Mutter ignores an opaque region past 16
+  rectangles (`MAX_RECTS`, `src/compositor/meta-shaped-texture.c:823-831`). KWin's journal holds
+  10 by default; no caller found sets another.
+- **A buffer's lifetime.** Every one counts references and releases at the last: wlroots' locks
+  (`types/buffer/buffer.c:55-71`; the DRM backend keeps a plane's framebuffer until the next flip,
+  `backend/drm/drm.c:2041`), KWin's `GraphicsBuffer` (`src/core/graphicsbuffer.cpp:37-59`), jay's
+  `Rc` held by the GPU frame until it ends (`src/gfx_apis/vulkan/renderer.rs:1226-1260`),
+  Smithay's `Arc` (`src/backend/renderer/utils/wayland.rs:68-79`), Mutter's `use_count`. jay
+  builds its render pass afresh each frame (`src/gfx_api.rs:1214`); its renderer reuses only its
+  scratch vectors.
+- **Cursor and drag icon.** KWin's are items of the overlay, the cursor at `z = 1`
+  (`src/scene/workspacescene.cpp:108`), its screencast hiding, describing or embedding it
+  (`src/plugins/screencast/screencaststream.cpp:599-613`). wlroots draws a software cursor after
+  the scene and its drag icon as a scene tree. jay and niri draw both in the frame, on top.
+- **The lock.** sway puts a tree per output, an opaque black rectangle under the locker's
+  surface, in a topmost layer (`sway/lock.c:159-170`). KWin shows only the lock screen's,
+  input methods' and lock overlays' windows (`src/scene/windowitem.cpp:165-166`). niri and jay
+  draw the lock at render time and tell the locker `locked` only once every output presented a
+  locked frame (niri `src/niri.rs:4638-4650`; jay `src/ifs/ext_session_lock_v1.rs:29-41`).
+
 ## Blending and a compositor's priority
 
 Read in their sources on 2026-11-19 for [ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)

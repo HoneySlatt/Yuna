@@ -2,7 +2,9 @@
 
 - Status: Accepted; supersedes in part
   [0146](0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md) (what `yuna-types`
-  holds)
+  holds); superseded in part by
+  [0187](0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md) (what
+  `yuna-types` holds)
 - Date: 2026-11-23
 
 ## Context

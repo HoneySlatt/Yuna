@@ -177,7 +177,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0154](0154-a-clients-pidfd-at-accept-through-so-peerpidfd.md) | A client's pidfd at accept, through `SO_PEERPIDFD` | Superseded by 0156 |
 | [0155](0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md) | A frame's identity: an opaque id, numbered rings, and a `frames` tool | Accepted |
 | [0156](0156-a-clients-pidfd-at-accept-its-life-read-by-poll.md) | A client's pidfd at accept, its life read by `poll` | Accepted; supersedes 0154 |
-| [0157](0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md) | `yuna-types` takes the logical geometry and a window's shell | Accepted; supersedes in part 0146 |
+| [0157](0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md) | `yuna-types` takes the logical geometry and a window's shell | Accepted; supersedes in part 0146; superseded in part by 0187 |
 | [0158](0158-the-frames-tools-contract-numbers-per-output-a-page-bounded-in-records-no-wait.md) | The `frames` tool's contract: numbers per output, a page bounded in records, no wait | Accepted |
 | [0159](0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | The boundary: each module's surface state, applied as Smithay applies it | Accepted; supersedes in part 0082 and 0151; superseded in part by 0162 |
 | [0160](0160-the-layouts-maps-hashed-by-rustc-hash.md) | The layout's maps hashed by rustc-hash | Accepted |
@@ -206,3 +206,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0183](0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md) | The IPC's reads and commands: minimise, a floating window's size, outputs, `yuna msg` | Accepted; supersedes in part 0131 |
 | [0184](0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md) | The IPC's socket: one per seat, the user's alone, its bounds MCP's | Accepted |
 | [0185](0185-the-dispatch-answers-what-a-command-made.md) | The dispatch answers what a command made | Accepted; supersedes in part 0146 |
+| [0186](0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md) | `yuna-colour` made at M2.7a: image descriptions and the final steps' shape | Accepted |
+| [0187](0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md) | Coordinate spaces: a window's corner snapped once, the scale in 120ths | Accepted; supersedes in part 0157 |
+| [0188](0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md) | The scene's contract: recycled lists, two releases, refusal, and its bounds | Accepted |
+| [0189](0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md) | The latch measured: ordered groups, counts at each push, timed on the owner's go | Accepted |
