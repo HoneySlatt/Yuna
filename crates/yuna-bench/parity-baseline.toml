@@ -8,10 +8,16 @@
 # runs the head against the old baseline, and flags there only the figures named.
 
 format = 1
-commit = "500e804b30395611fc54dd1a56accfc8e67b3efa"
+commit = "2546881584234e1a2ff8c3dc008cae40c8941e5d"
 
 [[move]]
 commit = "500e804b30395611fc54dd1a56accfc8e67b3efa"
 figures = []
 reason = "The first baseline, M2.1's parity script: no figure moved."
 allowed_by = "ADR-0142"
+
+[[move]]
+commit = "2546881584234e1a2ff8c3dc008cae40c8941e5d"
+figures = ["instructions a latch's case", "allocations a latch"]
+reason = "The baseline gains the scene's latch, counted at each push (ADR-0189, ADR-0194): each case's instructions, the whole case, and allocations a latch from crates/yuna-scene/examples/latch.rs, which the old baseline cannot measure, its tree lacking the program. No other figure moves."
+allowed_by = "ADR-0189"
