@@ -1,6 +1,8 @@
 # 0133. Yuna's scene: retained, changed by batches, its damage found at each latch
 
-- Status: Accepted
+- Status: Accepted; superseded in part by
+  [0198](0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md) (snapshots, and
+  previews as views)
 - Date: 2026-11-19
 
 ## Context

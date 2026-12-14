@@ -789,6 +789,39 @@ sway 1.11 and Mutter 51.0 (four files only):
   draw the lock at render time and tell the locker `locked` only once every output presented a
   locked frame (niri `src/niri.rs:4638-4650`; jay `src/ifs/ext_session_lock_v1.rs:29-41`).
 
+## Snapshots and previews
+
+Read in their sources on 2026-12-14 for [ADR-0198](adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md):
+niri 26.04, KWin at `ae556ea`, Mutter at `fda760c` with GNOME Shell at `da27479`, wlroots 0.20.2,
+sway 1.12, Hyprland 0.57.2, jay 1.15.1 and gamescope 3.17.1. Paths are inside each source tree.
+
+- **References to the client's buffers.** KWin keeps a closed window by reference count while an
+  effect animates it, its surface items frozen with their `GraphicsBufferRef`
+  (`src/scene/surfaceitem.h:92`). sway saves one copy of a window's scene buffers at each layout
+  transaction, sharing their `wlr_buffer` (`sway/tree/view.c:1265`), for 200 ms at most
+  (`sway/server.c:697`). gamescope holds two commits per focus (`HELD_COMMIT_COUNT`,
+  `src/steamcompmgr.cpp:986-991`). Mutter keeps a destroyed window's actor, its texture frozen,
+  while the destroy effect runs (`src/compositor/meta-window-actor.c:1037-1040`).
+- **Images drawn once.** niri renders a closing tile into a texture at the workspace's scale
+  (`render_to_encompassing_texture`, `src/layout/closing_window.rs:108-113`), and clones a
+  surface's textures for a resize. KWin's crossfades draw into an image of 16 bits a channel when
+  the GPU offers it (`src/effect/offscreeneffect.cpp:143`). GNOME Shell paints a resizing window
+  into a texture of 8 bits (`js/ui/windowManager.js:1315`). Hyprland draws a whole output for a
+  closing window (`src/render/Renderer.cpp:3398`).
+- **Previews live.** niri's Alt-Tab draws the live window (`src/ui/mru.rs:450`); GNOME Shell's
+  Alt-Tab and workspace animation use live clones (`js/ui/altTab.js:35`); KWin's thumbnails redraw
+  when their window is damaged, at the window's full size
+  (`src/scripting/windowthumbnailitem.cpp:121-129`).
+- **Bounds.** None found on the count, the bytes or the age of snapshots in niri, KWin, Mutter or
+  Hyprland, which keep them in vectors or by reference count until their effect ends; sway's age
+  and gamescope's count above are the only ones.
+- **Never captured.** KWin hides a window excluded from capture in a screencast's scene
+  (`src/plugins/screencast/filteredsceneview.cpp:23`); Hyprland records the rule on a closing
+  window's image (`WindowFadeout.cpp:74`); niri keeps a blocked-out image beside a snapshot.
+- **A GPU reset.** KWin restarts compositing and deletes its effects, their snapshots with them
+  (`src/compositor.cpp:330-383`); Hyprland aborts (`src/render/OpenGL.cpp:699`); wlroots asks the
+  compositor to make a new renderer.
+
 ## Blending and a compositor's priority
 
 Read in their sources on 2026-11-19 for [ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)
