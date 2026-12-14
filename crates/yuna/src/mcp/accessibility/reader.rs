@@ -9,7 +9,9 @@
 //! Each application's root is also asked its toolkit's name.
 //!
 //! The walk only makes calls and takes their replies: its owner sends them, at most
-//! [`IN_FLIGHT_PER_APP`] in flight for one application, and ends the walk at its deadline.
+//! [`IN_FLIGHT_PER_APP`] in flight for one application, fewer when the application's room is
+//! shared with another walk or with calls an earlier walk left waiting (`flights.rs`), none when it
+//! is not answering ([`Room`]), and ends the walk at its deadline.
 //! Bounds: [`Walk::new`]'s budget of nodes, all applications together; [`MAX_DEPTH`] levels; a
 //! node's path seen once per application, so that a tree that loops is walked once; a child on
 //! another connection, an application embedded in this one, is left to its own walk. What a
@@ -26,7 +28,8 @@ use super::registry::{ACCESSIBLE, APPLICATION, App, COMPONENT, NULL_PATH, PROPER
 use super::{clipped, names};
 use crate::dbus::{Body, Kind, Message};
 
-/// How many of one application's calls may be in flight at once.
+/// How many of one application's calls may wait for their replies at once, in flight and stuck
+/// together, every walk's (`flights.rs`).
 pub(super) const IN_FLIGHT_PER_APP: usize = 32;
 
 /// How deep a walk goes below an application's root.
@@ -43,6 +46,18 @@ pub(super) const STATE_WORDS: usize = 2;
 
 /// AT-SPI's coordinates of a window: from its top-left corner.
 const WINDOW_COORDINATES: u32 = 1;
+
+/// Whether a walk asks an application anything, from the calls earlier walks left waiting on it
+/// (`flights.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Room {
+    /// It is asked: as many calls at once as its owner's count of the bus allows at each call,
+    /// [`IN_FLIGHT_PER_APP`] at most.
+    Open,
+    /// It is asked nothing: it is not answering, `owed` calls of earlier walks still waiting for
+    /// its reply. The walk tells it so and does not wait for it.
+    NotAnswering { owed: usize },
+}
 
 /// What a call asks of a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +131,9 @@ pub(super) struct AppWalk {
     seen: HashSet<String>,
     queue: VecDeque<(usize, Query)>,
     pub in_flight: usize,
+    /// Not walked: it is not answering, this many calls of earlier walks still waiting for its
+    /// reply ([`Room::NotAnswering`]).
+    pub not_answering: Option<usize>,
     /// Why its walk ended early: its root could not be read.
     pub failed: Option<String>,
     /// Its walk was cut at the deadline, calls still in flight.
@@ -129,7 +147,8 @@ pub(super) struct AppWalk {
 impl AppWalk {
     /// Whether nothing is left to ask or wait for.
     pub(super) fn is_done(&self) -> bool {
-        self.timed_out
+        self.not_answering.is_some()
+            || self.timed_out
             || self.waited_out
             || self.failed.is_some()
             || (self.queue.is_empty() && self.in_flight == 0)
@@ -152,21 +171,23 @@ pub(super) struct Walk {
 pub(super) const MAX_MATCHES: usize = 256;
 
 impl Walk {
-    /// A walk of `apps` for `filter`, visiting `budget` nodes at most.
-    pub(super) fn new(apps: Vec<App>, filter: Filter, budget: usize) -> Walk {
+    /// A walk of `apps` for `filter`, visiting `budget` nodes at most, each application asked as
+    /// its [`Room`] allows: one not answering is told so, with no node visited.
+    pub(super) fn new(apps: Vec<(App, Room)>, filter: Filter, budget: usize) -> Walk {
         let mut walk = Walk {
             apps: Vec::new(),
             filter,
             budget,
             candidates: 0,
         };
-        for app in apps {
+        for (app, room) in apps {
             let mut app_walk = AppWalk {
                 toolkit: None,
                 nodes: Vec::new(),
                 seen: HashSet::new(),
                 queue: VecDeque::new(),
                 in_flight: 0,
+                not_answering: None,
                 failed: None,
                 timed_out: false,
                 cut: false,
@@ -174,6 +195,11 @@ impl Walk {
                 app,
             };
             let root = app_walk.app.root.clone();
+            if let Room::NotAnswering { owed } = room {
+                app_walk.not_answering = Some(owed);
+                walk.apps.push(app_walk);
+                continue;
+            }
             if walk.take_budget() {
                 app_walk.queue.push_back((0, Query::Toolkit));
                 add_node(&mut app_walk, root, 0, None);
@@ -218,7 +244,8 @@ impl Walk {
     }
 
     /// The next call of application `app` to send, while it has fewer than
-    /// [`IN_FLIGHT_PER_APP`] in flight: its node, its query and its message.
+    /// [`IN_FLIGHT_PER_APP`] in flight: its node, its query and its message. Its owner asks only
+    /// while the application has room on the bus.
     pub(super) fn next_call(&mut self, app: usize) -> Option<(usize, Query, Message)> {
         let app_walk = self.apps.get_mut(app)?;
         if app_walk.is_done() || app_walk.in_flight >= IN_FLIGHT_PER_APP {

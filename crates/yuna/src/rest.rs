@@ -129,15 +129,16 @@ pub enum Source {
     /// A seat's X11 window manager sent an event, took the commands a watchdog waited on, or
     /// ended.
     X11Manager,
-    /// Yuna's connection to a seat's accessibility bus can be read, or written again.
+    /// Yuna's connection to one of a seat's two buses, its accessibility bus or its session bus,
+    /// can be read, or written again.
     AccessibilityBus,
-    /// A seat's accessibility bus daemon exited.
+    /// The daemon of one of a seat's two buses exited.
     AccessibilityDaemon,
-    /// A starting accessibility bus daemon wrote its address, or closed its pipe.
+    /// The starting daemon of one of a seat's two buses wrote its address, or closed its pipe.
     AccessibilityAddress,
-    /// A seat's accessibility bus daemon wrote to its log.
+    /// The daemon of one of a seat's two buses wrote to its log.
     AccessibilityLog,
-    /// An accessibility bus did not start in time.
+    /// One of a seat's two buses did not start in time.
     AccessibilityStart,
     /// An `accessibility` call's walk is due again, overdue, or its wait is up.
     AccessibilityCall,
@@ -247,7 +248,7 @@ impl Source {
 
     /// Whether it serves one seat, and is counted for that seat too: a seat's sockets, its
     /// outputs' refreshes and presentations, its programs and their init, its closing, its Xwayland, its
-    /// accessibility bus and calls, its clipboard's reads and writes, and the display's wakes in
+    /// accessibility and session buses and calls, its clipboard's reads and writes, and the display's wakes in
     /// which one of its clients had something. The others are Yuna's own parts: the signals,
     /// the test seams' waker, MCP's input and output, its encoders, its waiting calls and its
     /// captures' timers, the throttle every program shares, the hidden windows', the X11

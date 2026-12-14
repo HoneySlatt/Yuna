@@ -658,17 +658,13 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 
 ## Accessibility
 
-- AccessKit's programs, egui's among them, are not read: `accesskit_unix` 0.24 turns on only when
-  a session bus's `org.a11y.Status` says `IsEnabled`, and a program of Yuna's has no session bus
-  ([survey](survey.md#the-agents-toolbox)). Paid at Stage 2a, M2.18c (the buses), by a session
-  bus beside each seat's on which Yuna says that accessibility is on
-  ([ADR-0190](adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
-- Tested: GTK 4.24 on Wayland, Qt 6.12 on Wayland and on X11 at scale 1.5. Untested: Firefox,
-  Electron, Java. Other toolkits' coordinates are given as they count them, uncorrected, as run
-  at scale 1.5 ([survey](survey.md#the-agents-toolbox)): GTK 3 on X11 in X11 pixels, 1.5 times
-  Yuna's units; GTK 3 on Wayland and Chromium from their surface, a shadow or a resize border
-  included; Chromium's pages and egui in device pixels. Chromium's pages need
-  `--force-renderer-accessibility`. Paid at Stage 2a, M2.18d (the coordinates,
+- Tested: GTK 4.24 on Wayland, Qt 6.12 on Wayland and on X11 at scale 1.5; GTK 3.24 on Wayland
+  read, and egui 0.37 (AccessKit 0.24.1) read in a story run by hand, their rectangles not
+  checked. Untested: Firefox, Electron, Java. Other toolkits' coordinates are given as they count
+  them, uncorrected, as run at scale 1.5 ([survey](survey.md#the-agents-toolbox)): GTK 3 on X11
+  in X11 pixels, 1.5 times Yuna's units; GTK 3 on Wayland and Chromium from their surface, a
+  shadow or a resize border included; Chromium's pages and egui in device pixels. Chromium's
+  pages need `--force-renderer-accessibility`. Paid at Stage 2a, M2.18d (the coordinates,
   [ADR-0191](adr/0191-accessibilitys-rectangles-units-found-from-the-window-node-right-or-null.md)):
   until then, an agent clicks the wrong place in the owner's Brave and VS Code.
 - A node on a surface of its own, a GTK 4 popover or a menu in a window of its own, is placed as
@@ -682,9 +678,30 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 - Yuna's registry sets no application's `Id` and sends no `ChildrenChanged`: an assistive program
   other than Yuna on a seat's bus would not see applications come and go. Kept: no other assistive
   program runs on agents' buses.
-- The daemon wakes once, up to 5 s after a walk's last call, its timer of calls waiting for a
-  reply firing to find none ([measurements](measurements.md#m111-accessibility-at-rest-2026-11-18)).
-  Paid at Stage 2a, M2.18c (the buses), by buses with no reply timeout (ADR-0190).
+- egui's button is read only in a story run by hand (`an_egui_programs_button_is_read`,
+  `crates/yuna/tests/mcp.rs`): egui is no dependency of Yuna's, and the program is built apart,
+  named by `YUNA_HELLO_EGUI` and `YUNA_HELLO_EGUI_LIBS`. Paid at Stage 2a, M2.18d, with its CI
+  job (ADR-0192).
+- The rest budget is counted with GTK 3, GTK 4 and Qt on a seat's buses at each push, and with
+  egui by hand alone (`yuna_and_the_buses_rest_with_egui_on_them`), not with Chromium. egui's
+  AccessKit sends its tree's change signals with no listener asked: the accessibility daemon
+  wakes when an egui tree changes, though not once it is still
+  ([measurements](measurements.md#m218c--the-buses-at-rest-2026-12-14)). Paid at Stage 2a,
+  M2.18d, which runs Chromium and egui in CI (ADR-0192).
+- A program said not answering is asked nothing until a message comes from it, and nothing asks
+  it to send one: a program that answered every call but one whose reply was lost (refused by a
+  daemon whose queue to Yuna was full, say) stays not answering until it leaves the bus. No such
+  loss is seen; a way back would change ADR-0190 and goes to the owner. Checked at Stage 2a,
+  M2.18d, against Chromium's wide trees.
+- The rest budget is not counted while a program stopped by SIGSTOP still owes a walk's calls.
+  Yuna sets no timer for them (`flights.rs`), and dbus 1.16.4's sources say a daemon with no
+  reply timeout arms none while a call waits (`bus/expirelist.c:152-181`: nothing to expire, its
+  timer disarmed), but no story counts it. Paid at Stage 2a, M2.18d, whose rest story runs
+  Chromium and egui and adds a stopped program.
+- The wakes of a seat's session bus are named as the accessibility bus's in the rest audit
+  (`accessibility_bus`, `accessibility_daemon`, `accessibility_address`, `accessibility_start`,
+  `accessibility_log`): the two buses share their sources' names (`crate::rest::Source`). Kept:
+  both serve accessibility alone, and a wake names its seat.
 - A Flatpak program's connection is its D-Bus proxy's, whose process is not the program's: its
   nodes would get no window. Kept: no agent runs a Flatpak program.
 - The D-Bus code has property tests on random and broken messages, no fuzz target yet

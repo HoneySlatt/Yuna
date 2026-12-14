@@ -1,4 +1,4 @@
-//! The environment a program gets, and a seat's `dbus-daemon`.
+//! The environment a program gets, and a seat's `dbus-daemon`s.
 //!
 //! A program gets the few variables of Yuna's own that it needs to find itself, its libraries,
 //! its locale and its drivers ([`PROGRAM_VARIABLES`], and `yuna-process`'s shared ones), the
@@ -16,14 +16,17 @@
 //! XDG base folders in it, each one the agent did not give (`homes.rs`,
 //! [ADR-0105](../../../../../docs/adr/0105-an-agents-programs-on-a-throwaway-home.md)); then
 //! the accessibility variables, each one the agent did not give ([`add_accessibility_variables`]):
-//! with `accessibility: true`, its seat's accessibility bus and the switches that turn every
-//! toolkit's accessibility on ([`ACCESSIBILITY_VARIABLES`]); without, the two that keep GTK and
-//! the ATK bridge from looking for a bus ([`NO_ACCESSIBILITY_VARIABLES`]). A seat's
-//! `dbus-daemon` gets Yuna's kept variables alone ([`daemon_environment`]).
+//! with `accessibility: true`, its seat's two buses, the accessibility bus and the session bus,
+//! whose `DBUS_SESSION_BUS_ADDRESS` replaces the `disabled:` a `DISPLAY` set, and the switches
+//! that turn every toolkit's accessibility on ([`ACCESSIBILITY_VARIABLES`]); without, the two that
+//! keep GTK and the ATK bridge from looking for a bus ([`NO_ACCESSIBILITY_VARIABLES`]), and no
+//! session bus
+//! ([ADR-0190](../../../../../docs/adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
+//! Both of a seat's `dbus-daemon`s get Yuna's kept variables alone ([`daemon_environment`]).
 //!
 //! The functions that build an environment are given Yuna's variables rather than read them, so
 //! that the tests give them their own (`tests.rs`). Its neighbours: `mod.rs` starts each program
-//! with one; `../spawn.rs` starts a seat's bus with another.
+//! with one; `../spawn.rs` starts a seat's buses with another.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -57,12 +60,13 @@ pub const WRAPPED_VARIABLES: &str = "YUNA_WRAPPED_VARIABLES";
 /// variable [`WRAPPED_VARIABLES`] names, when the caller had one: a program gets it back.
 pub const CALLER_PREFIX: &str = "YUNA_CALLER_";
 
-/// The variables a program started with `accessibility: true` gets, beside
-/// `AT_SPI_BUS_ADDRESS`, its seat's bus: GTK 4 and AccessKit find the bus through the address
-/// alone; Qt turns on with it, `QT_LINUX_ACCESSIBILITY_ALWAYS_ON` past it; the ATK bridge of
-/// GTK 3, Firefox, Chromium and Electron, which ask whether accessibility is on, read
-/// `GNOME_ACCESSIBILITY` and `ACCESSIBILITY_ENABLED`. Chromium and Electron also need
-/// `--force-renderer-accessibility` in their command for a page's own tree.
+/// The variables a program started with `accessibility: true` gets, beside its seat's two buses
+/// ([`BUS_VARIABLE`], `DBUS_SESSION_BUS_ADDRESS`): GTK 4 finds the accessibility bus through its
+/// address alone; AccessKit once its session bus says accessibility is on; Qt turns on with the
+/// address, `QT_LINUX_ACCESSIBILITY_ALWAYS_ON` past it; the ATK bridge of GTK 3, Firefox,
+/// Chromium and Electron, which ask whether accessibility is on, read `GNOME_ACCESSIBILITY` and
+/// `ACCESSIBILITY_ENABLED`. Chromium and Electron also need `--force-renderer-accessibility` in
+/// their command for a page's own tree.
 pub const ACCESSIBILITY_VARIABLES: &[(&str, &str)] = &[
     ("GNOME_ACCESSIBILITY", "1"),
     ("ACCESSIBILITY_ENABLED", "1"),
@@ -71,6 +75,20 @@ pub const ACCESSIBILITY_VARIABLES: &[(&str, &str)] = &[
 
 /// The variable that names an accessibility bus.
 pub const BUS_VARIABLE: &str = "AT_SPI_BUS_ADDRESS";
+
+/// The variable that names a session bus: a program started with accessibility gets its seat's,
+/// on which Yuna says that accessibility is on; another gets none, or `disabled:` with a
+/// `DISPLAY`.
+pub const SESSION_BUS_VARIABLE: &str = "DBUS_SESSION_BUS_ADDRESS";
+
+/// The addresses of a seat's two buses, which a program started with accessibility gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatBuses {
+    /// The accessibility bus, as [`BUS_VARIABLE`].
+    pub accessibility: String,
+    /// The session bus, as [`SESSION_BUS_VARIABLE`].
+    pub session: String,
+}
 
 /// The variables a program started without accessibility gets, so that no toolkit even looks
 /// for a bus: the ATK bridge's switch and GTK 4's.
@@ -99,8 +117,10 @@ pub fn program_environment(
         environment.insert("XAUTHORITY".into(), x11.xauthority.clone().into());
         // Without a bus's address and with a DISPLAY, D-Bus's library launches a bus of its own
         // through X11 (`dbus-launch --autolaunch`), the machine's, which stays connected to the
-        // seat's Xwayland and keeps it from ever stopping. `disabled:` says there is no bus.
-        environment.insert("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into());
+        // seat's Xwayland and keeps it from ever stopping. `disabled:` says there is no bus; a
+        // program started with accessibility gets its seat's session bus instead
+        // (`add_accessibility_variables`).
+        environment.insert(SESSION_BUS_VARIABLE.into(), "disabled:".into());
     }
     for (name, value) in added {
         environment.insert(name.into(), value.into());
@@ -110,12 +130,12 @@ pub fn program_environment(
 }
 
 /// Adds a program's accessibility variables to its `environment`, each but those the agent's
-/// `added` give: with `bus`, its seat's accessibility bus's address, those that point every
-/// toolkit at it and turn it on; without, those that keep GTK and the ATK bridge from looking for
-/// one.
+/// `added` give: with `buses`, its seat's two buses' addresses, the session bus's over the
+/// `disabled:` a `DISPLAY` set, and those that point every toolkit at them and turn it on;
+/// without, those that keep GTK and the ATK bridge from looking for a bus, and no session bus.
 pub fn add_accessibility_variables(
     environment: &mut BTreeMap<OsString, OsString>,
-    bus: Option<&str>,
+    buses: Option<&SeatBuses>,
     added: &BTreeMap<String, String>,
 ) {
     let mut add = |name: &str, value: &str| {
@@ -123,9 +143,10 @@ pub fn add_accessibility_variables(
             environment.insert(name.into(), value.into());
         }
     };
-    match bus {
-        Some(address) => {
-            add(BUS_VARIABLE, address);
+    match buses {
+        Some(buses) => {
+            add(BUS_VARIABLE, &buses.accessibility);
+            add(SESSION_BUS_VARIABLE, &buses.session);
             for (name, value) in ACCESSIBILITY_VARIABLES {
                 add(name, value);
             }
@@ -138,14 +159,15 @@ pub fn add_accessibility_variables(
     }
 }
 
-/// The environment of a seat's `dbus-daemon`: Yuna's kept variables, no session bus, and its
-/// seat's `YUNA_SEAT`; Yuna ends the daemon through its pidfd, never by this variable.
+/// The environment of a seat's `dbus-daemon`s, the accessibility bus's and the session bus's:
+/// Yuna's kept variables, no session bus of their own, and their seat's `YUNA_SEAT`; Yuna ends
+/// each daemon through its pidfd, never by this variable.
 pub fn daemon_environment(
     inherited: impl Iterator<Item = (OsString, OsString)>,
     seat: SeatId,
 ) -> BTreeMap<OsString, OsString> {
     let mut environment = kept_environment(inherited);
-    environment.insert("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into());
+    environment.insert(SESSION_BUS_VARIABLE.into(), "disabled:".into());
     environment.insert(SEAT_VARIABLE.into(), seat.0.to_string().into());
     environment
 }

@@ -66,8 +66,8 @@
 //!
 //! What they share: the protocol in `protocol.rs`, the framing in `crate::ipc::lines`, which the
 //! IPC socket shares, the tools' schemas, arguments and results in `tools/`, the programs in
-//! `programs/`, the seats' events in `events.rs`, a capture's PNG in `image.rs`, the
-//! accessibility buses in `accessibility/`.
+//! `programs/`, the seats' events in `events.rs`, a capture's PNG in `image.rs`, each seat's
+//! accessibility bus and session bus in `accessibility/`.
 
 mod accessibility;
 mod captures;
@@ -251,9 +251,10 @@ pub struct Server {
     input_calls: u64,
     /// Whether the timer that ends the programs' throttle is armed.
     throttle_armed: bool,
-    /// The seats' accessibility buses and the `accessibility` calls in flight.
+    /// The seats' two buses, the accessibility bus and the session bus, and the `accessibility`
+    /// calls in flight.
     accessibility: Accessibility,
-    /// The programs waiting for their seat's accessibility bus, in the order they were asked.
+    /// The programs waiting for their seat's two buses, in the order they were asked.
     spawn_waits: Vec<SpawnWait>,
     /// Why the server stops, once it does.
     stopping: Option<Stop>,
@@ -805,7 +806,7 @@ impl Server {
                     "keyboard" => self.keyboard(arguments),
                     "spawn" => match self.spawn(&id, revision, arguments) {
                         Some(result) => result,
-                        // It waits for its seat's accessibility bus, and is answered later.
+                        // It waits for its seat's two buses, and is answered later.
                         None => return,
                     },
                     "accessibility" => match self.accessibility_call(&id, revision, arguments) {

@@ -46,8 +46,8 @@ use crate::mcp::protocol::Revision;
 /// program's tree, that tree is one of the 64 that run at once for every seat together
 /// ([`MAX_RUNNING`](crate::mcp::MAX_RUNNING)): 64 closings, 4,216,448 bytes with ids of 7
 /// digits, wait for trees at most. One that waits for processes no program holds, or for its
-/// seat's accessibility daemon alone, holds no tree: those are bounded by the seats an agent
-/// closes within those 3 s.
+/// seat's two bus daemons alone, holds no tree: those are bounded by the seats an agent closes
+/// within those 3 s.
 pub const MAX_PROMISED: usize = 32 << 20;
 
 /// The widest number serde_json writes for an `f64`: 24 bytes, a sign, 17 significant digits, a
@@ -161,7 +161,7 @@ pub fn clipboard_reservation(id: &Value, mime_types: &[String], max_bytes: usize
     answer.max(past_reservation_size()) + json_length(id)
 }
 
-/// What a `spawn start` that waits for its seat's accessibility bus reserves for request `id`:
+/// What a `spawn start` that waits for its seat's buses reserves for request `id`:
 /// the envelope, the id, and a program's description at its widest ([`widest_program`]),
 /// 57,766 bytes: its command cut at [`MAX_COMMAND_BYTES`], one argument of control characters at
 /// 7 bytes each, 28,671; its log's path of [`PATH_MAX`] control characters, 28,676; its other

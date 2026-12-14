@@ -21,7 +21,7 @@ limits are in its code's documentation, linked from here; why each decision was 
   [clock](#time-and-deadlines) and drawn by Smithay's GLES renderer, on Mesa's llvmpipe or, with
   `--gpu`, on the GPU's render node.
 - **[The MCP server](#the-mcp-server)** around the compositor, for agents: seats, programs,
-  input, captures, events, the clipboard and each seat's [accessibility bus](#accessibility).
+  input, captures, events, the clipboard and each seat's [accessibility buses](#accessibility).
   **[The program](#the-program)**, `yuna`, runs `yuna --headless` or `yuna mcp`.
 - **[The rivals' bench](#the-rivals-bench)**, `yuna-bench`, apart: it measures every compositor,
   Yuna included, from outside; beside it, **[the parity script](#the-parity-script)** compares
@@ -56,7 +56,7 @@ limits are in its code's documentation, linked from here; why each decision was 
 - Each seat owns its branch of the layout, its focus, its selections, its outputs, its socket and
   its X display. Nothing one seat does reaches another's focus or input.
 - The MCP `Server` owns the `Compositor`, the agents' programs, their logs, folder and homes, each
-  seat's log of events and each seat's accessibility bus.
+  seat's log of events and each seat's accessibility buses.
 - In `yuna --headless`, the IPC socket's `Server` ([`ipc/server.rs`](../crates/yuna/src/ipc/server.rs))
   owns its socket, its connections and its seat's log of events; the program holds it beside the
   `Compositor`, which it reaches between rounds through the `Compositor`'s interface
@@ -114,8 +114,9 @@ One Cargo workspace; its crates live in `crates/`.
   MCP; `png` for captures; `tracing` for the logs. Its tests and measuring examples add proptest,
   the Wayland client crates, and `yuna-bench`'s readers of `/proc` and the DRM statistics.
 - At run time Yuna needs libxkbcommon, linked; libglvnd's EGL and Mesa, loaded; Xwayland, found
-  on `PATH`; and `dbus-daemon` for the accessibility buses, named by `YUNA_DBUS_DAEMON`, else
-  found on `PATH`. The development shell and Yuna's package give all four (`flake.nix`).
+  on `PATH`; and `dbus-daemon` for the seats' accessibility and session buses, named by
+  `YUNA_DBUS_DAEMON`, else found on `PATH`. The development shell and Yuna's package give all
+  four (`flake.nix`).
 - The rules: `yuna-types`, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion` and `yuna-surfaces` hold no
   Wayland or Smithay object;
   `yuna-types` depends on nothing; no crate re-exports another's types: each names the crate
@@ -265,7 +266,7 @@ wires the crate behind a switch.
 | [`canary.rs`](../crates/yuna/src/canary.rs) | the parity script's canaries, costs injected only with the `parity-canary` feature, which no shipped build has |
 | [`tasks.rs`](../crates/yuna/src/tasks.rs) | the table of tasks and the one spawner of Yuna's threads, with their bounded joins |
 | [`xwayland/`](../crates/yuna/src/xwayland/mod.rs) | each seat's X display, its Xwayland and its X11 window manager |
-| [`dbus/`](../crates/yuna/src/dbus/mod.rs) | Yuna's own D-Bus client, for the accessibility buses |
+| [`dbus/`](../crates/yuna/src/dbus/mod.rs) | Yuna's own D-Bus client, for the seats' accessibility and session buses |
 | [`mcp/`](../crates/yuna/src/mcp/mod.rs) | the MCP server |
 | [`ipc/`](../crates/yuna/src/ipc/mod.rs) | the IPC socket: its JSON shapes, which MCP shares, the JSON lines' framing, which MCP shares too, and its server |
 | [`main.rs`](../crates/yuna/src/main.rs), `fatal.rs`, `msg.rs` | the program alone: its command line, its signals, its fatal path, and `yuna msg`, the IPC socket's client; its logs start through the library's `start_logging`, which WLCS's module shares |
@@ -887,7 +888,7 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   read in `mcp/tools/arguments.rs`, and the results made in `mcp/tools/results.rs` and the tool's
   own module.
 - **Calls that wait**, `windows`, `events`, `rest`, `clipboard get`, `accessibility` and a
-  `spawn` waiting for its seat's bus, are answered from a later round or when their time is up,
+  `spawn` waiting for its seat's buses, are answered from a later round or when their time is up,
   on real time, `MAX_WAIT` at most. `MAX_WAITING_CALLS` wait at once. Each reserves, at its
   start, its answer's worst size in bytes, kept in its own record; a call whose reservation would
   take what the calls waiting and the answers held reserve past `MAX_PROMISED` (32 MiB) is
@@ -947,10 +948,10 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
 - **Closing a seat** (`seat close`, [`mcp/seats.rs`](../crates/yuna/src/mcp/seats.rs)). The
   compositor removes the seat at once ([Seats and input](#seats-and-input)) and the calls waiting
   on it fail. Then every process of the seat's init gets SIGTERM and SIGCONT through it (in
-  namespace mode `kill(-1)` from the namespace's pid 1), and the seat's accessibility daemon
-  through its pidfd; `END_GRACE` later, the init is killed, which in namespace mode ends the
-  whole namespace, and the daemon too. The call is answered once the programs' trees, the
-  processes left under no program, and the daemon have ended, `KILL_WAIT` after SIGKILL at most,
+  namespace mode `kill(-1)` from the namespace's pid 1), and the seat's two bus daemons
+  through their pidfds; `END_GRACE` later, the init is killed, which in namespace mode ends the
+  whole namespace, and the daemons too. The call is answered once the programs' trees, the
+  processes left under no program, and the daemons have ended, `KILL_WAIT` after SIGKILL at most,
   with the processes it found, as Yuna sees them; the seat's home goes. A process belongs to a seat by its init alone: `YUNA_SEAT`
   is given to each program and never read back.
 - **Bounds.** A line over `MAX_LINE` ends the connection, in the framing the IPC socket shares
@@ -976,27 +977,38 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
 
 ### Accessibility
 
-Each agent's seat may have an accessibility bus of its own, on which Yuna is the AT-SPI registry
-and the one reader ([ADR-0094](adr/0094-the-accessibility-tree-yuna-as-the-registry-of-each-seats-bus.md)).
+Each agent's seat may have two buses of its own, each a `dbus-daemon`: the accessibility bus, on
+which Yuna is the AT-SPI registry and the one reader, and a session bus given only to the programs
+started with accessibility, on which Yuna owns `org.a11y.Bus` and says that accessibility is on
+([ADR-0190](adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
 An agent reads the trees of the programs it started with `accessibility: true` through the
 `accessibility` tool. [`mcp/accessibility/mod.rs`](../crates/yuna/src/mcp/accessibility/mod.rs)
-gives the call and its bounds; `bus.rs` the bus's start; `registry.rs` the registry's answers;
-`reader.rs` a walk, bounded in what it keeps of each reply;
+gives the call and its bounds; `bus.rs` the buses' start; `registry.rs` the registry's answers;
+`session.rs` the session bus's; `reader.rs` a walk, bounded in what it keeps of each reply;
+`flights.rs` the walks' calls waiting, and what a program that does not answer owes;
 [`dbus/`](../crates/yuna/src/dbus/mod.rs) Yuna's own D-Bus client.
 
-- The seat's first `spawn` with `accessibility: true` starts `dbus-daemon`, never before. Yuna
-  connects to it and owns `org.a11y.atspi.Registry`; then the program starts with the bus's
-  address.
-- A call walks the trees of the applications on its seat's bus, its calls pipelined. Each
-  application has a deadline (`APP_DEADLINE`), so that one that does not answer never holds the
-  others. A node's rectangle is in the units `pointer` takes.
+- The seat's first `spawn` with `accessibility: true` starts both daemons, never before, once both
+  sockets' paths are checked; a bus a failed start began is ended. Yuna owns
+  `org.a11y.atspi.Registry` on one and `org.a11y.Bus` on the other; then the program starts with
+  both addresses, `AT_SPI_BUS_ADDRESS` and `DBUS_SESSION_BUS_ADDRESS`.
+- A call walks the trees of the applications on its seat's accessibility bus, its calls
+  pipelined. Each application has a deadline (`APP_DEADLINE`), so that one that does not answer
+  never holds the others. A node's rectangle is in the units `pointer` takes.
+- Neither bus has a reply timeout. A walk's calls still waiting when it ends become stuck calls
+  of their application; one application has 32 calls waiting at most, every walk's and its stuck
+  ones together. An application with a stuck call past its deadline, and nothing heard from it
+  since, is not answering: a walk asks it nothing and says so. A reply is taken only from the
+  connection its call went to, or from the bus.
 - Yuna's D-Bus client refuses bad input from the bus with an error, never a panic, and refuses to
   send a message the bus would disconnect it for, such as a name a program gave that breaks the
   specification's rules.
-- A bus whose daemon ends is forgotten and its socket removed; the next such `spawn` starts
-  another. The daemon is one of its seat's processes, ended with the seat.
-- At rest, nothing runs: no timer and no call
-  ([measured](measurements.md#m111-accessibility-at-rest-2026-11-18)).
+- Each bus is watched on its own. An accessibility bus whose daemon ends is forgotten, its socket
+  removed, and started again on demand while the session bus stays, so that GLib's programs,
+  which end with their session bus, run on. A session bus that ends takes them with it. Both
+  daemons are their seat's processes, ended with the seat.
+- At rest, nothing runs in Yuna or either daemon
+  ([measured](measurements.md#m218c--the-buses-at-rest-2026-12-14)).
 
 ## The IPC socket
 

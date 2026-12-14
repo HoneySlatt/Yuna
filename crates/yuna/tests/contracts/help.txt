@@ -83,7 +83,7 @@ Environment:
                      mcp, where dbus-daemon is looked for too, unless YUNA_DBUS_DAEMON names
                      one.
   YUNA_DBUS_DAEMON   With mcp: the absolute path of the dbus-daemon that runs each seat's
-                     accessibility bus, rather than the first on PATH.
+                     accessibility and session buses, rather than the first on PATH.
   YUNA_LOG           What is logged: error, warn, info (the default), debug or trace.
   TMPDIR             With mcp: the folder of its agents' throwaway homes, /tmp if unset.
   YUNA_SOCKET        With msg: the path of the IPC socket to ask, as --headless printed it.

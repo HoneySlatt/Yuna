@@ -7,7 +7,7 @@
 //! the clock moves to its output's refresh. A `rest` call with `wait_ms` counts what wakes Yuna
 //! until its time is up, its own timer left out (`crate::rest`). At most [`MAX_WAITING_CALLS`]
 //! calls wait at once: `windows`, `events`, `rest`, `clipboard get`, `spawn` waiting for its
-//! seat's accessibility bus and `accessibility` together.
+//! seat's buses and `accessibility` together.
 //!
 //! Each call that may wait, those and `capture`, and a seat's closing that answers, reserves its
 //! answer's worst line when it starts, and keeps it in its own record until it is answered or
@@ -476,7 +476,7 @@ impl Server {
     }
 
     /// The calls waiting, `windows`', `events`', `clipboard get`'s, the `spawn` starts waiting
-    /// for their seat's accessibility bus, `accessibility`'s and `rest`'s together, which
+    /// for their seat's buses, `accessibility`'s and `rest`'s together, which
     /// [`MAX_WAITING_CALLS`] bounds.
     pub(super) fn waiting_calls(&self) -> usize {
         self.waits.len()
@@ -688,7 +688,7 @@ impl Server {
 
     /// Answers the `windows`, `events`, `rest`, `capture`, `clipboard`, `accessibility` calls and
     /// the `spawn` starts waiting for its bus that wait on `seat`, which closed, and forgets its
-    /// captures, its events and its accessibility bus: a stale handle fails plainly
+    /// captures, its events and its accessibility and session buses: a stale handle fails plainly
     /// ([ADR-0078](../../../../docs/adr/0078-agents-seats-in-one-yuna-frozen-until-stage-2s-core.md)).
     pub(super) fn fail_waits_of(&mut self, seat: SeatId) {
         self.recent_captures.remove(&seat);

@@ -202,10 +202,13 @@ pub fn definitions() -> Value {
                 Wayland socket's buffer fills, Yuna closes its connection, and events tells \
                 client_left with reason closed. Logs go when the seat closes. \
                 With accessibility, it joins its seat's accessibility bus, which the first such \
-                program starts, and the accessibility tool reads its tree: GTK, Qt and the ATK \
-                bridge's toolkits turn their accessibility on; Chromium and Electron also need \
-                --force-renderer-accessibility in their command for a page's own content. \
-                Without it, a program runs with its toolkit's accessibility off.",
+                program starts, and the accessibility tool reads its tree: GTK, Qt, AccessKit \
+                (egui) and the ATK bridge's toolkits turn their accessibility on; Chromium and \
+                Electron also need --force-renderer-accessibility in their command for a page's \
+                own content. It also gets its seat's own session bus, DBUS_SESSION_BUS_ADDRESS, \
+                unless env gives one: a GApplication is then unique on its seat, a second \
+                instance handing over to the first and exiting. Without accessibility, a program \
+                runs with its toolkit's accessibility off and has no session bus.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -219,7 +222,8 @@ pub fn definitions() -> Value {
                     "cwd": { "type": "string", "description": "start: its working folder" },
                     "accessibility": { "type": "boolean",
                         "description": "start: on its seat's accessibility bus, its tree read \
-                            by the accessibility tool; false by default" },
+                            by the accessibility tool, with its seat's session bus; false by \
+                            default" },
                     "program": { "type": "integer",
                         "description": "stop, log, freeze, thaw, slow: the program's id" },
                     "force": { "type": "boolean",
@@ -432,9 +436,11 @@ pub fn definitions() -> Value {
                 pid limit the walk to that program's tree. A walk visits max_nodes nodes at \
                 most, 10000 by default, and gives 256 nodes at most, more true past them; each \
                 program has 3 s to answer, and one that does not is told so in apps, never \
-                holding the others. A reply gives apps first, then nodes, and stops before the \
-                program or the node that would take it past 1 MiB, more true then, and \
-                left_out_apps the programs left out of apps, when some are. With wait_ms, waits up to that long for a node that matches, \
+                holding the others; while it still owes those replies and sends nothing, later \
+                calls do not ask it again and tell it not answering. A reply gives apps first, \
+                then nodes, and stops before the program or the node that would take it past \
+                1 MiB, more true then, and left_out_apps the programs left out of apps, when \
+                some are. With wait_ms, waits up to that long for a node that matches, \
                 walking again as the programs change. A program started without accessibility \
                 is not on the bus.",
             "inputSchema": {
@@ -678,7 +684,8 @@ pub fn definitions() -> Value {
                 in that order, before the entry that would take the reply past 1 MiB, \
                 left_out_programs, left_out_clients and left_out_x11_clients then counting \
                 those left out. With seat, only that seat's clients, \
-                programs, sockets, outputs' refreshes, Xwayland, accessibility bus and \
+                programs, sockets, outputs' refreshes, Xwayland, accessibility and session buses (counted \
+                together as accessibility_*) and \
                 clipboard reads and writes, beside Yuna's own parts: \
                 signals, a test seam's waker, MCP's input and output, encoders, waiting calls, \
                 captures' timers, \

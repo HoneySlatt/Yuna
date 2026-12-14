@@ -5,7 +5,8 @@
 //! The protocol's exchanges are tested in the test's own process (`tests/headless/mcp.rs`);
 //! here, what needs a process of its own: the programs' environment, their logs, a whole tree of
 //! processes ended when Yuna stops, and the accessibility trees of GTK 4 and Qt programs on their
-//! seat's accessibility bus, which `yuna mcp` starts and serves as the AT-SPI registry.
+//! seat's accessibility bus, which `yuna mcp` starts and serves as the AT-SPI registry, beside
+//! the seat's session bus, on which it says that accessibility is on.
 
 #![allow(
     clippy::disallowed_methods,
@@ -1648,16 +1649,18 @@ fn a_seats_closing_is_never_refused_and_counts_among_what_is_reserved() {
 }
 
 /// The environment a test's real application gets, through `spawn`'s `env`: the tests' pinned
-/// one, GTK's cursor that never blinks and animations off, and `extra` over it.
+/// one, GTK 4's and GTK 3's cursor that never blinks and animations off, and `extra` over it.
 fn pinned_environment(yuna: &Yuna, extra: &[(&str, String)]) -> BTreeMap<String, String> {
     let home = yuna.folder.join("home");
-    let settings = home.join("config/gtk-4.0");
-    fs::create_dir_all(&settings).expect("GTK's settings folder");
-    fs::write(
-        settings.join("settings.ini"),
-        "[Settings]\ngtk-cursor-blink=false\ngtk-enable-animations=false\n",
-    )
-    .expect("GTK's settings");
+    for version in ["gtk-4.0", "gtk-3.0"] {
+        let settings = home.join("config").join(version);
+        fs::create_dir_all(&settings).expect("GTK's settings folder");
+        fs::write(
+            settings.join("settings.ini"),
+            "[Settings]\ngtk-cursor-blink=false\ngtk-enable-animations=false\n",
+        )
+        .expect("GTK's settings");
+    }
     let mut env: BTreeMap<String, String> = application_environment(&home)
         .into_iter()
         .map(|(name, value)| (name.to_owned(), value.to_string_lossy().into_owned()))
@@ -1751,7 +1754,7 @@ fn first_node_centre(found: &Value, what: &str) -> (Value, f64, f64) {
     (node, x + width / 2.0, y + height / 2.0)
 }
 
-/// The `dbus-daemon` processes whose parent is `yuna`: its seats' accessibility buses.
+/// The `dbus-daemon` processes whose parent is `yuna`: its seats' buses, two a seat.
 fn daemons_of(yuna: i32) -> Vec<i32> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
@@ -1764,6 +1767,16 @@ fn daemons_of(yuna: i32) -> Vec<i32> {
             (name.trim() == "dbus-daemon" && parent_of(pid) == Some(yuna)).then_some(pid)
         })
         .collect()
+}
+
+/// The `dbus-daemon` of seat `seat`'s bus whose folder is `seat-<seat>.<suffix>`, `a11y` or
+/// `session`, among `yuna`'s children, as its command line names its configuration.
+fn bus_daemon(yuna: i32, seat: u64, suffix: &str) -> Option<i32> {
+    let configuration = format!("seat-{seat}.{suffix}/bus.conf");
+    daemons_of(yuna).into_iter().find(|pid| {
+        fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|command| String::from_utf8_lossy(&command).contains(&configuration))
+    })
 }
 
 /// A variable program `log` printed as `name=value` with `env`, or none once it printed its
@@ -2355,12 +2368,14 @@ fn a_live_yunas_folders_hold_their_own_locks() {
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
 
-/// A seat's bus starts with its first program started with accessibility, never before; a
+/// A seat's two buses start with its first program started with accessibility, never before; a
 /// program started without gets the variables that keep its toolkit from looking for one, and
-/// the tool says plainly there is none; with no application on it, a call answers at once; each
-/// seat's programs get their own seat's bus alone.
-/// The daemon killed, Yuna and the seat go on, its socket is removed, and the next program with
-/// accessibility starts another; the seat closed, its daemon is ended among its processes.
+/// no session bus, and the tool says plainly there is none; one started with gets both buses'
+/// addresses; with no application on the bus, a call answers at once; each seat's programs get
+/// their own seat's buses alone.
+/// The accessibility daemon killed, Yuna, the seat and its session bus go on, its socket is
+/// removed, and the next program with accessibility starts another; the seat closed, both its
+/// daemons are ended among its processes.
 #[test]
 fn a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat() {
     let mut yuna = Yuna::start("a11y-bus");
@@ -2378,15 +2393,19 @@ fn a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat() {
         Some("none")
     );
     assert_eq!(printed_variable(&plain_log, "AT_SPI_BUS_ADDRESS"), None);
+    // No session bus: `disabled:` beside its seat's X display, nothing without one.
+    let plain_session = printed_variable(&plain_log, "DBUS_SESSION_BUS_ADDRESS");
+    let no_session = printed_variable(&plain_log, "DISPLAY").map(|_| "disabled:".to_owned());
+    assert_eq!(plain_session, no_session);
     assert!(
         daemons_of(yuna_pid).is_empty(),
         "a bus before any accessible program"
     );
-    let folder = yuna
-        .runtime_dir()
-        .join(format!("yuna-mcp-{yuna_pid}"))
-        .join("seat-2.a11y");
+    let programs_folder = yuna.runtime_dir().join(format!("yuna-mcp-{yuna_pid}"));
+    let folder = programs_folder.join("seat-2.a11y");
+    let session_folder = programs_folder.join("seat-2.session");
     assert!(!folder.exists(), "{}", folder.display());
+    assert!(!session_folder.exists(), "{}", session_folder.display());
     let none = yuna.call("accessibility", json!({"seat": SEAT}));
     assert_eq!(none["isError"], json!(true), "{none}");
     assert!(
@@ -2403,6 +2422,12 @@ fn a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat() {
         address,
         format!("unix:path={}", folder.join("bus").display())
     );
+    let session_address =
+        printed_variable(&log, "DBUS_SESSION_BUS_ADDRESS").expect("its seat's session bus");
+    assert_eq!(
+        session_address,
+        format!("unix:path={}", session_folder.join("bus").display())
+    );
     for (name, value) in yuna::mcp::ACCESSIBILITY_VARIABLES {
         assert_eq!(
             printed_variable(&log, name).as_deref(),
@@ -2412,8 +2437,11 @@ fn a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat() {
     }
     assert_eq!(printed_variable(&log, "NO_AT_BRIDGE"), None);
     let first = daemons_of(yuna_pid);
-    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first.len(), 2, "{first:?}");
+    let first_accessibility = bus_daemon(yuna_pid, SEAT, "a11y").expect("the accessibility bus");
+    let session_daemon = bus_daemon(yuna_pid, SEAT, "session").expect("the session bus");
     assert!(folder.join("bus").exists());
+    assert!(session_folder.join("bus").exists());
     // An empty name, which would match every node, is refused.
     let empty_name = yuna.call("accessibility", json!({"seat": SEAT, "name": ""}));
     assert_eq!(empty_name["isError"], json!(true), "{empty_name}");
@@ -2431,7 +2459,7 @@ fn a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat() {
         "{empty}"
     );
 
-    // Another seat's programs get its own bus, never seat 2's.
+    // Another seat's programs get its own buses, never seat 2's.
     let other = yuna.call("seat", json!({"action": "create"}));
     let other = other["json"]["seat"].as_u64().expect("a seat");
     let neighbour = yuna.start_program(other, &print, &env, true);
@@ -2442,74 +2470,205 @@ fn a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat() {
         neighbour_address.ends_with(&format!("seat-{other}.a11y/bus")),
         "{neighbour_address}"
     );
+    let neighbour_session =
+        printed_variable(&neighbour_log, "DBUS_SESSION_BUS_ADDRESS").expect("a session bus");
+    assert!(
+        neighbour_session.ends_with(&format!("seat-{other}.session/bus")),
+        "{neighbour_session}"
+    );
     let neighbour_plain = yuna.start_program(other, &print, &env, false);
     let neighbour_plain_log = PathBuf::from(neighbour_plain["log"].as_str().expect("a log"));
     assert_eq!(
         printed_variable(&neighbour_plain_log, "AT_SPI_BUS_ADDRESS"),
         None
     );
+    let neighbour_plain_text = fs::read_to_string(&neighbour_plain_log).unwrap_or_default();
     assert!(
-        !fs::read_to_string(&neighbour_plain_log)
-            .unwrap_or_default()
-            .contains("seat-2.a11y"),
-        "seat 2's bus reached seat {other}'s program"
+        !neighbour_plain_text.contains("seat-2.a11y")
+            && !neighbour_plain_text.contains("seat-2.session"),
+        "seat 2's buses reached seat {other}'s program"
     );
-    assert_eq!(daemons_of(yuna_pid).len(), 2);
+    assert_eq!(daemons_of(yuna_pid).len(), 4);
 
-    // The daemon killed: the seat goes on, its socket goes, and the next program starts another.
-    kill_process(Pid::from_raw(first[0]).expect("a pid"), Signal::KILL).expect("SIGKILL is sent");
+    // The accessibility daemon killed: the seat and its session bus go on, its socket goes, and
+    // the next program starts another, at the same address.
+    kill_process(
+        Pid::from_raw(first_accessibility).expect("a pid"),
+        Signal::KILL,
+    )
+    .expect("SIGKILL is sent");
     wait_for("the dead bus's socket removed", || {
         (!folder.join("bus").exists()).then_some(())
     });
     let listed = yuna.call("seat", json!({"action": "list"}));
     assert_eq!(listed["json"]["seats"][0]["seat"], json!(SEAT), "{listed}");
+    assert_eq!(bus_daemon(yuna_pid, SEAT, "session"), Some(session_daemon));
     let again = yuna.start_program(SEAT, &print, &env, true);
     let again_log = PathBuf::from(again["log"].as_str().expect("a log"));
     assert_eq!(
         printed_variable(&again_log, "AT_SPI_BUS_ADDRESS"),
         Some(address)
     );
-    let second = wait_for("the new bus", || {
-        let daemons: Vec<i32> = daemons_of(yuna_pid)
-            .into_iter()
-            .filter(|pid| *pid != first[0])
-            .collect();
-        (daemons.len() == 2).then_some(daemons)
+    assert_eq!(
+        printed_variable(&again_log, "DBUS_SESSION_BUS_ADDRESS"),
+        Some(session_address)
+    );
+    let second_accessibility = wait_for("the new bus", || {
+        bus_daemon(yuna_pid, SEAT, "a11y").filter(|pid| *pid != first_accessibility)
     });
+    assert_eq!(bus_daemon(yuna_pid, SEAT, "session"), Some(session_daemon));
+    assert_eq!(daemons_of(yuna_pid).len(), 4);
     assert!(folder.join("bus").exists());
 
-    // The seat closed, its daemon is ended among its processes; the other seat's runs on.
+    // The seat closed, both its daemons are ended among its processes; the other seat's run on.
+    let others = [
+        bus_daemon(yuna_pid, other, "a11y").expect("the other seat's accessibility bus"),
+        bus_daemon(yuna_pid, other, "session").expect("the other seat's session bus"),
+    ];
     let closed = yuna.call("seat", json!({"action": "close", "seat": SEAT}));
     let ended = closed["json"]["ended"].clone();
-    let seat_daemon = second
-        .iter()
-        .copied()
-        .find(|pid| {
+    for daemon in [second_accessibility, session_daemon] {
+        assert!(
             ended
                 .as_array()
-                .is_some_and(|ended| ended.contains(&json!(pid)))
-        })
-        .unwrap_or_else(|| panic!("no daemon among {ended}: {second:?}"));
-    assert!(!alive(seat_daemon));
+                .is_some_and(|ended| ended.contains(&json!(daemon))),
+            "no daemon {daemon} among {ended}"
+        );
+        assert!(!alive(daemon));
+    }
     assert!(!folder.exists(), "{}", folder.display());
-    assert_eq!(daemons_of(yuna_pid).len(), 1);
-    // The other seat's daemon ends with Yuna: by its pid, since one that outlived Yuna would
+    assert!(!session_folder.exists(), "{}", session_folder.display());
+    assert_eq!(daemons_of(yuna_pid).len(), 2);
+    // The other seat's daemons end with Yuna: by their pids, since one that outlived Yuna would
     // have another parent.
-    let other_daemon = second
-        .iter()
-        .copied()
-        .find(|pid| *pid != seat_daemon)
-        .expect("the other seat's daemon");
-    assert!(alive(other_daemon));
+    for daemon in others {
+        assert!(alive(daemon));
+    }
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
-    wait_for("the other seat's daemon's end", || {
-        (!alive(other_daemon)).then_some(())
+    wait_for("the other seat's daemons' end", || {
+        others.iter().all(|daemon| !alive(*daemon)).then_some(())
     });
 }
 
+/// A program started with accessibility asks its seat's session bus, with `dbus-send`, whether
+/// accessibility is on and where the accessibility bus is: `true`, and the address it was given.
+/// One started without has no session bus: the same questions fail.
+#[test]
+fn a_program_asks_its_session_bus_whether_accessibility_is_on() {
+    let mut yuna = Yuna::start("a11y-session");
+    let env = pinned_environment(&yuna, &[]);
+    let sh = in_path("sh").display().to_string();
+    let ask = "env; \
+        dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus \
+          org.freedesktop.DBus.Properties.Get string:org.a11y.Status string:IsEnabled; \
+        echo enabled_status=$?; \
+        dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus \
+          org.a11y.Bus.GetAddress; \
+        echo address_status=$?; \
+        sleep 600";
+    let asked = |yuna: &mut Yuna, accessibility: bool| -> (String, String) {
+        let program = yuna.start_program(SEAT, &[&sh, "-c", ask], &env, accessibility);
+        let log = PathBuf::from(program["log"].as_str().expect("a log"));
+        let output = wait_for("the questions' answers", || {
+            let output = fs::read_to_string(&log).ok()?;
+            output.contains("address_status=").then_some(output)
+        });
+        let address = printed_variable(&log, "AT_SPI_BUS_ADDRESS").unwrap_or_default();
+        (output, address)
+    };
+
+    let (output, address) = asked(&mut yuna, true);
+    assert!(output.contains("enabled_status=0"), "{output}");
+    assert!(output.contains("address_status=0"), "{output}");
+    assert!(output.contains("boolean true"), "{output}");
+    assert!(!address.is_empty(), "{output}");
+    assert!(
+        output.contains(&format!("string \"{address}\"")),
+        "{address}: {output}"
+    );
+
+    let (output, _) = asked(&mut yuna, false);
+    assert!(!output.contains("enabled_status=0"), "{output}");
+    assert!(!output.contains("address_status=0"), "{output}");
+    assert!(!output.contains("boolean true"), "{output}");
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// The accessibility bus's daemon killed under a running GTK 4 program started with
+/// accessibility: the program runs on, since its session bus, which GLib would end it with, is
+/// another daemon, which stays the same process. The next program started with accessibility, Qt's
+/// here, since a second GTK 4 demo would hand over to the first, starts a new accessibility bus,
+/// and its tree is read there. The GTK 4 program does not join the new bus, and is said to need
+/// starting again.
+#[test]
+fn a_dead_accessibility_bus_leaves_its_programs_running_and_starts_again() {
+    let mut yuna = Yuna::start("a11y-restart");
+    let yuna_pid = yuna.child.id() as i32;
+    let env = pinned_environment(&yuna, &gtk_variables());
+    let demo = yuna.start_program(SEAT, &["gtk4-demo", "--run=dialog"], &env, true);
+    let demo_pid = demo["pid"].as_i64().expect("a pid") as i32;
+    yuna.accessible_nodes(json!({
+        "seat": SEAT, "pid": demo_pid, "role": "button", "name": "message dialog",
+        "wait_ms": 40_000
+    }));
+    let accessibility = bus_daemon(yuna_pid, SEAT, "a11y").expect("the accessibility bus");
+    let session = bus_daemon(yuna_pid, SEAT, "session").expect("the session bus");
+    let socket = yuna
+        .runtime_dir()
+        .join(format!("yuna-mcp-{yuna_pid}"))
+        .join("seat-2.a11y/bus");
+    kill_process(Pid::from_raw(accessibility).expect("a pid"), Signal::KILL)
+        .expect("SIGKILL is sent");
+    wait_for("the dead bus's socket removed", || {
+        (!socket.exists()).then_some(())
+    });
+
+    let qt_env = pinned_environment(&yuna, &qt_variables("wayland"));
+    let scene = accessible_scene();
+    let qml = yuna.start_program(SEAT, &["qml", &scene], &qt_env, true);
+    let found = yuna.accessible_nodes(json!({
+        "seat": SEAT, "pid": qml["pid"], "role": "button", "name": "Press me", "wait_ms": 40_000
+    }));
+    assert_eq!(found["nodes"][0]["app"], qml["pid"], "{found}");
+    let again = bus_daemon(yuna_pid, SEAT, "a11y").expect("a new accessibility bus");
+    assert_ne!(again, accessibility);
+    assert_eq!(bus_daemon(yuna_pid, SEAT, "session"), Some(session));
+    assert!(
+        alive(demo_pid),
+        "the GTK 4 demo ended with its accessibility bus"
+    );
+    let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
+    let demo_listed = listed["json"]["programs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|program| program["id"] == demo["id"])
+        .cloned()
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(demo_listed["state"], json!("running"), "{demo_listed}");
+    // The program started before the bus ended does not join the new one, and is told so.
+    let earlier = yuna.call(
+        "accessibility",
+        json!({"seat": SEAT, "pid": demo_pid, "role": "button", "name": "message dialog",
+               "wait_ms": 3_000}),
+    );
+    assert_eq!(earlier["isError"], json!(true), "{earlier}");
+    assert!(
+        earlier["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("stays off the new one: start it again")),
+        "{earlier}"
+    );
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
 /// A program that stops answering, stopped by SIGSTOP, costs a call its deadline and no more, is
-/// told as such, and never keeps another program's tree from being read.
+/// told as such, and never keeps another program's tree from being read. The calls it still owes
+/// then stay its own: a later call does not wait for it, and says it is not answering
+/// (ADR-0190).
 #[test]
 fn a_program_that_stops_answering_costs_its_deadline_alone() {
     let mut yuna = Yuna::start("a11y-stopped");
@@ -2527,21 +2686,23 @@ fn a_program_that_stops_answering_costs_its_deadline_alone() {
     kill_process(stopped, Signal::STOP).expect("SIGSTOP is sent");
     // Qt's own walk must end within its deadline too, which a loaded machine may keep it from:
     // an attempt in which Qt did not answer in time is made again, up to three, each one checked
-    // whole.
+    // whole. The first waits the stopped program's deadline; the later ones do not, since it
+    // still owes the first one's calls. Before a later one, Qt is waited for until it answers
+    // again: cut at its deadline, it owes calls too, and is not asked until it answers them.
     let mut attempts = 0;
     let found = loop {
         attempts += 1;
+        if attempts > 1 {
+            yuna.accessible_nodes(json!({
+                "seat": SEAT, "pid": qml["pid"], "name": "Press me", "wait_ms": 40_000
+            }));
+        }
         let began = Instant::now();
         let found = yuna.accessible_nodes(json!({"seat": SEAT, "role": "button"}));
         let took = began.elapsed();
         eprintln!(
             "attempt {attempts}: the call with a stopped program took {} ms",
             took.as_millis()
-        );
-        assert!(
-            took >= yuna::mcp::APP_DEADLINE
-                && took < yuna::mcp::APP_DEADLINE + Duration::from_secs(2),
-            "{took:?}"
         );
         let status_of = |pid: &Value| {
             found["apps"]
@@ -2552,11 +2713,29 @@ fn a_program_that_stops_answering_costs_its_deadline_alone() {
                 .map(|app| app["status"].clone())
                 .unwrap_or_else(|| panic!("no application {pid} in {found}"))
         };
-        assert_eq!(
-            status_of(&demo["pid"]),
-            json!("no answer within 3 s"),
-            "{found}"
-        );
+        if attempts == 1 {
+            assert!(
+                took >= yuna::mcp::APP_DEADLINE
+                    && took < yuna::mcp::APP_DEADLINE + Duration::from_secs(2),
+                "{took:?}"
+            );
+            assert_eq!(
+                status_of(&demo["pid"]),
+                json!("no answer within 3 s"),
+                "{found}"
+            );
+        } else {
+            assert!(
+                took < yuna::mcp::APP_DEADLINE + Duration::from_secs(2),
+                "{took:?}"
+            );
+            assert!(
+                status_of(&demo["pid"])
+                    .as_str()
+                    .is_some_and(|status| status.starts_with("not answering: ")),
+                "{found}"
+            );
+        }
         if status_of(&qml["pid"]) == json!("complete") || attempts == 3 {
             assert_eq!(status_of(&qml["pid"]), json!("complete"), "{found}");
             break found;
@@ -2569,6 +2748,104 @@ fn a_program_that_stops_answering_costs_its_deadline_alone() {
             .is_some_and(|nodes| nodes.iter().any(|node| node["name"] == json!("Press me"))),
         "{found}"
     );
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// The status `found`, an `accessibility` result, gives the application of process `pid`.
+fn app_status(found: &Value, pid: &Value) -> String {
+    found["apps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|app| &app["pid"] == pid)
+        .and_then(|app| app["status"].as_str())
+        .unwrap_or_else(|| panic!("no application {pid} in {found}"))
+        .to_owned()
+}
+
+/// Two programs started with accessibility, then stopped by SIGSTOP, beside one that runs. A
+/// first call waits the stopped ones' deadline; a later one, with their calls still waiting,
+/// asks them nothing, says they are not answering, finds the running one's button, and answers
+/// within the deadline. Continued by SIGCONT, they answer what they owe, and are read
+/// again (ADR-0190). Qt's QML runner, which exports its tree before the registry answers it.
+#[test]
+fn programs_that_stop_answering_are_skipped_until_they_answer() {
+    let mut yuna = Yuna::start("a11y-not-answering");
+    let env = pinned_environment(&yuna, &qt_variables("wayland"));
+    let scene = accessible_scene();
+    let programs: Vec<Value> = (0..3)
+        .map(|_| yuna.start_program(SEAT, &["qml", &scene], &env, true))
+        .collect();
+    for program in &programs {
+        yuna.accessible_nodes(json!({
+            "seat": SEAT, "pid": program["pid"], "role": "button", "name": "Press me",
+            "wait_ms": 40_000
+        }));
+    }
+    let (stopped, live) = (&programs[..2], &programs[2]);
+    let pid_of = |program: &Value| {
+        Pid::from_raw(program["pid"].as_i64().expect("a pid") as i32).expect("a pid")
+    };
+    for program in stopped {
+        kill_process(pid_of(program), Signal::STOP).expect("SIGSTOP is sent");
+    }
+    let find = |yuna: &mut Yuna| {
+        let began = Instant::now();
+        let found = yuna.accessible_nodes(json!({
+            "seat": SEAT, "role": "button", "name": "Press me"
+        }));
+        (found, began.elapsed())
+    };
+    let (first, took) = find(&mut yuna);
+    eprintln!("the first call took {} ms", took.as_millis());
+    assert!(took >= yuna::mcp::APP_DEADLINE, "{took:?}");
+    for program in stopped {
+        assert_eq!(
+            app_status(&first, &program["pid"]),
+            "no answer within 3 s",
+            "{first}"
+        );
+    }
+    // The running program must answer within its deadline too, which a loaded machine may keep
+    // it from; cut, it owes calls and is not asked until it answers them. So it is waited for
+    // until it answers before each later call, and a call it missed is made again, up to three.
+    let mut attempts = 0;
+    let (second, took) = loop {
+        attempts += 1;
+        yuna.accessible_nodes(json!({
+            "seat": SEAT, "pid": live["pid"], "name": "Press me", "wait_ms": 40_000
+        }));
+        let (found, took) = find(&mut yuna);
+        if app_status(&found, &live["pid"]) == "complete" || attempts == 3 {
+            break (found, took);
+        }
+    };
+    eprintln!("the second call took {} ms: {second}", took.as_millis());
+    assert_eq!(app_status(&second, &live["pid"]), "complete", "{second}");
+    assert!(
+        second["nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node["app"] == live["pid"])),
+        "{second}"
+    );
+    assert!(took < yuna::mcp::APP_DEADLINE, "{took:?}");
+    for program in stopped {
+        let status = app_status(&second, &program["pid"]);
+        assert!(status.starts_with("not answering: "), "{second}");
+    }
+
+    for program in stopped {
+        kill_process(pid_of(program), Signal::CONT).expect("SIGCONT is sent");
+    }
+    for program in stopped {
+        let found = yuna.accessible_nodes(json!({
+            "seat": SEAT, "pid": program["pid"], "role": "button", "name": "Press me",
+            "wait_ms": 30_000
+        }));
+        assert_eq!(found["nodes"][0]["app"], program["pid"], "{found}");
+        assert_eq!(app_status(&found, &program["pid"]), "complete", "{found}");
+    }
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
@@ -2589,71 +2866,190 @@ fn context_switches(pid: i32) -> u64 {
 /// How long the rest is measured: 30 s.
 const ACCESSIBLE_REST: Duration = Duration::from_secs(30);
 
-/// How long Yuna and the bus must go without a context switch before the rest is measured:
-/// longer than the bus's reply timeout, 5 s. dbus-daemon arms a timer for the calls it forwards
-/// that wait for a reply; a reply that comes removes its call but leaves the timer armed
-/// (dbus 1.16.2, `bus/expirelist.c`), so that it fires once, up to 5 s after the walk's last
-/// call, finds nothing to expire and stops.
-const SETTLED: Duration = Duration::from_secs(6);
+/// How long after a walk's answer the rest is counted from: the walk's last replies read, and
+/// nothing more to come. Neither bus has a reply timeout, whose timer dbus-daemon left armed once
+/// the replies came, to fire once up to 5 s later (dbus 1.16.4, `bus/expirelist.c`): no wait for
+/// that is needed any more (ADR-0190).
+const SETTLED: Duration = Duration::from_secs(1);
 
-/// At rest, once a tree was read, nothing runs in Yuna or in the seat's bus: once both have
-/// settled, over 30 s with an accessible GTK 4 program open, neither Yuna's threads nor the
-/// daemon switch context once.
+/// At rest, once trees were read, nothing runs in Yuna or in either of the seat's buses: with
+/// GTK 4's demo, GTK 3's on Wayland and Qt's QML runner started with accessibility and one walk
+/// of all three answered, from 1 s after that answer and over 30 s, neither Yuna's threads nor
+/// either daemon's switch context once. A count, not a time (ADR-0190): the programs' own wakes
+/// are not counted.
 #[test]
 fn yuna_and_the_bus_rest_once_a_tree_is_read() {
     let mut yuna = Yuna::start("a11y-rest");
-    let env = pinned_environment(&yuna, &gtk_variables());
-    yuna.start_program(SEAT, &["gtk4-demo", "--run=dialog"], &env, true);
-    let found = yuna.accessible_nodes(json!({
-        "seat": SEAT, "role": "button", "name": "message dialog", "wait_ms": 40_000
-    }));
-    let walked = Instant::now();
+    let yuna_pid = yuna.child.id() as i32;
+    let gtk4_env = pinned_environment(&yuna, &gtk_variables());
+    let gtk3_env = pinned_environment(&yuna, &[("GDK_BACKEND", "wayland".to_owned())]);
+    let qt_env = pinned_environment(&yuna, &qt_variables("wayland"));
+    let scene = accessible_scene();
+    let programs = vec![
+        (
+            yuna.start_program(SEAT, &["gtk4-demo", "--run=dialog"], &gtk4_env, true),
+            "message dialog",
+        ),
+        (
+            yuna.start_program(SEAT, &["gtk3-demo", "--run=dialog"], &gtk3_env, true),
+            "message dialog",
+        ),
+        (
+            yuna.start_program(SEAT, &["qml", &scene], &qt_env, true),
+            "Press me",
+        ),
+    ];
+    assert_the_buses_rest(&mut yuna, yuna_pid, &programs);
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// Waits until each of `programs`, started with accessibility on [`SEAT`] with the name of a
+/// button each, is read, walks the seat once, and asserts the rest budget (ADR-0190): from
+/// `SETTLED` after the walk's answer and for `ACCESSIBLE_REST`, Yuna, `yuna_pid`, and both of the
+/// seat's bus daemons switch context 0 times.
+fn assert_the_buses_rest(yuna: &mut Yuna, yuna_pid: i32, programs: &[(Value, &str)]) {
+    for (program, name) in programs {
+        yuna.accessible_nodes(json!({
+            "seat": SEAT, "pid": program["pid"], "role": "button", "name": name,
+            "wait_ms": 40_000
+        }));
+    }
+    let found = yuna.accessible_nodes(json!({"seat": SEAT, "role": "button"}));
+    let answered = Instant::now();
     let visited: u64 = found["apps"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|app| app["nodes_visited"].as_u64())
         .sum();
-    let yuna_pid = yuna.child.id() as i32;
-    let daemon = daemons_of(yuna_pid)[0];
-    // Settled first: the walk's replies, the program's own start and the bus's last timer
-    // behind.
-    let settled_by = Instant::now() + Duration::from_secs(90);
-    let mut last = (context_switches(yuna_pid), context_switches(daemon));
-    let mut quiet_since = Instant::now();
-    while quiet_since.elapsed() < SETTLED {
-        std::thread::sleep(Duration::from_millis(500));
-        let now = (context_switches(yuna_pid), context_switches(daemon));
-        if now != last {
-            last = now;
-            quiet_since = Instant::now();
-        }
-        assert!(
-            Instant::now() < settled_by,
-            "Yuna and the bus never settled"
+    for (program, _) in programs {
+        assert_eq!(app_status(&found, &program["pid"]), "complete", "{found}");
+    }
+    let daemons = [
+        (
+            "the accessibility bus",
+            bus_daemon(yuna_pid, SEAT, "a11y").expect("the accessibility bus"),
+        ),
+        (
+            "the session bus",
+            bus_daemon(yuna_pid, SEAT, "session").expect("the session bus"),
+        ),
+    ];
+    let processes = [("Yuna", yuna_pid), daemons[0], daemons[1]];
+    std::thread::sleep(SETTLED.saturating_sub(answered.elapsed()));
+    let before: Vec<u64> = processes
+        .iter()
+        .map(|(_, pid)| context_switches(*pid))
+        .collect();
+    std::thread::sleep(ACCESSIBLE_REST);
+    let after: Vec<u64> = processes
+        .iter()
+        .map(|(_, pid)| context_switches(*pid))
+        .collect();
+    for (index, (name, _)) in processes.iter().enumerate() {
+        eprintln!(
+            "over {} s at rest from {} s after a walk of {visited} nodes: {name} {} context \
+             switches ({} -> {})",
+            ACCESSIBLE_REST.as_secs(),
+            SETTLED.as_secs(),
+            after[index] - before[index],
+            before[index],
+            after[index]
         );
     }
-    eprintln!(
-        "settled {} ms after the walk, Yuna and the bus without a context switch for {} s",
-        walked.elapsed().as_millis() - SETTLED.as_millis(),
-        SETTLED.as_secs()
+    for (index, (name, _)) in processes.iter().enumerate() {
+        assert_eq!(after[index], before[index], "{name} woke at rest");
+    }
+}
+
+/// The rest budget with egui on the buses beside GTK 4, GTK 3 and Qt (ADR-0190): AccessKit,
+/// which sends its tree's changes with no listener asked, must leave Yuna and both daemons at
+/// rest once its tree is still. Run by hand, as `an_egui_programs_button_is_read` is.
+#[test]
+#[ignore = "needs an egui program built apart, named by YUNA_HELLO_EGUI and YUNA_HELLO_EGUI_LIBS"]
+fn yuna_and_the_buses_rest_with_egui_on_them() {
+    let named = |variable: &str| {
+        std::env::var(variable)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| panic!("{variable} is not set"))
+    };
+    let program = named("YUNA_HELLO_EGUI");
+    let libraries = named("YUNA_HELLO_EGUI_LIBS");
+    let mut yuna = Yuna::start("a11y-rest-egui");
+    let yuna_pid = yuna.child.id() as i32;
+    let gtk4_env = pinned_environment(&yuna, &gtk_variables());
+    let gtk3_env = pinned_environment(&yuna, &[("GDK_BACKEND", "wayland".to_owned())]);
+    let qt_env = pinned_environment(&yuna, &qt_variables("wayland"));
+    let egui_env = pinned_environment(&yuna, &[("LD_LIBRARY_PATH", libraries)]);
+    let scene = accessible_scene();
+    let programs = vec![
+        (
+            yuna.start_program(SEAT, &["gtk4-demo", "--run=dialog"], &gtk4_env, true),
+            "message dialog",
+        ),
+        (
+            yuna.start_program(SEAT, &["gtk3-demo", "--run=dialog"], &gtk3_env, true),
+            "message dialog",
+        ),
+        (
+            yuna.start_program(SEAT, &["qml", &scene], &qt_env, true),
+            "Press me",
+        ),
+        (
+            yuna.start_program(SEAT, &[&program], &egui_env, true),
+            "Let's Go!",
+        ),
+    ];
+    assert_the_buses_rest(&mut yuna, yuna_pid, &programs);
+    let status = yuna.close_and_wait();
+    assert!(status.success(), "{status}\n{}", yuna.log());
+}
+
+/// egui's hello world, started with accessibility at scale 1, is read: its "Let's Go!" button is
+/// a node of role `button`. AccessKit turns on once its session bus says accessibility is on
+/// (ADR-0190). Run by hand, egui being no dependency of Yuna's: `YUNA_HELLO_EGUI` names the
+/// program, built apart, and `YUNA_HELLO_EGUI_LIBS` its libraries, given as its
+/// `LD_LIBRARY_PATH`; it draws on Wayland.
+#[test]
+#[ignore = "needs an egui program built apart, named by YUNA_HELLO_EGUI and YUNA_HELLO_EGUI_LIBS"]
+fn an_egui_programs_button_is_read() {
+    let named = |variable: &str| {
+        std::env::var(variable)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| panic!("{variable} is not set"))
+    };
+    let program = named("YUNA_HELLO_EGUI");
+    let libraries = named("YUNA_HELLO_EGUI_LIBS");
+    let mut yuna = Yuna::start("a11y-egui");
+    let seats = yuna.call("seat", json!({"action": "list"}));
+    assert_eq!(
+        seats["json"]["seats"][0]["outputs"][0]["scale"],
+        json!(1.0),
+        "{seats}"
     );
-    let before = last;
-    std::thread::sleep(ACCESSIBLE_REST);
-    let after = (context_switches(yuna_pid), context_switches(daemon));
-    eprintln!(
-        "over {} s at rest after a walk of {visited} nodes: Yuna {} context switches ({} -> {}), \
-         dbus-daemon {} ({} -> {})",
-        ACCESSIBLE_REST.as_secs(),
-        after.0 - before.0,
-        before.0,
-        after.0,
-        after.1 - before.1,
-        before.1,
-        after.1
+    let env = pinned_environment(&yuna, &[("LD_LIBRARY_PATH", libraries)]);
+    let egui = yuna.start_program(SEAT, &[&program], &env, true);
+    let found = yuna.call(
+        "accessibility",
+        json!({
+            "seat": SEAT, "pid": egui["pid"], "role": "button", "name": "Let's Go!",
+            "wait_ms": 20_000
+        }),
     );
-    assert_eq!(after.0, before.0, "Yuna woke at rest");
-    assert_eq!(after.1, before.1, "the bus woke at rest");
+    let log = fs::read_to_string(egui["log"].as_str().expect("a log")).unwrap_or_default();
+    assert_eq!(found["isError"], json!(false), "{found}\negui's log: {log}");
+    let found = &found["json"];
+    eprintln!("egui's button: {found}");
+    assert_eq!(
+        found["nodes"][0]["name"],
+        json!("Let's Go!"),
+        "{found}\negui's log: {log}"
+    );
+    assert_eq!(found["nodes"][0]["role"], json!("button"), "{found}");
+    assert_eq!(found["nodes"][0]["app"], egui["pid"], "{found}");
     let status = yuna.close_and_wait();
     assert!(status.success(), "{status}\n{}", yuna.log());
 }
@@ -2981,9 +3377,9 @@ fn an_agent_lives_m1_11s_done_when_through_mcp_alone() {
     let ended = closed["json"]["ended"]
         .as_array()
         .unwrap_or_else(|| panic!("{closed}"));
-    // A program that ignores its display's end, and the seat's accessibility bus's daemon.
+    // A program that ignores its display's end, and the seat's two buses' daemons.
     assert!(ended.contains(&sleeper["pid"]), "{closed}");
-    assert!(ended.len() >= 2, "{closed}");
+    assert!(ended.len() >= 3, "{closed}");
     assert_eq!(closed["json"]["left_running"], json!([]), "{closed}");
     assert_eq!(closed["json"]["closed"], json!(SEAT), "{closed}");
     let status = yuna.close_and_wait();
@@ -4255,10 +4651,10 @@ fn connect_x11(display: &str) -> std::os::unix::net::UnixStream {
 }
 
 /// Starts, on [`SEAT`], a program with accessibility that prints its environment, and connects to
-/// its seat's X display: the seat's dbus-daemon and its Xwayland, Yuna's own processes outside
-/// the seat's init, start. Gives their pids, and the connection, which keeps Xwayland from
-/// ending idle.
-fn start_xwayland_and_bus(yuna: &mut Yuna) -> (i32, i32, std::os::unix::net::UnixStream) {
+/// its seat's X display: the seat's two dbus-daemons and its Xwayland, Yuna's own processes
+/// outside the seat's init, start. Gives their pids, Xwayland's then the buses', and the
+/// connection, which keeps Xwayland from ending idle.
+fn start_xwayland_and_buses(yuna: &mut Yuna) -> (i32, [i32; 2], std::os::unix::net::UnixStream) {
     let yuna_pid = yuna.child.id() as i32;
     let program = yuna.start_program(
         SEAT,
@@ -4272,36 +4668,47 @@ fn start_xwayland_and_bus(yuna: &mut Yuna) -> (i32, i32, std::os::unix::net::Uni
     let xwayland = wait_for("Xwayland", || {
         children_named(yuna_pid, "Xwayland").first().copied()
     });
-    let bus = wait_for("the bus's daemon", || daemons_of(yuna_pid).first().copied());
-    (xwayland, bus, connection)
+    let buses = wait_for("the buses' daemons", || {
+        Some([
+            bus_daemon(yuna_pid, SEAT, "a11y")?,
+            bus_daemon(yuna_pid, SEAT, "session")?,
+        ])
+    });
+    (xwayland, buses, connection)
 }
 
-/// A `yuna mcp` killed by SIGKILL leaves no Xwayland and no seat's dbus-daemon: started outside
-/// the seats' inits, each has SIGKILL as its parent-death signal
+/// A `yuna mcp` killed by SIGKILL leaves no Xwayland and no seat's dbus-daemon, neither its
+/// accessibility bus's nor its session bus's: started outside the seats' inits, each has SIGKILL
+/// as its parent-death signal
 /// ([ADR-0174](../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
 /// Their pidfds are taken while Yuna lives, so that each names its process and no later one.
 #[test]
 fn a_yuna_killed_by_sigkill_leaves_no_xwayland_and_no_bus() {
     let mut yuna = Yuna::start("killed-own");
-    let (xwayland, bus, _connection) = start_xwayland_and_bus(&mut yuna);
+    let (xwayland, buses, _connection) = start_xwayland_and_buses(&mut yuna);
     let own = KillOnDrop(
-        [xwayland, bus]
+        [xwayland, buses[0], buses[1]]
             .into_iter()
             .filter_map(|pid| pidfd_of(pid).map(|pidfd| (pid, pidfd)))
             .collect(),
     );
-    assert_eq!(own.0.len(), 2, "Xwayland {xwayland} and the bus {bus} live");
+    assert_eq!(
+        own.0.len(),
+        3,
+        "Xwayland {xwayland} and the buses {buses:?} live"
+    );
     let yuna_pid = Pid::from_raw(yuna.child.id() as i32).expect("its pid");
     kill_process(yuna_pid, Signal::KILL).expect("SIGKILL is sent");
     let left = own.still_running_after(GONE_BOUND);
     assert!(
         left.is_empty(),
-        "Xwayland {xwayland} and the bus {bus}: still running after {GONE_BOUND:?}: {left:?}\n{}",
+        "Xwayland {xwayland} and the buses {buses:?}: still running after {GONE_BOUND:?}: \
+         {left:?}\n{}",
         yuna.log()
     );
 }
 
-/// Xwayland and a seat's dbus-daemon keep none of Yuna's ambient capabilities (ADR-0174): a Yuna
+/// Xwayland and a seat's dbus-daemons keep none of Yuna's ambient capabilities (ADR-0174): a Yuna
 /// run with every capability of its user namespace in its ambient set, as `unshare --keep-caps`
 /// gives them, passes none on. Skipped, with why, where no user namespace can be made; a failure
 /// there where namespaces are required.
@@ -4328,15 +4735,19 @@ fn xwayland_and_a_seats_bus_keep_none_of_yunas_ambient_capabilities() {
     );
     let own = status_field(yuna.child.id() as i32, "CapAmb").expect("Yuna's own");
     assert_ne!(own, "0000000000000000", "Yuna holds no ambient capability");
-    let (xwayland, bus, _connection) = start_xwayland_and_bus(&mut yuna);
+    let (xwayland, buses, _connection) = start_xwayland_and_buses(&mut yuna);
     // Ended here should the test fail, whatever Yuna's end does to them.
     let _own = KillOnDrop(
-        [xwayland, bus]
+        [xwayland, buses[0], buses[1]]
             .into_iter()
             .filter_map(|pid| pidfd_of(pid).map(|pidfd| (pid, pidfd)))
             .collect(),
     );
-    for (name, pid) in [("Xwayland", xwayland), ("the bus's daemon", bus)] {
+    for (name, pid) in [
+        ("Xwayland", xwayland),
+        ("the accessibility bus's daemon", buses[0]),
+        ("the session bus's daemon", buses[1]),
+    ] {
         assert_eq!(
             status_field(pid, "CapAmb").as_deref(),
             Some("0000000000000000"),

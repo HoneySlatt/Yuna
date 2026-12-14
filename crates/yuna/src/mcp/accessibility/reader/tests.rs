@@ -136,7 +136,7 @@ fn a_walk_finds_a_button_by_name_and_places_it_from_its_window() {
         role: Some("button".to_owned()),
         states: vec!["enabled".to_owned()],
     };
-    let mut walk = Walk::new(vec![app()], filter, 100);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], filter, 100);
     run(&mut walk, &tree);
     assert!(walk.is_done());
     assert_eq!(walk.apps[0].toolkit.as_deref(), Some("GTK"));
@@ -171,7 +171,7 @@ fn a_walk_finds_a_button_by_name_and_places_it_from_its_window() {
         role: None,
         states: vec!["focused".to_owned()],
     };
-    let mut walk = Walk::new(vec![app()], filter, 100);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], filter, 100);
     run(&mut walk, &tree);
     assert!(walk.matches().is_empty());
 }
@@ -195,13 +195,13 @@ fn a_walk_is_bounded_by_loops_other_connections_and_its_budget() {
     );
     tree.insert("/b", fake(&[(BUS, "/c")], 23, "b"));
     tree.insert("/c", fake(&[], 43, "c"));
-    let mut walk = Walk::new(vec![app()], Filter::default(), 100);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
     run(&mut walk, &tree);
     let paths: Vec<&str> = walk.apps[0].nodes.iter().map(|n| n.path.as_str()).collect();
     assert_eq!(paths, ["/root", "/a", "/b", "/c"]);
     assert!(!walk.apps[0].cut);
 
-    let mut walk = Walk::new(vec![app()], Filter::default(), 2);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), 2);
     run(&mut walk, &tree);
     assert_eq!(walk.apps[0].nodes.len(), 2);
     assert!(walk.apps[0].cut);
@@ -215,7 +215,7 @@ fn a_walk_is_bounded_by_loops_other_connections_and_its_budget() {
     for pair in paths.windows(2) {
         deep.insert(pair[0], fake(&[(BUS, pair[1])], 39, ""));
     }
-    let mut walk = Walk::new(vec![app()], Filter::default(), 1000);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), 1000);
     run(&mut walk, &deep);
     assert_eq!(
         walk.apps[0].nodes.iter().map(|n| n.depth).max(),
@@ -233,7 +233,8 @@ fn a_failing_or_silent_application_ends_its_own_walk_alone() {
     silent.bus_name = ":1.7".to_owned();
     let mut tree = HashMap::new();
     tree.insert("/root", fake(&[], 75, "demo"));
-    let mut walk = Walk::new(vec![gone, app(), silent], Filter::default(), 100);
+    let apps = [gone, app(), silent].map(|app| (app, Room::Open));
+    let mut walk = Walk::new(apps.to_vec(), Filter::default(), 100);
     // Every call is sent; the silent application's are never answered.
     let mut unanswered = Vec::new();
     for app in 0..3 {
@@ -265,7 +266,7 @@ fn one_applications_calls_in_flight_are_bounded() {
         .collect();
     let mut tree = HashMap::new();
     tree.insert("/root", fake(&children, 75, "wide"));
-    let mut walk = Walk::new(vec![app()], Filter::default(), 1000);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), 1000);
     // The root's own calls answered, its 100 children are queued.
     let mut first = Vec::new();
     while let Some(call) = walk.next_call(0) {
@@ -279,6 +280,45 @@ fn one_applications_calls_in_flight_are_bounded() {
         in_flight += 1;
     }
     assert_eq!(in_flight, IN_FLIGHT_PER_APP);
+}
+
+/// An application that is not answering is sent no call, visits no node, takes none of the
+/// walk's budget, and is done at once, so that the walk never waits its deadline for it; the
+/// others are walked. How many calls an application that owes replies is asked at once is its
+/// owner's count (`flights.rs`).
+#[test]
+fn an_application_not_answering_is_asked_nothing() {
+    let children: Vec<(&'static str, &'static str)> = (0..100)
+        .map(|n| (BUS, &*Box::leak(format!("/c{n}").into_boxed_str())))
+        .collect();
+    let mut tree = HashMap::new();
+    tree.insert("/root", fake(&children, 75, "wide"));
+    let mut silent = app();
+    silent.bus_name = ":1.7".to_owned();
+    let mut walk = Walk::new(
+        vec![
+            (app(), Room::Open),
+            (silent, Room::NotAnswering { owed: 7 }),
+        ],
+        Filter::default(),
+        101,
+    );
+    assert!(walk.apps[1].is_done(), "{:?}", walk.apps[1]);
+    assert_eq!(walk.apps[1].not_answering, Some(7));
+    assert!(walk.apps[1].nodes.is_empty());
+    assert!(walk.next_call(1).is_none());
+    // The root's own calls answered, its 100 children are queued.
+    let mut first = Vec::new();
+    while let Some(call) = walk.next_call(0) {
+        first.push(call);
+    }
+    for (node, query, message) in first {
+        walk.take_reply(0, node, query, &answer(&tree, &message));
+    }
+    // The silent application took no node of the budget of 101: the root and its 100 children.
+    assert_eq!(walk.apps[0].nodes.len(), 101);
+    assert!(!walk.apps[0].cut);
+    assert!(!walk.is_done());
 }
 
 /// What a walk keeps of a node's name is bounded as what it gives,
@@ -301,7 +341,7 @@ fn a_walk_keeps_no_more_of_a_name_than_it_may_give() {
         name: Some("no such name".to_owned()),
         ..Filter::default()
     };
-    let mut walk = Walk::new(vec![app()], filter, 1000);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], filter, 1000);
     run(&mut walk, &tree);
     let nodes = walk.apps[0].nodes.len();
     let kept: usize = walk.apps[0]
@@ -332,7 +372,7 @@ fn a_walk_keeps_no_more_of_a_description_or_a_toolkit_than_it_may_give() {
     tree.insert("/root", root);
     tree.insert("/w", window);
     // Every node is a candidate: its description is asked.
-    let mut walk = Walk::new(vec![app()], Filter::default(), 100);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
     run(&mut walk, &tree);
     let toolkit = walk.apps[0].toolkit.as_deref().expect("a toolkit");
     let description = walk.apps[0].nodes[1]
@@ -357,7 +397,7 @@ fn a_walk_leaves_out_a_child_whose_path_passes_its_bound() {
     tree.insert("/root", fake(&[(BUS, past), (BUS, at)], 75, "demo"));
     tree.insert(past, fake(&[], 43, "past"));
     tree.insert(at, fake(&[], 43, "at"));
-    let mut walk = Walk::new(vec![app()], Filter::default(), 100);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
     run(&mut walk, &tree);
     let paths: Vec<&str> = walk.apps[0].nodes.iter().map(|n| n.path.as_str()).collect();
     assert_eq!(paths, ["/root", at]);
@@ -371,7 +411,7 @@ fn a_walk_keeps_a_state_sets_words_alone() {
     root.states = vec![1 << 8; 1 << 16];
     let mut tree = HashMap::new();
     tree.insert("/root", root);
-    let mut walk = Walk::new(vec![app()], Filter::default(), 100);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
     run(&mut walk, &tree);
     let states = walk.apps[0].nodes[0].states.as_deref().expect("its states");
     assert_eq!(states.len(), STATE_WORDS);
@@ -383,7 +423,7 @@ fn a_walk_keeps_a_state_sets_words_alone() {
 #[test]
 fn a_failing_applications_error_text_is_kept_cut() {
     let long = "e".repeat(3 << 20);
-    let mut walk = Walk::new(vec![app()], Filter::default(), 100);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
     while let Some((node, query, message)) = walk.next_call(0) {
         let reply = Message::error(&message, "org.example.Error.Failed", &long);
         walk.take_reply(0, node, query, &reply);

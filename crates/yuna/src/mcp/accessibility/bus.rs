@@ -1,14 +1,27 @@
-//! A seat's accessibility bus: its `dbus-daemon`, started for the seat's first program started
-//! with accessibility, and Yuna's connection to it, as the registry.
+//! A seat's two buses ([ADR-0190](../../../../../docs/adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)),
+//! each a `dbus-daemon` of its own: the accessibility bus, on which Yuna is the AT-SPI registry,
+//! and beside it a session bus, given only to the programs started with accessibility, on which
+//! Yuna owns `org.a11y.Bus` and says that accessibility is on. Both start with the seat's first
+//! program started with accessibility, never before.
 //!
-//! The bus's folder is `seat-<id>.a11y` in the programs' folder: its configuration
-//! (`bus.conf`), its socket (`bus`) and its log (`bus.log`), where the daemon's output goes,
-//! never to Yuna's standard output, through a pipe Yuna reads, bounded as a program's log is and
-//! made anew for each daemon. Its configuration ([`configuration`]) is at-spi's own
-//! (`bus/accessibility.conf.in` of at-spi2-core 2.62.0) with its limits lowered and no service
-//! folder: no program is started by the bus, and nothing is read again at rest.
+//! Each bus's folder is in the programs' folder, `seat-<id>.a11y` and `seat-<id>.session`: its
+//! configuration (`bus.conf`), its socket (`bus`) and its log (`bus.log`), where the daemon's
+//! output goes, never to Yuna's standard output, through a pipe Yuna reads, bounded as a
+//! program's log is and made anew for each daemon. Its configuration ([`configuration`]) is
+//! at-spi's own (`bus/accessibility.conf.in` of at-spi2-core 2.62.0), of type `accessibility` or
+//! `session`, with its limits lowered, no service folder and no reply timeout: no program is
+//! started by a bus, nothing is read again at rest, and no timer runs once every call is
+//! answered.
 //!
-//! Its stages, all on Yuna's loop, none waiting:
+//! **No reply timeout.** dbus-daemon's `reply_timeout` is "never" when the configuration sets
+//! none (dbus 1.16.4, `bus/config-parser.c:551`). Set, its timer of the calls waiting for a reply
+//! stays armed once they are answered and fires once more, a wake after every walk
+//! (`bus/expirelist.c`). Without it, a call to a program that never answers waits as long as the
+//! program lives; one that leaves has its calls answered by the daemon at once
+//! (`bus/connection.c:1895-1910`). Yuna bounds what such a program costs itself (`flights.rs`),
+//! and [`MAX_REPLIES`] covers every call it can have waiting.
+//!
+//! A bus's stages, all on Yuna's loop, none waiting:
 //!
 //! 1. **Starting**: `dbus-daemon --nofork --config-file=bus.conf --print-address=<fd>`, the one
 //!    `crate::dbus::find_daemon` finds, with the programs' environment of Yuna's variables (never
@@ -16,14 +29,19 @@
 //!    ([`yuna_process::spawn_own_process`]): outside the seat's init, in a session of its own, with
 //!    SIGKILL as its parent-death signal, so that it ends with Yuna however Yuna ends, and with
 //!    none of Yuna's ambient capabilities. Its address comes on the pipe once it listens.
-//! 2. **Connecting**: Yuna connects to the address it printed, authenticates, says `Hello`,
-//!    asks for `org.a11y.atspi.Registry` and for the bus's `NameOwnerChanged` signals.
-//! 3. **Ready** once the name is Yuna's: programs may be given the address.
+//! 2. **Connecting**: Yuna connects to the address it printed, authenticates, says `Hello`, and
+//!    asks for its name on the bus ([`BusKind::name`]); on the accessibility bus, for the bus's
+//!    `NameOwnerChanged` signals too.
+//! 3. **Ready** once the name is Yuna's. A program is given the addresses once both of its seat's
+//!    buses are ready.
 //!
-//! The whole start has [`START_LIMIT`]; past it, or when a stage fails, the daemon is killed.
-//! Its exit is watched through its pidfd, whatever the stage: a bus that ends is forgotten, its
-//! socket removed, so that a GTK 4 program, which connects without a time limit, never finds a
-//! socket with no daemon behind it.
+//! Each bus's start has [`START_LIMIT`]; past it, or when a stage fails, its daemon is killed.
+//! Each bus's exit is watched through its own pidfd, whatever the stage, and apart from the
+//! other's: a bus that ends is forgotten, its socket removed, so that a GTK 4 program, which
+//! connects without a time limit, never finds a socket with no daemon behind it; the other bus
+//! stays. The session bus is the at-spi launcher's pattern: the accessibility bus can end and
+//! start again without ending the programs, which GLib ends with their session bus
+//! (`gio/gdbusconnection.c:7983`).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -39,31 +57,72 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::Pid;
 use yuna_process::{OwnProcess, spawn_own_process};
 
+use super::flights::MAX_WALK_CALLS;
+use super::registry::MAX_APPS;
 use crate::dbus::MAX_MESSAGE;
 
-/// The longest a bus may take from its daemon's start to Yuna owning the registry's name: a
-/// daemon on an idle machine takes a few milliseconds.
+/// The longest a bus may take from its daemon's start to Yuna owning its name there: a daemon on
+/// an idle machine takes a few milliseconds.
 pub(crate) const START_LIMIT: Duration = Duration::from_secs(5);
 
-/// How long the bus waits for a reply before it answers a call with an error itself: far under
-/// at-spi's 300 s, and over a walk's deadline for each application
-/// ([`super::APP_DEADLINE`]), so that Yuna's deadline comes first.
-pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The most connections the bus accepts: a Yuna runs 64 programs at most, Yuna's own beside.
+/// The most connections a bus accepts: a Yuna runs 64 programs at most, Yuna's own beside.
 pub(crate) const MAX_CONNECTIONS: usize = 256;
 
-/// The most bytes the bus queues to or from one connection: twice its largest message, what
+/// The most bytes a bus queues to or from one connection: twice its largest message, what
 /// Yuna itself lets wait to be written (`crate::dbus::MAX_UNSENT`, 8 MiB). A sender past it is
 /// refused, its call failed, rather than the daemon growing.
 pub(crate) const MAX_QUEUED_BYTES: usize = 2 * MAX_MESSAGE;
 
-/// The most calls one connection may wait on: Yuna's walks have 512 in flight at most
-/// ([`super::MAX_IN_FLIGHT`]), beside one process asked for each of 128 applications.
-pub(crate) const MAX_REPLIES: usize = 1024;
+/// The calls Yuna makes of each bus for itself: its name (`RequestName`) and, on the
+/// accessibility bus, its match rule (`AddMatch`).
+const OWN_CALLS: usize = 2;
 
-/// The program the bus runs.
+/// The most calls one connection may wait on, past which the bus refuses its next call with an
+/// error (`bus/connection.c:2003-2014`): every call Yuna can have waiting on the accessibility
+/// bus. That is its walks' calls ([`MAX_WALK_CALLS`]: those in flight, [`super::MAX_IN_FLIGHT`],
+/// and the stuck calls of every application, [`MAX_APPS`] times
+/// [`super::reader::IN_FLIGHT_PER_APP`]), the process asked of each application embedded
+/// ([`MAX_APPS`]), and its own calls ([`OWN_CALLS`]). With no reply timeout, a call to a frozen
+/// program waits as long as the program lives: this bound, not a timer, is what holds.
+pub(crate) const MAX_REPLIES: usize = MAX_WALK_CALLS + MAX_APPS + OWN_CALLS;
+
+/// The program each bus runs.
 pub(crate) const DAEMON: &str = "dbus-daemon";
+
+/// One of a seat's two buses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum BusKind {
+    /// The accessibility bus: Yuna is its AT-SPI registry.
+    Accessibility,
+    /// The session bus of the programs started with accessibility: Yuna owns `org.a11y.Bus`.
+    Session,
+}
+
+impl BusKind {
+    /// The bus as a message names it.
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            BusKind::Accessibility => "accessibility bus",
+            BusKind::Session => "session bus",
+        }
+    }
+
+    /// The name Yuna owns on it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            BusKind::Accessibility => super::registry::REGISTRY_NAME,
+            BusKind::Session => super::session::STATUS_NAME,
+        }
+    }
+
+    /// Its configuration's `<type>`.
+    fn bus_type(self) -> &'static str {
+        match self {
+            BusKind::Accessibility => "accessibility",
+            BusKind::Session => "session",
+        }
+    }
+}
 
 /// The files of a seat's bus, in its folder.
 #[derive(Debug, Clone)]
@@ -91,25 +150,28 @@ pub(crate) const MAX_SOCKET_PATH: usize = 107;
 
 /// Refuses a socket path a Unix socket cannot hold, before a daemon is started that could not
 /// listen on it and would exit at once, and that no program could reach either.
-pub(crate) fn check_socket_path(socket: &Path) -> Result<(), String> {
+pub(crate) fn check_socket_path(kind: BusKind, socket: &Path) -> Result<(), String> {
     let length = socket.as_os_str().len();
     if length > MAX_SOCKET_PATH {
         return Err(format!(
-            "the accessibility bus's socket, {}, is {length} bytes long, past the {MAX_SOCKET_PATH} \
-             a Unix socket's address holds: give Yuna a shorter XDG_RUNTIME_DIR",
+            "the {}'s socket, {}, is {length} bytes long, past the {MAX_SOCKET_PATH} a Unix \
+             socket's address holds: give Yuna a shorter XDG_RUNTIME_DIR",
+            kind.words(),
             socket.display()
         ));
     }
     Ok(())
 }
 
-/// The bus's configuration, listening at `address`, which [`crate::dbus::unix_address`] wrote
-/// and which needs no escaping in XML: its bytes are letters, digits, `-_/.\*` and `%`.
-pub(crate) fn configuration(address: &str) -> String {
+/// The configuration of a bus of `kind`, listening at `address`, which
+/// [`crate::dbus::unix_address`] wrote and which needs no escaping in XML: its bytes are letters,
+/// digits, `-_/.\*` and `%`. Both buses have the same limits, and neither a reply timeout nor a
+/// service folder.
+pub(crate) fn configuration(kind: BusKind, address: &str) -> String {
     format!(
         r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
-  <type>accessibility</type>
+  <type>{bus_type}</type>
   <listen>{address}</listen>
   <auth>EXTERNAL</auth>
   <policy context="default">
@@ -121,7 +183,6 @@ pub(crate) fn configuration(address: &str) -> String {
     <allow own="*"/>
   </policy>
   <limit name="max_message_size">{MAX_MESSAGE}</limit>
-  <limit name="reply_timeout">{reply_timeout}</limit>
   <limit name="max_incoming_bytes">{MAX_QUEUED_BYTES}</limit>
   <limit name="max_outgoing_bytes">{MAX_QUEUED_BYTES}</limit>
   <limit name="max_completed_connections">{MAX_CONNECTIONS}</limit>
@@ -133,7 +194,7 @@ pub(crate) fn configuration(address: &str) -> String {
   <limit name="max_replies_per_connection">{MAX_REPLIES}</limit>
 </busconfig>
 "#,
-        reply_timeout = REPLY_TIMEOUT.as_millis(),
+        bus_type = kind.bus_type(),
     )
 }
 
@@ -147,13 +208,14 @@ pub(crate) struct Started {
     pub address: OwnedFd,
 }
 
-/// Starts `program`, dbus-daemon, for the bus of `files` listening at `address`, with
-/// `environment` alone: its folder and configuration made, a stale socket removed, its output
-/// written to what `log` makes of its log's path, a pipe's write end. Called from the state thread
-/// alone, as the seats' inits are started: the daemon's parent-death signal follows the thread
-/// that starts it.
+/// Starts `program`, dbus-daemon, for the bus of `kind` whose files are `files`, listening at
+/// `address`, with `environment` alone: its folder and configuration made, a stale socket
+/// removed, its output written to what `log` makes of its log's path, a pipe's write end. Called
+/// from the state thread alone, as the seats' inits are started: the daemon's parent-death signal
+/// follows the thread that starts it.
 pub(crate) fn start(
     program: &Path,
+    kind: BusKind,
     files: &BusFiles,
     address: &str,
     environment: BTreeMap<OsString, OsString>,
@@ -164,7 +226,7 @@ pub(crate) fn start(
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    fs::write(&files.configuration, configuration(address))?;
+    fs::write(&files.configuration, configuration(kind, address))?;
     match fs::remove_file(&files.socket) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -241,24 +303,24 @@ pub(crate) fn is_address(printed: &str, asked: &str) -> bool {
     path(printed).is_some() && path(printed) == path(asked)
 }
 
-/// Removes the bus's socket, which a daemon killed leaves behind; one already gone is no failure.
+/// Removes a bus's socket, which a daemon killed leaves behind; one already gone is no failure.
 pub(crate) fn remove_socket(files: &BusFiles) {
     match fs::remove_file(&files.socket) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
-            tracing::warn!(%error, socket = ?files.socket, "an accessibility bus's socket is left")
+            tracing::warn!(%error, socket = ?files.socket, "a seat's bus's socket is left")
         }
     }
 }
 
-/// Removes the bus's folder, its log with it, when its seat closes.
+/// Removes a bus's folder, its log with it, when its seat closes.
 pub(crate) fn remove_folder(files: &BusFiles) {
     match fs::remove_dir_all(&files.folder) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
-            tracing::warn!(%error, folder = ?files.folder, "an accessibility bus's folder is left")
+            tracing::warn!(%error, folder = ?files.folder, "a seat's bus's folder is left")
         }
     }
 }
@@ -270,32 +332,44 @@ mod tests {
     #[test]
     fn a_socket_path_past_a_unix_sockets_address_is_refused() {
         let fits = format!("/{}", "a".repeat(MAX_SOCKET_PATH - 1));
-        assert!(check_socket_path(Path::new(&fits)).is_ok());
+        assert!(check_socket_path(BusKind::Accessibility, Path::new(&fits)).is_ok());
         let past = format!("/{}", "a".repeat(MAX_SOCKET_PATH));
-        let refused = check_socket_path(Path::new(&past)).expect_err("too long");
+        let refused = check_socket_path(BusKind::Session, Path::new(&past)).expect_err("too long");
         assert!(
             refused.contains("108") || refused.contains("107"),
             "{refused}"
         );
+        assert!(refused.starts_with("the session bus's socket"), "{refused}");
     }
 
     #[test]
     fn the_configuration_lowers_at_spis_limits_and_starts_no_service() {
-        let text = configuration("unix:path=/run/user/1000/yuna-mcp-7/seat-2.a11y/bus");
-        assert!(text.contains("<type>accessibility</type>"));
-        assert!(
-            text.contains("<listen>unix:path=/run/user/1000/yuna-mcp-7/seat-2.a11y/bus</listen>")
-        );
-        assert!(text.contains("<auth>EXTERNAL</auth>"));
-        // 4 MiB and 5 s, against at-spi's 1,000,000,000 bytes and 300,000 ms.
-        assert!(text.contains(r#"<limit name="max_message_size">4194304</limit>"#));
-        assert!(text.contains(r#"<limit name="reply_timeout">5000</limit>"#));
-        // 8 MiB queued to or from a connection, against at-spi's 1,000,000,000 bytes.
-        assert!(text.contains(r#"<limit name="max_incoming_bytes">8388608</limit>"#));
-        assert!(text.contains(r#"<limit name="max_outgoing_bytes">8388608</limit>"#));
-        assert!(text.contains(r#"<limit name="max_replies_per_connection">1024</limit>"#));
-        // No program is started by the bus, so no folder of services is read.
-        assert!(!text.contains("servicedir"));
+        for (kind, bus_type) in [
+            (BusKind::Accessibility, "accessibility"),
+            (BusKind::Session, "session"),
+        ] {
+            let text = configuration(kind, "unix:path=/run/user/1000/yuna-mcp-7/seat-2.a11y/bus");
+            assert!(text.contains(&format!("<type>{bus_type}</type>")), "{text}");
+            assert!(
+                text.contains(
+                    "<listen>unix:path=/run/user/1000/yuna-mcp-7/seat-2.a11y/bus</listen>"
+                )
+            );
+            assert!(text.contains("<auth>EXTERNAL</auth>"));
+            // 4 MiB, against at-spi's 1,000,000,000 bytes.
+            assert!(text.contains(r#"<limit name="max_message_size">4194304</limit>"#));
+            // 8 MiB queued to or from a connection, against at-spi's 1,000,000,000 bytes.
+            assert!(text.contains(r#"<limit name="max_incoming_bytes">8388608</limit>"#));
+            assert!(text.contains(r#"<limit name="max_outgoing_bytes">8388608</limit>"#));
+            // 512 in flight, 128 applications' 32 stuck calls, 128 processes asked, Yuna's 2.
+            assert_eq!(MAX_REPLIES, 512 + 128 * 32 + 128 + 2);
+            assert!(text.contains(r#"<limit name="max_replies_per_connection">4738</limit>"#));
+            // No reply timeout: dbus-daemon's default is never, and no timer runs once every
+            // call is answered.
+            assert!(!text.contains("reply_timeout"), "{text}");
+            // No program is started by the bus, so no folder of services is read.
+            assert!(!text.contains("servicedir"));
+        }
     }
 
     #[test]

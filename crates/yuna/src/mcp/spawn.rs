@@ -1,10 +1,13 @@
 //! The `spawn` and `accessibility` tools, and the programs' life in the server's loop: their
 //! output read again once its throttle ends, and their end when Yuna stops.
 //!
-//! A program started with `accessibility: true` joins its seat's accessibility bus, which the
-//! seat's first such program starts, and on which Yuna is the AT-SPI registry; `accessibility`
-//! reads the trees there (`accessibility/`). A `spawn start` with accessibility waits for its
-//! seat's bus, and is answered once the program has started, or with the bus's failure.
+//! A program started with `accessibility: true` joins its seat's two buses, which the seat's
+//! first such program starts: the accessibility bus, on which Yuna is the AT-SPI registry and
+//! `accessibility` reads the trees, and the session bus, on which Yuna says that accessibility is
+//! on (`accessibility/`,
+//! [ADR-0190](../../../../docs/adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
+//! A `spawn start` with accessibility waits for both, a bus that ended started again, and is
+//! answered once the program has started, or with a bus's failure.
 //!
 //! The programs themselves, their environment, logs, pace and processes, are `programs/`'s;
 //! this module is what the server does with them.
@@ -19,14 +22,14 @@ use serde_json::{Map, Value, json};
 use yuna_types::SeatId;
 
 use super::Server;
-use super::accessibility::{BusState, Outcome};
-use super::programs::{self, END_GRACE, KILL_WAIT, Programs, Start, THROTTLE};
+use super::accessibility::{BusFolders, BusState, Outcome};
+use super::programs::{self, END_GRACE, KILL_WAIT, Programs, SeatBuses, Start, THROTTLE};
 use super::protocol::Revision;
 use super::tools::{self, AccessibilityCall, SpawnCall, ToolResult};
 use crate::rest::{Source, Wake, insert_source};
 use crate::state::OWNER_SEAT;
 
-/// A `spawn start` with accessibility, waiting for its seat's bus.
+/// A `spawn start` with accessibility, waiting for its seat's buses.
 #[derive(Debug)]
 pub(super) struct SpawnWait {
     pub(super) id: Value,
@@ -38,7 +41,7 @@ pub(super) struct SpawnWait {
 }
 
 impl Server {
-    /// `spawn`: the result now, or none when a start waits for its seat's accessibility bus.
+    /// `spawn`: the result now, or none when a start waits for its seat's buses.
     pub(super) fn spawn(
         &mut self,
         id: &Value,
@@ -63,8 +66,8 @@ impl Server {
         Some(self.spawn_now(call))
     }
 
-    /// A `spawn start` with accessibility on `seat`: started now when its bus is ready; else it
-    /// waits for the bus, started first when there is none.
+    /// A `spawn start` with accessibility on `seat`: started now when both its buses are ready;
+    /// else it waits for them, those absent started first.
     fn start_accessible(
         &mut self,
         id: &Value,
@@ -90,14 +93,21 @@ impl Server {
             accessibility: None,
         };
         let state = self.accessibility.bus_state(seat);
-        if let BusState::Ready(address) = state {
-            start.accessibility = Some(address);
+        if let BusState::Ready {
+            accessibility,
+            session,
+        } = state
+        {
+            start.accessibility = Some(SeatBuses {
+                accessibility,
+                session,
+            });
             return Some(self.start_program(seat, start));
         }
         if let BusState::Ending(reason) = state {
             return Some(ToolResult::failed(format!(
-                "seat {}'s accessibility bus is being ended ({reason}): start the program again \
-                 in a moment, and a new bus starts for it",
+                "one of seat {}'s buses is being ended ({reason}): start the program again in a \
+                 moment, and a new bus starts for it",
                 seat.0
             )));
         }
@@ -107,11 +117,17 @@ impl Server {
             Err(refused) => return Some(refused),
         };
         if state == BusState::Absent {
-            let folder = programs.accessibility_folder(seat);
+            let folders = BusFolders {
+                accessibility: programs.accessibility_folder(seat),
+                session: programs.session_folder(seat),
+            };
             let environment = programs::daemon_environment(std::env::vars_os(), seat);
             let handle = self.compositor.loop_handle();
             let log = |path: &std::path::Path| programs.bounded_log(&handle, seat, path);
-            if let Err(reason) = self.accessibility.start_bus(seat, folder, environment, log) {
+            if let Err(reason) = self
+                .accessibility
+                .start_buses(seat, folders, environment, log)
+            {
                 return Some(ToolResult::failed(reason));
             }
         }
@@ -141,15 +157,24 @@ impl Server {
         }
     }
 
-    /// Answers what the accessibility buses and calls did this round: the programs waiting for a
-    /// bus that became ready are started, those of a bus that ended fail.
+    /// Answers what the seats' buses and the accessibility calls did this round: the programs
+    /// waiting for buses that became ready are started, once both of their seat's are, those of
+    /// a bus that ended fail.
     pub(super) fn take_accessibility(&mut self, outcome: Outcome) {
         for answer in outcome.answers {
             self.answer_waited(answer.id, answer.revision, answer.reserved, answer.result);
         }
         for seat in outcome.ready {
-            let BusState::Ready(address) = self.accessibility.bus_state(seat) else {
+            let BusState::Ready {
+                accessibility,
+                session,
+            } = self.accessibility.bus_state(seat)
+            else {
                 continue;
+            };
+            let buses = SeatBuses {
+                accessibility,
+                session,
             };
             let mut index = 0;
             while index < self.spawn_waits.len() {
@@ -158,7 +183,7 @@ impl Server {
                     continue;
                 }
                 let mut wait = self.spawn_waits.remove(index);
-                wait.start.accessibility = Some(address.clone());
+                wait.start.accessibility = Some(buses.clone());
                 let result = self.start_program(seat, wait.start);
                 self.answer_waited(wait.id, wait.revision, wait.reserved, result);
             }
@@ -168,7 +193,7 @@ impl Server {
         }
     }
 
-    /// Answers the programs waiting for `seat`'s accessibility bus with `reason`, failed.
+    /// Answers the programs waiting for `seat`'s buses with `reason`, failed.
     pub(super) fn fail_spawn_waits(&mut self, seat: SeatId, reason: &str) {
         let mut index = 0;
         while index < self.spawn_waits.len() {

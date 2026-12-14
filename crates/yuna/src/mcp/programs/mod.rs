@@ -4,9 +4,10 @@
 //!
 //! Each program gets an environment of its own (`environment.rs`) and its seat's throwaway home
 //! (`homes.rs`). Its standard input is `/dev/null`; its output and errors go, through a pipe
-//! Yuna reads, to a log the agent reads through `spawn log` (`log.rs`). A seat's accessibility
-//! bus (`../accessibility/bus.rs`) runs `dbus-daemon` with an environment of Yuna's kept
-//! variables alone: its own folder, `seat-<id>.a11y`, is in the programs' folder (`folder.rs`).
+//! Yuna reads, to a log the agent reads through `spawn log` (`log.rs`). A seat's two buses, its
+//! accessibility bus and its session bus (`../accessibility/bus.rs`), each run `dbus-daemon` with
+//! an environment of Yuna's kept variables alone: their own folders, `seat-<id>.a11y` and
+//! `seat-<id>.session`, are in the programs' folder (`folder.rs`).
 //! When a seat closes, its home goes with its programs' logs and runtime folders.
 //!
 //! Each program runs under its seat's init, a guardian of its own above it, in the seat's
@@ -78,7 +79,7 @@ use pace::{PaceSteps, unpace};
 use processes::reap_children;
 
 pub use environment::{
-    ACCESSIBILITY_VARIABLES, BUS_VARIABLE, NO_ACCESSIBILITY_VARIABLES, SEAT_VARIABLE,
+    ACCESSIBILITY_VARIABLES, BUS_VARIABLE, NO_ACCESSIBILITY_VARIABLES, SEAT_VARIABLE, SeatBuses,
     daemon_environment,
 };
 pub use folder::LOCK_FILE;
@@ -252,8 +253,8 @@ pub struct Start {
     pub env: BTreeMap<String, String>,
     /// Its working folder; Yuna's own without one.
     pub cwd: Option<PathBuf>,
-    /// The address of its seat's accessibility bus, when it is started with accessibility.
-    pub accessibility: Option<String>,
+    /// The addresses of its seat's two buses, when it is started with accessibility.
+    pub accessibility: Option<SeatBuses>,
 }
 
 /// The programs of one `yuna mcp`, their seats' inits, the folder of the seats' sockets, the
@@ -317,10 +318,15 @@ impl Programs {
         self.folder.join(format!("seat-{}.a11y", seat.0))
     }
 
+    /// The folder of seat `seat`'s session bus, in the folder, beside its accessibility bus's.
+    pub fn session_folder(&self, seat: SeatId) -> PathBuf {
+        self.folder.join(format!("seat-{}.session", seat.0))
+    }
+
     /// A log at `path`, made anew, kept as a program's is: the write end of a pipe whose output
     /// a source of `handle`'s loop reads into it, its first [`LOG_HEAD`] bytes and its newest
-    /// [`LOG_TAIL`], throttled past them with the programs' own. What `seat`'s dbus-daemon
-    /// writes goes there.
+    /// [`LOG_TAIL`], throttled past them with the programs' own. What one of `seat`'s
+    /// dbus-daemons writes goes there.
     pub fn bounded_log(
         &self,
         handle: &LoopHandle<'static, State>,
@@ -426,7 +432,7 @@ impl Programs {
         if let Some(home) = &home {
             add_home_variables(&mut environment, home, &start.env);
         }
-        add_accessibility_variables(&mut environment, start.accessibility.as_deref(), &start.env);
+        add_accessibility_variables(&mut environment, start.accessibility.as_ref(), &start.env);
         let launched = self.launch(handle, seat, environment, &start, &runtime, &log);
         let (started, containment, log_state) = match launched {
             Ok(launched) => launched,

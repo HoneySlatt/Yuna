@@ -1,10 +1,15 @@
 //! What a call is told: names clipped on a character's boundary, plain words when a program is
-//! not on its seat's bus, an application's walk cut by the wait not called complete; and a late
-//! reply of a walk never taken by the next.
+//! not on its seat's bus, an application's walk cut by the wait not called complete, one not
+//! answering said so; and a late reply of a walk never taken by the next.
 //!
-//! Then a seat's bus over a real `dbus-daemon`, the development shell's, served on a compositor's
-//! loop as `yuna mcp` serves it: programs of the test's own on it, none of whose mistakes ends
-//! the bus; and Yuna at rest once a bus ended whose connection could be watched only in part.
+//! Then a seat's buses over real `dbus-daemon`s, the development shell's, served on a
+//! compositor's loop as `yuna mcp` serves them: programs of the test's own on them, none of whose
+//! mistakes ends a bus; a program that stops answering, skipped until it answers again; two walks
+//! of one program sharing its calls in flight; a reply from another connection taken for none,
+//! the bus's errors for a program that left taken; the session bus, which names the
+//! accessibility bus and outlives it, each bus ending alone; both sockets checked before either
+//! bus starts, and a bus that cannot start ending the other; and Yuna at rest once a bus ended
+//! whose connection could be watched only in part.
 
 use std::fs;
 use std::os::fd::OwnedFd;
@@ -47,7 +52,7 @@ fn app() -> registry::App {
     }
 }
 
-/// The error the bus answers a call with once its reply timeout passes.
+/// The error the bus answers a call with once its application left without a reply.
 fn no_reply() -> Message {
     let mut call = Message::method_call(
         ":1.4",
@@ -60,17 +65,17 @@ fn no_reply() -> Message {
     Message::error(
         &call,
         "org.freedesktop.DBus.Error.NoReply",
-        "no reply in 5 s",
+        "Message recipient disconnected from message bus without replying",
     )
 }
 
 /// A walk cut at its deadline leaves calls in flight; the call walks again; the bus's late
-/// error for the first walk's root, 5 s after it was sent, must not fail the second walk's
+/// error for the first walk's root, once its connection left, must not fail the second walk's
 /// application, which answers.
 #[test]
 fn a_late_reply_of_a_cut_walk_never_reaches_the_next() {
     let mut calls = vec![tree_call(1)];
-    let mut first = Walk::new(vec![app()], Filter::default(), 100);
+    let mut first = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
     while first.next_call(0).is_some() {}
     first.cut_at_deadline();
     calls[0].walk = Some(UnderWay {
@@ -80,7 +85,7 @@ fn a_late_reply_of_a_cut_walk_never_reaches_the_next() {
     });
     calls[0].walk = Some(UnderWay {
         serial: 2,
-        walk: Walk::new(vec![app()], Filter::default(), 100),
+        walk: Walk::new(vec![(app(), Room::Open)], Filter::default(), 100),
         started: Instant::now(),
     });
     assert!(!deliver(
@@ -126,13 +131,13 @@ fn a_late_reply_of_a_cut_walk_never_reaches_the_next() {
 #[test]
 fn a_walk_cut_by_the_waits_end_is_not_called_complete() {
     let call = tree_call(1);
-    let unfinished = Walk::new(vec![app()], Filter::default(), 100);
+    let unfinished = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
     let found = call_result(&call, &unfinished, &[], &[]);
     assert_eq!(
         found.value["apps"][0]["status"],
         json!("cut at the wait's end")
     );
-    let mut cut = Walk::new(vec![app()], Filter::default(), 100);
+    let mut cut = Walk::new(vec![(app(), Room::Open)], Filter::default(), 100);
     cut.cut_at_wait();
     assert!(cut.is_done());
     let found = call_result(&call, &cut, &[], &[]);
@@ -145,7 +150,7 @@ fn a_walk_cut_by_the_waits_end_is_not_called_complete() {
 /// A walk whose `count` nodes match, each with a name and a description of `text`, clipped as
 /// a walk keeps them, under its one application's root.
 fn walk_of_matches(count: usize, text: &str) -> Walk {
-    let mut walk = Walk::new(vec![app()], Filter::default(), MAX_NODES);
+    let mut walk = Walk::new(vec![(app(), Room::Open)], Filter::default(), MAX_NODES);
     for index in 0..count {
         let mut node = reader::Node::default();
         node.path = format!("/node/{index}");
@@ -227,7 +232,7 @@ fn a_calls_applications_stop_before_their_text_passes_its_bound() {
     let call = tree_call(1);
     let worst = "\u{1}".repeat(2 * MAX_TEXT);
     let mut walk = Walk::new(
-        vec![app(); registry::MAX_APPS],
+        vec![(app(), Room::Open); registry::MAX_APPS],
         Filter::default(),
         MAX_NODES,
     );
@@ -277,7 +282,7 @@ fn a_calls_applications_stop_before_their_text_passes_its_bound() {
     let mut plain = walk_of_matches(10, "Run");
     plain.apps.extend(
         Walk::new(
-            vec![app(); registry::MAX_APPS - 1],
+            vec![(app(), Room::Open); registry::MAX_APPS - 1],
             Filter::default(),
             MAX_NODES,
         )
@@ -291,6 +296,24 @@ fn a_calls_applications_stop_before_their_text_passes_its_bound() {
     assert_eq!(whole["nodes"].as_array().map(Vec::len), Some(10));
     assert_eq!(whole["more"], json!(false));
     assert!(whole.get("left_out_apps").is_none(), "{whole}");
+}
+
+/// An application a walk did not ask, not answering, is told so in plain words: how many calls
+/// still wait, and that it is walked once it answers. It visited no node.
+#[test]
+fn an_application_not_answering_is_said_so() {
+    let call = tree_call(1);
+    let walk = Walk::new(
+        vec![(app(), Room::NotAnswering { owed: 7 })],
+        Filter::default(),
+        100,
+    );
+    assert!(walk.is_done());
+    let found = call_result(&call, &walk, &[], &[]).value;
+    let status = found["apps"][0]["status"].as_str().expect("a status");
+    assert!(status.starts_with("not answering: 7 calls"), "{status}");
+    assert!(status.contains("walked once it answers"), "{status}");
+    assert_eq!(found["apps"][0]["nodes_visited"], json!(0));
 }
 
 #[test]
@@ -353,14 +376,16 @@ const LOCAL_PATH: &str = "/org/freedesktop/DBus/Local";
 /// How long a step of a test over a real bus may take.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// A seat's accessibility bus of the test's own, on a compositor of its own whose loop Yuna's
-/// accessibility runs on, as `yuna mcp`'s does; its daemon is killed, and its folder removed,
-/// when it is dropped.
+/// A seat's accessibility bus of the test's own, its session bus too when asked, on a compositor
+/// of its own whose loop Yuna's accessibility runs on, as `yuna mcp`'s does; its daemons are
+/// killed, and its folders removed, when it is dropped.
 struct Bus {
     compositor: Compositor,
     accessibility: Accessibility,
     seat: SeatId,
     folder: PathBuf,
+    /// The session bus's folder, when it was asked.
+    session_folder: Option<PathBuf>,
     /// The seats whose bus ended, and why.
     ended: Vec<(SeatId, String)>,
     /// The calls answered, as `tools/call` gives them.
@@ -379,8 +404,47 @@ fn short_folder(name: &str) -> PathBuf {
 }
 
 impl Bus {
-    /// A compositor and a seat, whose bus starts: not ready yet.
+    /// A compositor and a seat, whose accessibility bus starts alone: not ready yet.
     fn starting(name: &str) -> Bus {
+        let mut bus = Bus::compositor(name);
+        let program = crate::dbus::find_daemon().expect("the development shell gives dbus-daemon");
+        let daemon = bus
+            .accessibility
+            .start_daemon(
+                bus.seat,
+                BusKind::Accessibility,
+                &program,
+                BusFiles::in_folder(bus.folder.clone()),
+                BTreeMap::new(),
+                |log| fs::File::create(log).map(OwnedFd::from),
+            )
+            .expect("dbus-daemon starts");
+        let address = unix_address(&bus.socket());
+        bus.accessibility.add_bus(daemon, &address);
+        bus
+    }
+
+    /// A compositor and a seat, whose two buses start as a program with accessibility starts
+    /// them: not ready yet.
+    fn both_starting(name: &str) -> Bus {
+        let mut bus = Bus::compositor(name);
+        let session = short_folder(&format!("{name}-session"));
+        let _ = fs::remove_dir_all(&session);
+        bus.session_folder = Some(session.clone());
+        let folders = BusFolders {
+            accessibility: bus.folder.clone(),
+            session,
+        };
+        bus.accessibility
+            .start_buses(bus.seat, folders, BTreeMap::new(), |log| {
+                fs::File::create(log).map(OwnedFd::from)
+            })
+            .expect("the development shell gives dbus-daemon");
+        bus
+    }
+
+    /// A compositor and a seat, with no bus yet.
+    fn compositor(name: &str) -> Bus {
         let mut compositor = Compositor::new(Config {
             outputs: Vec::new(),
             listen: false,
@@ -389,31 +453,35 @@ impl Bus {
         })
         .expect("the compositor starts");
         let seat = compositor.add_seat().expect("a seat");
-        let mut accessibility = Accessibility::new(compositor.loop_handle());
+        let accessibility = Accessibility::new(compositor.loop_handle());
         let folder = short_folder(name);
         let _ = fs::remove_dir_all(&folder);
-        accessibility
-            .start_bus(seat, folder.clone(), BTreeMap::new(), |log| {
-                fs::File::create(log).map(OwnedFd::from)
-            })
-            .expect("the development shell gives dbus-daemon");
         Bus {
             compositor,
             accessibility,
             seat,
             folder,
+            session_folder: None,
             ended: Vec::new(),
             answers: Vec::new(),
         }
     }
 
-    /// A seat whose bus is ready.
+    /// A seat whose accessibility bus is ready.
     fn ready(name: &str) -> Bus {
         let mut bus = Bus::starting(name);
         bus.run_until("the bus is ready", &mut [], |bus, _| {
-            matches!(bus.accessibility.bus_state(bus.seat), BusState::Ready(_))
+            bus.is_ready(BusKind::Accessibility)
         });
         bus
+    }
+
+    /// Whether the seat's bus of `kind` is ready.
+    fn is_ready(&self, kind: BusKind) -> bool {
+        self.accessibility
+            .buses
+            .get(self.seat, kind)
+            .is_some_and(|daemon| matches!(daemon.stage, Stage::Ready(_)))
     }
 
     /// The socket programs reach the bus through.
@@ -425,6 +493,7 @@ impl Bus {
     fn apps(&self) -> Vec<registry::App> {
         self.accessibility
             .buses
+            .accessibility
             .get(&self.seat)
             .map(|bus| bus.registry.apps().to_vec())
             .unwrap_or_default()
@@ -498,12 +567,15 @@ impl Bus {
 impl Drop for Bus {
     fn drop(&mut self) {
         // A daemon still there is the test's child: it is killed and reaped.
-        if let Some(pid) = self.accessibility.daemon_pid(self.seat) {
+        for pid in self.accessibility.daemon_pids(self.seat) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
             let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
         }
         self.accessibility.stop();
         let _ = fs::remove_dir_all(&self.folder);
+        if let Some(session) = &self.session_folder {
+            let _ = fs::remove_dir_all(session);
+        }
     }
 }
 
@@ -514,16 +586,26 @@ struct Program {
     connection: Connection,
     children: Vec<String>,
     received: Vec<Message>,
+    /// The calls it holds unanswered while it does not answer, as a program frozen by SIGSTOP:
+    /// none while it answers.
+    held: Option<Vec<Message>>,
     /// Why its connection ended, once it did.
     gone: Option<String>,
 }
 
 impl Program {
     fn connect(bus: &mut Bus, children: &[&str]) -> Program {
+        let socket = bus.socket();
+        Program::connect_at(bus, &socket, children)
+    }
+
+    /// A program on the bus whose socket is `socket`, the seat's session bus's say.
+    fn connect_at(bus: &mut Bus, socket: &Path, children: &[&str]) -> Program {
         let mut program = Program {
-            connection: Connection::connect(&bus.socket()).expect("a connection"),
+            connection: Connection::connect(socket).expect("a connection"),
             children: children.iter().map(|path| (*path).to_owned()).collect(),
             received: Vec::new(),
+            held: None,
             gone: None,
         };
         bus.run_until(
@@ -566,7 +648,11 @@ impl Program {
         match read {
             Ok(messages) => {
                 for message in messages {
-                    if message.kind == Kind::MethodCall {
+                    if message.kind == Kind::MethodCall
+                        && let Some(held) = &mut self.held
+                    {
+                        held.push(message);
+                    } else if message.kind == Kind::MethodCall {
                         let reply = self.answer(&message);
                         if let Err(error) = self.connection.send(reply) {
                             self.gone = Some(error.to_string());
@@ -581,6 +667,14 @@ impl Program {
                 }
             }
             Err(error) => self.gone = Some(error.to_string()),
+        }
+    }
+
+    /// Answers again, the calls it held first, in the order they came.
+    fn answer_again(&mut self) {
+        for call in self.held.take().unwrap_or_default() {
+            let reply = self.answer(&call);
+            self.send(reply);
         }
     }
 
@@ -657,7 +751,7 @@ fn all_walkable(bus: &Bus) -> bool {
 #[test]
 fn a_program_on_the_bus_speaks_for_its_own_connection_alone() {
     let mut bus = Bus::ready("own");
-    let daemon = bus.accessibility.daemon_pid(bus.seat);
+    let daemon = bus.accessibility.daemon_pids(bus.seat);
     let mut toolkit = Program::connect(&mut bus, &["/root/button"]);
     let mut rogue = Program::connect(&mut bus, &[]);
     let toolkit_name = toolkit.name();
@@ -706,7 +800,7 @@ fn a_program_on_the_bus_speaks_for_its_own_connection_alone() {
         "{found}"
     );
     assert!(bus.ended.is_empty(), "{:?}", bus.ended);
-    assert_eq!(bus.accessibility.daemon_pid(bus.seat), daemon);
+    assert_eq!(bus.accessibility.daemon_pids(bus.seat), daemon);
     for (what, serial) in [("no bus name", not_a_name), ("another's", another)] {
         let reply = rogue.reply(serial).expect("a reply");
         assert_eq!(reply.kind, Kind::Error, "{what}");
@@ -731,7 +825,7 @@ fn a_program_on_the_bus_speaks_for_its_own_connection_alone() {
 #[test]
 fn a_node_at_the_buss_reserved_path_costs_that_node_alone() {
     let mut bus = Bus::ready("local");
-    let daemon = bus.accessibility.daemon_pid(bus.seat);
+    let daemon = bus.accessibility.daemon_pids(bus.seat);
     let mut toolkit = Program::connect(&mut bus, &[LOCAL_PATH, "/root/button"]);
     // An empty name is the sender's, as registryd takes it.
     let embedded = toolkit.send(socket_call("Embed", "", "/root"));
@@ -747,7 +841,7 @@ fn a_node_at_the_buss_reserved_path_costs_that_node_alone() {
     assert_eq!(found["nodes"][0]["name"], json!("Press me"), "{found}");
     assert_eq!(found["apps"][0]["status"], json!("complete"), "{found}");
     assert!(bus.ended.is_empty(), "{:?}", bus.ended);
-    assert_eq!(bus.accessibility.daemon_pid(bus.seat), daemon);
+    assert_eq!(bus.accessibility.daemon_pids(bus.seat), daemon);
     assert!(toolkit.gone.is_none(), "{:?}", toolkit.gone);
 }
 
@@ -786,4 +880,585 @@ fn a_connection_whose_second_source_fails_leaves_yuna_at_rest() {
 fn text_json(result: &Value) -> Value {
     let text = result["content"][0]["text"].as_str().expect("a text block");
     serde_json::from_str(text).expect("the text is JSON")
+}
+
+/// The stuck calls, every application's, of the seat's accessibility bus.
+fn stuck(bus: &Bus) -> usize {
+    bus.accessibility.buses.accessibility[&bus.seat]
+        .flights
+        .stuck()
+}
+
+/// The status of each application of a call's result, in the order they embedded: the test's
+/// programs are all the test's own process, told apart by their order alone.
+fn statuses(found: &Value) -> Vec<String> {
+    text_json(found)["apps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|app| app["status"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Two programs stop answering, as a program frozen by SIGSTOP: a first call waits for them up
+/// to the deadline, and their calls still waiting become theirs, stuck, out of the bus's count. A
+/// second call asks them nothing, says they are not answering, and answers at once. One leaves
+/// the bus: its stuck calls are forgotten. The other answers again: its stuck calls are released
+/// by its replies, and it is walked whole.
+#[test]
+fn a_program_that_stops_answering_is_skipped_until_it_answers() {
+    let mut bus = Bus::ready("stuck");
+    let mut staying = Program::connect(&mut bus, &["/root/button"]);
+    let mut leaving = Program::connect(&mut bus, &["/root/button"]);
+    let mut serials = Vec::new();
+    for program in [&mut staying, &mut leaving] {
+        let name = program.name();
+        serials.push(program.send(socket_call("Embed", &name, "/root")));
+    }
+    bus.run_until(
+        "both are embedded and their processes known",
+        &mut [&mut staying, &mut leaving],
+        |bus, programs| {
+            programs[0].reply(serials[0]).is_some()
+                && programs[1].reply(serials[1]).is_some()
+                && bus.apps().len() == 2
+                && all_walkable(bus)
+        },
+    );
+    staying.held = Some(Vec::new());
+    leaving.held = Some(Vec::new());
+
+    let began = Instant::now();
+    let first = bus.find("press", &mut [&mut staying, &mut leaving]);
+    let took = began.elapsed();
+    assert!(took >= APP_DEADLINE, "{took:?}");
+    assert_eq!(
+        statuses(&first),
+        ["no answer within 3 s", "no answer within 3 s"],
+        "{first}"
+    );
+    let held =
+        staying.held.as_ref().map_or(0, Vec::len) + leaving.held.as_ref().map_or(0, Vec::len);
+    assert!(held > 0);
+    assert_eq!(stuck(&bus), held);
+    assert_eq!(
+        bus.accessibility.buses.accessibility[&bus.seat]
+            .flights
+            .in_flight(),
+        0
+    );
+
+    let began = Instant::now();
+    let second = bus.find("press", &mut [&mut staying, &mut leaving]);
+    let took = began.elapsed();
+    assert!(took < APP_DEADLINE, "{took:?}");
+    for status in statuses(&second) {
+        assert!(status.starts_with("not answering: "), "{second}");
+    }
+    assert_eq!(text_json(&second)["nodes"], json!([]), "{second}");
+
+    // One leaves: the bus says so, and its stuck calls are forgotten.
+    let left = leaving.held.as_ref().map_or(0, Vec::len);
+    drop(leaving);
+    bus.run_until(
+        "the program that left is forgotten",
+        &mut [&mut staying],
+        |bus, _| bus.apps().len() == 1 && stuck(bus) == held - left,
+    );
+    // The other answers what it held: its stuck calls are released.
+    staying.answer_again();
+    bus.run_until("its stuck calls released", &mut [&mut staying], |bus, _| {
+        stuck(bus) == 0
+    });
+    let third = bus.find("press", &mut [&mut staying]);
+    assert_eq!(statuses(&third), ["complete"], "{third}");
+    assert_eq!(
+        text_json(&third)["nodes"][0]["name"],
+        json!("Press me"),
+        "{third}"
+    );
+    assert!(bus.ended.is_empty(), "{:?}", bus.ended);
+}
+
+/// The calls of walks waiting for a reply on the seat's accessibility bus, in flight and stuck:
+/// one application's, when only one is on the bus.
+fn calls_waiting(bus: &Bus) -> usize {
+    bus.accessibility.buses.accessibility[&bus.seat]
+        .daemon
+        .pending
+        .values()
+        .filter(|pending| matches!(pending, Pending::Walk { .. } | Pending::Stuck(_)))
+        .count()
+}
+
+/// The serials of the calls of walks waiting for a reply on the seat's accessibility bus.
+fn walk_serials(bus: &Bus) -> Vec<u32> {
+    let mut serials: Vec<u32> = bus.accessibility.buses.accessibility[&bus.seat]
+        .daemon
+        .pending
+        .iter()
+        .filter(|(_, pending)| matches!(pending, Pending::Walk { .. } | Pending::Stuck(_)))
+        .map(|(serial, _)| *serial)
+        .collect();
+    serials.sort_unstable();
+    serials
+}
+
+/// A call of `accessibility` on the bus's seat for the nodes whose name holds "press", answered
+/// at once or after one walk.
+fn press_call(bus: &mut Bus, id: u64) {
+    let call = AccessibilityCall {
+        seat: bus.seat.0,
+        window: None,
+        pid: None,
+        name: Some("press".to_owned()),
+        role: None,
+        states: Vec::new(),
+        max_nodes: None,
+        wait_ms: 0,
+    };
+    let refused = bus
+        .accessibility
+        .call(&json!(id), Revision::Modern, 0, call, &bus.compositor);
+    assert!(refused.is_none(), "{refused:?}");
+}
+
+/// A program of the test's own, embedded on the bus with `children` under its root, its process
+/// known, so that a walk takes it.
+fn embedded(bus: &mut Bus, children: &[&str]) -> Program {
+    let mut toolkit = Program::connect(bus, children);
+    let name = toolkit.name();
+    let embedded = toolkit.send(socket_call("Embed", &name, "/root"));
+    bus.run_until(
+        "the toolkit is embedded and its process known",
+        &mut [&mut toolkit],
+        |bus, programs| programs[0].reply(embedded).is_some() && all_walkable(bus),
+    );
+    toolkit
+}
+
+/// Two calls walk one application at once: its calls waiting for a reply, both walks' together,
+/// never pass [`reader::IN_FLIGHT_PER_APP`], and both walks end whole.
+#[test]
+fn two_walks_of_one_application_share_its_calls_in_flight() {
+    let mut bus = Bus::ready("two-walks");
+    let children: Vec<String> = (0..100).map(|n| format!("/root/c{n}")).collect();
+    let children: Vec<&str> = children.iter().map(String::as_str).collect();
+    let mut toolkit = embedded(&mut bus, &children);
+    press_call(&mut bus, 1);
+    press_call(&mut bus, 2);
+    let mut most = 0;
+    let until = Instant::now() + PATIENCE;
+    while bus.answers.len() < 2 {
+        assert!(Instant::now() < until, "the calls: not in {PATIENCE:?}");
+        bus.round(&mut [&mut toolkit]);
+        // What Yuna sent this round, whose replies it has not read yet.
+        most = most.max(calls_waiting(&bus));
+    }
+    assert_eq!(
+        most,
+        reader::IN_FLIGHT_PER_APP,
+        "the most calls waiting on one application at once"
+    );
+    for answer in &bus.answers {
+        assert_eq!(statuses(answer), ["complete"], "{answer}");
+        assert_eq!(
+            text_json(answer)["nodes"].as_array().map(Vec::len),
+            Some(100),
+            "{answer}"
+        );
+    }
+}
+
+/// A reply to Yuna's call `serial`, from the connection `sender`.
+fn reply_from(sender: &str, serial: u32) -> Message {
+    let mut call = Message::method_call(
+        ":1.4",
+        "/root",
+        "org.a11y.atspi.Accessible",
+        "GetRole",
+        Body::empty(),
+    );
+    call.serial = serial;
+    let mut reply = Message::method_return(&call, Body::new("u", &7_u32).expect("a body"));
+    reply.sender = Some(sender.to_owned());
+    reply
+}
+
+/// `message` read from the seat's accessibility bus, as Yuna reads it.
+fn take_message(bus: &mut Bus, message: Message) {
+    let seat = bus.seat;
+    bus.accessibility
+        .handle_accessibility_message(seat, message, &mut Outcome::default());
+}
+
+/// A reply is taken only from the connection its call went to, or from the bus, which answers
+/// for a callee that left: one with the right serial from another connection releases nothing,
+/// neither a walk's call in flight nor a stuck call. dbus-daemon refuses a reply nobody asked
+/// for; Yuna's count does not lean on it.
+#[test]
+fn a_reply_from_another_connection_releases_nothing() {
+    let mut bus = Bus::ready("sender");
+    let mut toolkit = embedded(&mut bus, &["/root/button"]);
+    toolkit.held = Some(Vec::new());
+    press_call(&mut bus, 1);
+    bus.run_until(
+        "the walk's calls reach the toolkit",
+        &mut [&mut toolkit],
+        |bus, programs| {
+            let held = programs[0].held.as_ref().map_or(0, Vec::len);
+            held > 0 && held == calls_waiting(bus)
+        },
+    );
+    let waiting = walk_serials(&bus);
+    let counts = |bus: &Bus| {
+        let flights = &bus.accessibility.buses.accessibility[&bus.seat].flights;
+        (flights.in_flight(), flights.stuck())
+    };
+    let before = counts(&bus);
+    assert_eq!(before, (waiting.len(), 0));
+    for &serial in &waiting {
+        take_message(&mut bus, reply_from(":1.99", serial));
+    }
+    assert_eq!(walk_serials(&bus), waiting);
+    assert_eq!(counts(&bus), before);
+
+    // Cancelled, its call's calls are the toolkit's stuck calls: another's reply releases none.
+    bus.accessibility.cancel(&json!(1));
+    assert_eq!(counts(&bus), (0, waiting.len()));
+    for &serial in &waiting {
+        take_message(&mut bus, reply_from(":1.99", serial));
+    }
+    assert_eq!(walk_serials(&bus), waiting);
+    assert_eq!(stuck(&bus), waiting.len());
+    // The bus's error, as for a callee that left, releases one.
+    let mut left = no_reply();
+    left.reply_serial = Some(waiting[0]);
+    left.sender = Some(BUS_NAME.to_owned());
+    take_message(&mut bus, left);
+    assert_eq!(stuck(&bus), waiting.len() - 1);
+    // The toolkit's own replies release the rest.
+    toolkit.answer_again();
+    bus.run_until("its stuck calls released", &mut [&mut toolkit], |bus, _| {
+        stuck(bus) == 0
+    });
+}
+
+/// A program that leaves with a walk's calls still waiting has them answered by the bus, with
+/// errors whose sender is the bus: the walk takes them at once, rather than at its deadline, says
+/// the program failed, and nothing stays counted against it.
+#[test]
+fn a_program_that_leaves_has_its_calls_answered_by_the_bus() {
+    let mut bus = Bus::ready("leaves");
+    let mut toolkit = embedded(&mut bus, &["/root/button"]);
+    toolkit.held = Some(Vec::new());
+    let began = Instant::now();
+    press_call(&mut bus, 1);
+    bus.run_until(
+        "the walk's calls reach the toolkit",
+        &mut [&mut toolkit],
+        |bus, programs| {
+            let held = programs[0].held.as_ref().map_or(0, Vec::len);
+            held > 0 && held == calls_waiting(bus)
+        },
+    );
+    drop(toolkit);
+    bus.run_until("the call is answered", &mut [], |bus, _| {
+        !bus.answers.is_empty()
+    });
+    let took = began.elapsed();
+    assert!(took < APP_DEADLINE, "{took:?}");
+    let status = &statuses(&bus.answers[0])[0];
+    assert!(status.starts_with("failed: "), "{status}");
+    assert_eq!(calls_waiting(&bus), 0);
+    let flights = &bus.accessibility.buses.accessibility[&bus.seat].flights;
+    assert_eq!((flights.in_flight(), flights.stuck()), (0, 0));
+}
+
+/// A seat whose session bus's socket would pass a Unix socket's address, its accessibility bus's
+/// not, `seat-<id>.session` being 3 bytes longer than `seat-<id>.a11y`: neither daemon starts,
+/// and the start says why.
+#[test]
+fn both_sockets_are_checked_before_either_bus_starts() {
+    let mut bus = Bus::compositor("paths");
+    // The accessibility bus's socket, `<folder>/<padding>/seat-2.a11y/bus`, at the longest a
+    // Unix socket's address holds.
+    let unpadded = bus.folder.join("seat-2.a11y").join("bus").as_os_str().len() + 1;
+    let parent = bus.folder.join("p".repeat(bus::MAX_SOCKET_PATH - unpadded));
+    fs::create_dir_all(&parent).expect("the parent folder");
+    let folders = BusFolders {
+        accessibility: parent.join("seat-2.a11y"),
+        session: parent.join("seat-2.session"),
+    };
+    assert_eq!(
+        folders.accessibility.join("bus").as_os_str().len(),
+        bus::MAX_SOCKET_PATH
+    );
+    let refused = bus
+        .accessibility
+        .start_buses(bus.seat, folders.clone(), BTreeMap::new(), |log| {
+            fs::File::create(log).map(OwnedFd::from)
+        })
+        .expect_err("the session bus's socket is too long");
+    assert!(refused.starts_with("the session bus's socket"), "{refused}");
+    assert!(bus.accessibility.daemon_pids(bus.seat).is_empty());
+    assert_eq!(bus.accessibility.bus_state(bus.seat), BusState::Absent);
+    assert!(!folders.accessibility.exists());
+}
+
+/// When a seat's second bus cannot start once its first did, as when a descriptor cannot be
+/// copied past the process's limit, the first is ended for that reason; once its end is read,
+/// the next start starts both.
+#[test]
+fn a_bus_that_cannot_start_ends_the_other_and_the_next_start_starts_both() {
+    let mut bus = Bus::compositor("rollback");
+    let session = short_folder("rollback-session");
+    let _ = fs::remove_dir_all(&session);
+    bus.session_folder = Some(session.clone());
+    let folders = BusFolders {
+        accessibility: bus.folder.clone(),
+        session,
+    };
+    let log = |log: &Path| fs::File::create(log).map(OwnedFd::from);
+    // The accessibility bus's pidfd and address are watched; the session bus's pidfd is refused.
+    bus.accessibility.watches_before_failure.set(Some(2));
+    let refused = bus
+        .accessibility
+        .start_buses(bus.seat, folders.clone(), BTreeMap::new(), log)
+        .expect_err("the session bus cannot be watched");
+    assert!(refused.contains("a source the test refused"), "{refused}");
+    let first = bus.accessibility.daemon_pids(bus.seat);
+    assert_eq!(first.len(), 1);
+    assert!(
+        matches!(
+            bus.accessibility.bus_state(bus.seat),
+            BusState::Ending(reason) if reason.contains("session bus could not start")
+        ),
+        "{:?}",
+        bus.accessibility.bus_state(bus.seat)
+    );
+    bus.run_until("the accessibility bus is ended", &mut [], |bus, _| {
+        bus.accessibility.bus_state(bus.seat) == BusState::Absent
+    });
+    assert_eq!(bus.ended.len(), 1, "{:?}", bus.ended);
+    assert!(
+        bus.ended[0].1.contains("session bus could not start"),
+        "{:?}",
+        bus.ended
+    );
+    assert!(bus.accessibility.daemon_pids(bus.seat).is_empty());
+
+    bus.accessibility
+        .start_buses(bus.seat, folders, BTreeMap::new(), log)
+        .expect("both buses start");
+    bus.run_until("both buses are ready", &mut [], |bus, _| {
+        matches!(
+            bus.accessibility.bus_state(bus.seat),
+            BusState::Ready { .. }
+        )
+    });
+    let daemons = bus.accessibility.daemon_pids(bus.seat);
+    assert_eq!(daemons.len(), 2);
+    assert_ne!(daemons[0], first[0]);
+}
+
+/// A seat's two buses start together; a program on the session bus is told that accessibility
+/// is on and where the accessibility bus is. The accessibility bus's daemon killed, the session
+/// bus stays, the same daemon, and names the same address; the next start starts the
+/// accessibility bus alone.
+#[test]
+fn the_session_bus_names_the_accessibility_bus_and_outlives_it() {
+    let mut bus = Bus::both_starting("session");
+    bus.run_until("both buses are ready", &mut [], |bus, _| {
+        matches!(
+            bus.accessibility.bus_state(bus.seat),
+            BusState::Ready { .. }
+        )
+    });
+    let BusState::Ready {
+        accessibility,
+        session,
+    } = bus.accessibility.bus_state(bus.seat)
+    else {
+        panic!("the buses are not ready");
+    };
+    assert_eq!(accessibility, unix_address(&bus.socket()));
+    let session_folder = bus.session_folder.clone().expect("a session bus");
+    assert_eq!(session, unix_address(&session_folder.join("bus")));
+    let mut program = Program::connect_at(&mut bus, &session_folder.join("bus"), &[]);
+    let asks = |program: &mut Program| {
+        let enabled = program.send(Message::method_call(
+            session::STATUS_NAME,
+            "/org/a11y/bus",
+            registry::PROPERTIES,
+            "Get",
+            Body::new("ss", &("org.a11y.Status", "IsEnabled")).expect("a body"),
+        ));
+        let address = program.send(Message::method_call(
+            session::STATUS_NAME,
+            "/org/a11y/bus",
+            "org.a11y.Bus",
+            "GetAddress",
+            Body::empty(),
+        ));
+        (enabled, address)
+    };
+    let (enabled, address) = asks(&mut program);
+    bus.run_until("both are answered", &mut [&mut program], |_, programs| {
+        programs[0].reply(enabled).is_some() && programs[0].reply(address).is_some()
+    });
+    let value = program
+        .reply(enabled)
+        .expect("a reply")
+        .body::<zbus::wire::OwnedVariant>("v")
+        .expect("a variant");
+    assert_eq!(*value, Variant::from(true));
+    let named = program
+        .reply(address)
+        .expect("a reply")
+        .body::<String>("s")
+        .expect("an address");
+    assert_eq!(named, accessibility);
+
+    let accessibility_daemon = bus
+        .accessibility
+        .buses
+        .get(bus.seat, BusKind::Accessibility)
+        .expect("the accessibility bus")
+        .pid;
+    let session_daemon = bus
+        .accessibility
+        .buses
+        .get(bus.seat, BusKind::Session)
+        .expect("the session bus")
+        .pid;
+    rustix::process::kill_process(accessibility_daemon, rustix::process::Signal::KILL)
+        .expect("SIGKILL is sent");
+    bus.run_until(
+        "the accessibility bus is gone",
+        &mut [&mut program],
+        |bus, _| bus.accessibility.bus_state(bus.seat) == BusState::Absent,
+    );
+    assert_eq!(bus.ended.len(), 1, "{:?}", bus.ended);
+    // Its connection's end or its daemon's, whichever Yuna read first.
+    assert!(
+        bus.ended[0].1.contains("accessibility bus") && bus.ended[0].1.contains("signal 9"),
+        "{:?}",
+        bus.ended
+    );
+    assert!(!bus.socket().exists());
+    assert!(bus.is_ready(BusKind::Session));
+    assert_eq!(bus.accessibility.daemon_pids(bus.seat), [session_daemon]);
+    let (enabled, address) = asks(&mut program);
+    bus.run_until(
+        "both are answered again",
+        &mut [&mut program],
+        |_, programs| programs[0].reply(enabled).is_some() && programs[0].reply(address).is_some(),
+    );
+    let named = program
+        .reply(address)
+        .expect("a reply")
+        .body::<String>("s")
+        .expect("an address");
+    assert_eq!(named, accessibility);
+    assert!(program.gone.is_none(), "{:?}", program.gone);
+
+    // Started again on demand: the accessibility bus alone, at the same address.
+    let folders = BusFolders {
+        accessibility: bus.folder.clone(),
+        session: session_folder,
+    };
+    bus.accessibility
+        .start_buses(bus.seat, folders, BTreeMap::new(), |log| {
+            fs::File::create(log).map(OwnedFd::from)
+        })
+        .expect("the accessibility bus starts again");
+    bus.run_until(
+        "both buses are ready again",
+        &mut [&mut program],
+        |bus, _| {
+            matches!(
+                bus.accessibility.bus_state(bus.seat),
+                BusState::Ready { .. }
+            )
+        },
+    );
+    assert_eq!(
+        bus.accessibility.bus_state(bus.seat),
+        BusState::Ready {
+            accessibility,
+            session
+        }
+    );
+    let daemons = bus.accessibility.daemon_pids(bus.seat);
+    assert_eq!(daemons.len(), 2);
+    assert_eq!(daemons[1], session_daemon);
+    assert_ne!(daemons[0], accessibility_daemon);
+    assert!(program.gone.is_none(), "{:?}", program.gone);
+}
+
+/// A seat's session bus whose daemon ends is forgotten alone, its socket removed: the
+/// accessibility bus stays, the same daemon, and its calls go on; the next start starts the
+/// session bus alone.
+#[test]
+fn a_session_bus_that_ends_is_forgotten_alone_and_starts_again() {
+    let mut bus = Bus::both_starting("session-ends");
+    bus.run_until("both buses are ready", &mut [], |bus, _| {
+        matches!(
+            bus.accessibility.bus_state(bus.seat),
+            BusState::Ready { .. }
+        )
+    });
+    let ready = bus.accessibility.bus_state(bus.seat);
+    let daemon_of = |bus: &Bus, kind: BusKind| {
+        bus.accessibility
+            .buses
+            .get(bus.seat, kind)
+            .map(|daemon| daemon.pid)
+    };
+    let accessibility_daemon = daemon_of(&bus, BusKind::Accessibility).expect("its daemon");
+    let session_daemon = daemon_of(&bus, BusKind::Session).expect("its daemon");
+    let session_folder = bus.session_folder.clone().expect("a session bus");
+    rustix::process::kill_process(session_daemon, rustix::process::Signal::KILL)
+        .expect("SIGKILL is sent");
+    bus.run_until("the session bus is gone", &mut [], |bus, _| {
+        bus.accessibility.bus_state(bus.seat) == BusState::Absent
+    });
+    assert_eq!(bus.ended.len(), 1, "{:?}", bus.ended);
+    assert!(
+        bus.ended[0].1.contains("session bus") && bus.ended[0].1.contains("signal 9"),
+        "{:?}",
+        bus.ended
+    );
+    assert!(!session_folder.join("bus").exists());
+    assert!(bus.is_ready(BusKind::Accessibility));
+    assert_eq!(
+        daemon_of(&bus, BusKind::Accessibility),
+        Some(accessibility_daemon)
+    );
+    // A call on the accessibility bus is answered, with no application on it.
+    let found = bus.find("press", &mut []);
+    assert_eq!(found["isError"], json!(false), "{found}");
+
+    let folders = BusFolders {
+        accessibility: bus.folder.clone(),
+        session: session_folder,
+    };
+    bus.accessibility
+        .start_buses(bus.seat, folders, BTreeMap::new(), |log| {
+            fs::File::create(log).map(OwnedFd::from)
+        })
+        .expect("the session bus starts again");
+    bus.run_until("both buses are ready again", &mut [], |bus, _| {
+        matches!(
+            bus.accessibility.bus_state(bus.seat),
+            BusState::Ready { .. }
+        )
+    });
+    assert_eq!(bus.accessibility.bus_state(bus.seat), ready);
+    assert_eq!(
+        daemon_of(&bus, BusKind::Accessibility),
+        Some(accessibility_daemon)
+    );
+    assert_ne!(daemon_of(&bus, BusKind::Session), Some(session_daemon));
 }

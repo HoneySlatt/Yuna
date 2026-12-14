@@ -1,6 +1,8 @@
-//! Yuna as the AT-SPI registry of a seat's bus: it owns `org.a11y.atspi.Registry` and answers
-//! what toolkits ask of the registry, at once, so that no program waits on it. There is no
-//! `at-spi2-registryd` and no ping.
+//! Yuna as the AT-SPI registry of a seat's accessibility bus: it owns `org.a11y.atspi.Registry`
+//! and answers what toolkits ask of the registry, at once, so that no program waits on it. There
+//! is no `at-spi2-registryd` and no ping. What Yuna answers on the seat's session bus, as
+//! `org.a11y.Bus`, is `session.rs`'s
+//! ([ADR-0190](../../../../../docs/adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
 //!
 //! What each toolkit asks, read in at-spi2-core 2.62.0, GTK 4.24.0 and Qt 6.12.0:
 //!

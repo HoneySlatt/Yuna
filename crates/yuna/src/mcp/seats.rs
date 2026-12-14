@@ -6,10 +6,10 @@
 //! `seat close` releases what the seat holds, removes its socket, ends its clients, its outputs
 //! and its place in the layout at once, then ends its processes: every process of the seat's
 //! init, its programs' trees and what they left, gets SIGTERM and SIGCONT through the init, and
-//! the seat's accessibility daemon through its pidfd; [`END_GRACE`] later, the init is killed,
-//! which in namespace mode ends the whole namespace, and the daemon too. It is answered once
-//! they are gone, [`KILL_WAIT`] after SIGKILL at most, with the processes it found, as Yuna sees
-//! them, ended or left running.
+//! each of the seat's two `dbus-daemon`s, its accessibility bus's and its session bus's, through
+//! its pidfd; [`END_GRACE`] later, the init is killed, which in namespace mode ends the whole
+//! namespace, and the daemons get SIGKILL. It is answered once they are gone, [`KILL_WAIT`]
+//! after SIGKILL at most, with the processes it found, as Yuna sees them, ended or left running.
 //!
 //! Apart because a closing outlives its call: its stages run in later rounds, on timers of their
 //! own, and Yuna's stop answers those still running (`mod.rs`). Its neighbours: `mod.rs` checks
@@ -45,8 +45,8 @@ pub(super) struct SeatClosing {
     /// The seat's processes found as it closed, its init's and its guardians apart, in the order
     /// they were found: what its result names.
     found: Vec<Process>,
-    /// The seat's accessibility daemon, outside its init: its pid, and a pidfd that names it.
-    daemon: Option<(Pid, OwnedFd)>,
+    /// The seat's buses' daemons, outside its init: each one's pid, and a pidfd that names it.
+    daemons: Vec<(Pid, OwnedFd)>,
     /// Whether SIGKILL was sent: the last stage.
     killed: bool,
     /// The timer of its stage, once armed.
@@ -70,11 +70,11 @@ impl SeatClosing {
         self.reply.as_ref().map(|reply| reply.reserved)
     }
 
-    /// Whether its daemon has ended, or it had none.
-    fn daemon_ended(&self) -> bool {
-        self.daemon
-            .as_ref()
-            .is_none_or(|(_, pidfd)| has_exited(pidfd.as_fd()).unwrap_or(true))
+    /// Whether every one of its daemons has ended, or it had none.
+    fn daemons_ended(&self) -> bool {
+        self.daemons
+            .iter()
+            .all(|(_, pidfd)| has_exited(pidfd.as_fd()).unwrap_or(true))
     }
 }
 
@@ -214,7 +214,7 @@ impl Server {
     /// first, through its init. Answered now when none is left, else once they end
     /// (`answer_closings_done`).
     fn close_seat(&mut self, id: &Value, revision: Revision, seat: SeatId) -> Option<ToolResult> {
-        let daemon = self.accessibility.daemon(seat);
+        let daemons = self.accessibility.daemons(seat);
         if let Err(error) = self.compositor.remove_seat(seat) {
             return Some(ToolResult::failed(error.to_string()));
         }
@@ -226,12 +226,12 @@ impl Server {
             found = programs.seat_processes(seat);
             programs.terminate_seat(&handle, seat);
         }
-        if let Some((_, pidfd)) = &daemon {
+        for (_, pidfd) in &daemons {
             send_through_pidfd(pidfd, Signal::TERM);
         }
         tracing::info!(
             seat = seat.0,
-            processes = found.len() + usize::from(daemon.is_some()),
+            processes = found.len() + daemons.len(),
             "ending a seat's processes"
         );
         // Never refused: the seat is gone already, and its processes are being ended.
@@ -244,7 +244,7 @@ impl Server {
             }),
             seat,
             found,
-            daemon,
+            daemons,
             killed: false,
             timer: None,
         };
@@ -256,7 +256,7 @@ impl Server {
             Err(error) => {
                 // Without a timer, nothing would send SIGKILL: the seat ends now.
                 tracing::warn!(%error, "a seat's processes are killed at once");
-                if let Some((_, pidfd)) = &closing.daemon {
+                for (_, pidfd) in &closing.daemons {
                     send_through_pidfd(pidfd, Signal::KILL);
                 }
                 return Some(self.closing_answer(closing));
@@ -288,7 +288,7 @@ impl Server {
     }
 
     /// A closing's stage is up: after SIGTERM, the seat's init is killed, every process of the
-    /// seat with it, those started meanwhile included, and the daemon gets SIGKILL; after
+    /// seat with it, those started meanwhile included, and the daemons get SIGKILL; after
     /// SIGKILL, the closing is answered with what is left.
     pub(super) fn closing_stage_up(&mut self, key: u64) {
         let Some(index) = self.closings.iter().position(|closing| closing.key == key) else {
@@ -314,11 +314,11 @@ impl Server {
             }
             programs.end_seat(&handle, closing.seat);
         }
-        if let Some((_, pidfd)) = &closing.daemon {
+        for (_, pidfd) in &closing.daemons {
             send_through_pidfd(pidfd, Signal::KILL);
         }
         closing.killed = true;
-        if closing.daemon_ended() {
+        if closing.daemons_ended() {
             let closing = self.closings.remove(index);
             self.answer_closing(closing);
             return;
@@ -333,12 +333,12 @@ impl Server {
         }
     }
 
-    /// Whether every process `closing` waits for has ended: its daemon, its seat's programs'
+    /// Whether every process `closing` waits for has ended: its daemons, its seat's programs'
     /// trees, as the seat's init told, and the processes left under no program, read in `/proc`
     /// only once the others have ended, since this runs at each round's end while the seat
     /// closes.
     fn closing_done(&self, closing: &SeatClosing) -> bool {
-        closing.daemon_ended()
+        closing.daemons_ended()
             && !self
                 .programs
                 .as_ref()
@@ -376,10 +376,10 @@ impl Server {
         if let Some((programs, _)) = &mut self.programs {
             programs.end_seat(&self.compositor.loop_handle(), closing.seat);
         }
-        self.seat_closed(closing.seat, &closing.found, closing.daemon.as_ref())
+        self.seat_closed(closing.seat, &closing.found, &closing.daemons)
     }
 
-    /// A closed seat's result: the pids of the processes `found` and of its `daemon`, as Yuna
+    /// A closed seat's result: the pids of the processes `found` and of its `daemons`, as Yuna
     /// sees them, ended or left running, [`MAX_CLOSING_PIDS`](tools::MAX_CLOSING_PIDS) of each
     /// at most, with their counts; its programs are forgotten, their logs deleted, and its home
     /// removed.
@@ -387,7 +387,7 @@ impl Server {
         &mut self,
         seat: SeatId,
         found: &[Process],
-        daemon: Option<&(Pid, OwnedFd)>,
+        daemons: &[(Pid, OwnedFd)],
     ) -> ToolResult {
         self.resolve_arrivals();
         if let Some((programs, _)) = &mut self.programs {
@@ -402,7 +402,7 @@ impl Server {
                 ended.push(process.pid);
             }
         }
-        if let Some((pid, pidfd)) = daemon {
+        for (pid, pidfd) in daemons {
             let pid = pid.as_raw_nonzero().get();
             if has_exited(pidfd.as_fd()).unwrap_or(true) {
                 ended.push(pid);

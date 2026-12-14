@@ -23,7 +23,7 @@ The shell gives:
 - git, which the link check uses to list the Markdown files;
 - libxkbcommon, which Smithay's keyboard links;
 - `YUNA_DBUS_DAEMON`, the absolute path of nixpkgs' `dbus-daemon`, which Yuna runs for each
-  agent's seat's accessibility bus and the D-Bus code's tests run, never the host's; Yuna's
+  agent's seat's accessibility and session buses and the D-Bus code's tests run, never the host's; Yuna's
   package sets the same;
 - `YUNA_UNSHARE`, the absolute path of util-linux's `unshare`, which the Opium test uses to put
   Opium in a network namespace, never the host's;
@@ -34,7 +34,8 @@ The shell gives:
   ([ADR-0123](docs/adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md));
 - `XKB_CONFIG_ROOT`, where the keyboard's default keymap comes from;
 - the applications the tests run in Yuna, kept off the shell's own `PATH`: Alacritty, GTK 4's
-  `gtk4-demo`, Qt's `qml`, `vkcube`, mpv and Wine, in `YUNA_APPLICATIONS_PATH`, with what the
+  `gtk4-demo`, GTK 3's `gtk3-demo`, Qt's `qml`, `vkcube`, mpv, Wine and D-Bus's `dbus-send`, in
+  `YUNA_APPLICATIONS_PATH`, with what the
   tests give them: `YUNA_XWAYLAND_PATH` (Xwayland's folder, Yuna's own `PATH` in the tests),
   `YUNA_LAVAPIPE_ICD` (Mesa's Vulkan on the CPU),
   `YUNA_FONTS_CONF` (DejaVu alone), `YUNA_QT_PLUGINS` and `YUNA_QML_IMPORTS` (for `qml`, which

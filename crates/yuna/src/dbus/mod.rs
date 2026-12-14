@@ -1,5 +1,5 @@
-//! Yuna's own D-Bus client: what the accessibility bus of an agent's seat needs, and nothing more
-//! (`mcp/accessibility/`).
+//! Yuna's own D-Bus client: what the accessibility bus and the session bus of an agent's seat
+//! need, and nothing more (`mcp/accessibility/`).
 //!
 //! - `message.rs`: a message, its header Yuna's own, its header and body encoded through zbus's
 //!   `wire` module, the D-Bus wire format alone: no connection, runtime or executor of zbus's.
@@ -46,6 +46,18 @@ pub(crate) const FAILED: &str = "org.freedesktop.DBus.Error.Failed";
 
 /// The error of a call of something Yuna does not do.
 pub(crate) const NOT_SUPPORTED: &str = "org.freedesktop.DBus.Error.NotSupported";
+
+/// The error of a call to an object Yuna does not have.
+pub(crate) const UNKNOWN_OBJECT: &str = "org.freedesktop.DBus.Error.UnknownObject";
+
+/// The error of a call of an interface an object does not have.
+pub(crate) const UNKNOWN_INTERFACE: &str = "org.freedesktop.DBus.Error.UnknownInterface";
+
+/// The error of `Properties.Get` for a property an interface does not have.
+pub(crate) const UNKNOWN_PROPERTY: &str = "org.freedesktop.DBus.Error.UnknownProperty";
+
+/// The error of `Properties.Set` for a property that cannot be written.
+pub(crate) const PROPERTY_READ_ONLY: &str = "org.freedesktop.DBus.Error.PropertyReadOnly";
 
 /// The address of a bus listening at `path`: `unix:path=` and the path, each byte outside the
 /// specification's unescaped set written `%xx`, so that a path with a space, a comma or a

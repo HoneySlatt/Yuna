@@ -230,7 +230,7 @@ pub enum SpawnCall {
         #[serde(default)]
         env: BTreeMap<String, String>,
         cwd: Option<String>,
-        /// Whether it joins its seat's accessibility bus.
+        /// Whether it joins its seat's accessibility bus, with its session bus.
         #[serde(default)]
         accessibility: bool,
     },

@@ -4,7 +4,7 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 
 - **Accessibility bus**: a D-Bus bus of an agent's seat of its own, on which programs started
   with `accessibility: true` publish their accessibility trees and Yuna is the registry; its
-  `dbus-daemon` starts with the seat's first such program.
+  `dbus-daemon` starts with the seat's first such program, beside the seat's *session bus*.
 - **Accessibility tree**: what a program's toolkit tells of its interface through AT-SPI: nodes,
   each with a role, a name, states and extents, from an application's root down to its windows,
   their widgets and their text.
@@ -400,6 +400,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   program; when it dies, the kernel ends every process of the seat; where the kernel refuses
   namespaces, the root of the seat's tree
   ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
+- **Seat's session bus**: a D-Bus session bus of an agent's seat of its own, given only to the
+  programs started with `accessibility: true`, beside its *accessibility bus*: Yuna owns
+  `org.a11y.Bus` there and says that accessibility is on, which AccessKit waits for
+  ([ADR-0190](adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
 - **Selection**: what a client offers to paste, as a list of MIME types: the clipboard or the
   primary selection. Each seat has its own.
 - **Self control** (parity): the parity script run with one tree as both base and head, which
@@ -425,6 +429,11 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Special workspace**: a hidden workspace shown over the current one by a key.
 - **State thread**: the thread that runs Yuna's event loop and owns its state; a panic there is
   fatal, unlike one on the X11 manager's or an encoder's thread.
+- **Stuck call**: a call of an accessibility walk that still waits for its application's reply
+  once its walk ended, at its deadline or its wait's end: it counts against that application
+  until a reply, or the application's end, releases it. An application with a stuck call past
+  its deadline and no message since is *not answering*: a walk asks it nothing and says so
+  ([ADR-0190](adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
 - **Strip**: in scrolling columns, the row of columns of a workspace; the **view** is the part of
   it the output shows, and scrolls to keep the focused column whole.
 - **Subscription** (IPC): a connection to the IPC socket that asked `subscribe`: it is sent a
@@ -508,7 +517,7 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   fixed for that Xwayland's life: how many X11 pixels a logical unit is
   ([ADR-0124](adr/0124-x11-windows-across-outputs-of-different-scales.md)).
 - **Yuna's own processes**: the programs Yuna starts itself, outside every *seat's init*: Xwayland
-  and each seat's dbus-daemon. Each starts through `yuna_process::spawn_own_process`, in a session
+  and each seat's two dbus-daemons. Each starts through `yuna_process::spawn_own_process`, in a session
   of its own, ends with Yuna by its parent-death signal, and keeps none of Yuna's ambient
   capabilities
   ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).

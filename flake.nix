@@ -69,9 +69,9 @@
         # Tells scripts/check.sh that it runs in this shell.
         YUNA_DEV_SHELL = "1";
 
-        # The dbus-daemon Yuna runs for each agent's seat's accessibility bus, by its absolute
-        # path, nixpkgs' own, never the host's (crates/yuna/src/dbus/mod.rs); the package's
-        # wrapper sets the same.
+        # The dbus-daemon Yuna runs for each of an agent's seat's two buses, its accessibility bus
+        # and its session bus, by its absolute path, nixpkgs' own, never the host's
+        # (crates/yuna/src/dbus/mod.rs); the package's wrapper sets the same.
         YUNA_DBUS_DAEMON = "${pkgs.dbus}/bin/dbus-daemon";
 
         # The `unshare` that puts Opium in a network namespace of its own in the weekly job's test
@@ -98,19 +98,22 @@
 
         # What the applications' tests give each application, so that it draws the same on every
         # machine, on the CPU (crates/yuna/tests/applications.rs, ADR-0025). Its PATH, of the
-        # store alone: a terminal, GTK 4's demo (in GTK's development output), Qt's QML runner,
-        # Vulkan's cube, mpv, whose surface declares its colours (ADR-0050), Wine, whose own
-        # notepad runs on X11, and `sleep` and `env` for the terminal and the tests. Wine is the
-        # 64-bit build, all notepad needs: the WoW64 build, for 32-bit programs too, is 287 MB
-        # larger. Kept off the shell's own PATH, so that GTK's development files never reach the
-        # shell's builds.
+        # store alone: a terminal, GTK 4's and GTK 3's demos (in GTK's development outputs), Qt's
+        # QML runner, Vulkan's cube, mpv, whose surface declares its colours (ADR-0050), Wine,
+        # whose own notepad runs on X11, `dbus-send`, with which a test asks its seat's session
+        # bus (crates/yuna/tests/mcp.rs, ADR-0190), and `sleep` and `env` for the terminal and the
+        # tests. Wine is the 64-bit build, all notepad needs: the WoW64 build, for 32-bit programs
+        # too, is 287 MB larger. Kept off the shell's own PATH, so that GTK's development files
+        # never reach the shell's builds.
         YUNA_APPLICATIONS_PATH = pkgs.lib.makeBinPath [
           pkgs.alacritty
           pkgs.gtk4.dev
+          pkgs.gtk3.dev
           pkgs.qt6.qtdeclarative
           pkgs.vulkan-tools
           pkgs.mpv
           pkgs.wine64Packages.stable
+          pkgs.dbus
           pkgs.coreutils
         ];
         # The consumers' sources, which crates/yuna/tests/consumers.rs runs (ADR-0089).

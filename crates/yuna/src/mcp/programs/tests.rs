@@ -166,20 +166,28 @@ fn a_program_gets_its_seats_x_display_and_cookie_not_yunas() {
     assert_eq!(environment[OsStr::new("DISPLAY")], ":5");
 }
 
-/// With accessibility, a program gets its seat's bus and the switches that turn its toolkit
-/// on; without, the two that keep its toolkit from looking; an agent's own value of any of
-/// them wins, as for every variable.
+/// A seat's two buses, as `spawn` gives them to a program started with accessibility.
+fn seat_buses() -> SeatBuses {
+    SeatBuses {
+        accessibility: "unix:path=/r/seat-2.a11y/bus".to_owned(),
+        session: "unix:path=/r/seat-2.session/bus".to_owned(),
+    }
+}
+
+/// With accessibility, a program gets its seat's two buses and the switches that turn its
+/// toolkit on; without, the two that keep its toolkit from looking; an agent's own value of any
+/// of them wins, as for every variable.
 #[test]
 fn a_program_gets_its_seats_bus_or_the_switches_that_keep_its_toolkit_off() {
     let mut accessible = BTreeMap::new();
-    add_accessibility_variables(
-        &mut accessible,
-        Some("unix:path=/r/seat-2.a11y/bus"),
-        &BTreeMap::new(),
-    );
+    add_accessibility_variables(&mut accessible, Some(&seat_buses()), &BTreeMap::new());
     assert_eq!(
         accessible[OsStr::new(BUS_VARIABLE)],
         "unix:path=/r/seat-2.a11y/bus"
+    );
+    assert_eq!(
+        accessible[OsStr::new("DBUS_SESSION_BUS_ADDRESS")],
+        "unix:path=/r/seat-2.session/bus"
     );
     for (name, value) in ACCESSIBILITY_VARIABLES {
         assert_eq!(accessible[OsStr::new(name)], *value, "{name}");
@@ -195,6 +203,88 @@ fn a_program_gets_its_seats_bus_or_the_switches_that_keep_its_toolkit_off() {
     let mut chosen = BTreeMap::from([(OsString::from("GTK_A11Y"), OsString::from("accesskit"))]);
     add_accessibility_variables(&mut chosen, None, &added);
     assert_eq!(chosen[OsStr::new("GTK_A11Y")], "accesskit");
+}
+
+/// The whole environment of a program on seat 2, with its X display or without, with its seat's
+/// buses or without, the agent's `added` given.
+fn environment_of(
+    x11: bool,
+    buses: Option<&SeatBuses>,
+    added: &BTreeMap<String, String>,
+) -> BTreeMap<OsString, OsString> {
+    let display = X11Display {
+        number: 12,
+        xauthority: PathBuf::from("/r/seat-2.x11/Xauthority"),
+        server: None,
+    };
+    let mut environment = program_environment(
+        std::iter::empty(),
+        Path::new("/r"),
+        Path::new("/w"),
+        x11.then_some(&display),
+        SeatId(2),
+        added,
+    );
+    add_accessibility_variables(&mut environment, buses, added);
+    environment
+}
+
+/// A program started with accessibility gets its seat's session bus, on which Yuna says that
+/// accessibility is on: over the `disabled:` its X display sets, and without an X display too.
+/// One started without gets none: `disabled:` with an X display, nothing without.
+#[test]
+fn a_program_with_accessibility_gets_its_seats_session_bus() {
+    let session = |environment: &BTreeMap<OsString, OsString>| {
+        environment
+            .get(OsStr::new("DBUS_SESSION_BUS_ADDRESS"))
+            .and_then(|value| value.to_str())
+            .map(str::to_owned)
+    };
+    let none = BTreeMap::new();
+    for x11 in [true, false] {
+        let accessible = environment_of(x11, Some(&seat_buses()), &none);
+        assert_eq!(
+            session(&accessible).as_deref(),
+            Some("unix:path=/r/seat-2.session/bus"),
+            "with an X display: {x11}"
+        );
+        assert_eq!(
+            accessible[OsStr::new(BUS_VARIABLE)],
+            "unix:path=/r/seat-2.a11y/bus"
+        );
+    }
+    assert_eq!(
+        session(&environment_of(true, None, &none)).as_deref(),
+        Some("disabled:")
+    );
+    assert_eq!(session(&environment_of(false, None, &none)), None);
+}
+
+/// An agent's own session bus wins over its seat's, as every variable it gives does, with an X
+/// display or without; the accessibility bus is still its seat's.
+#[test]
+fn an_agents_own_session_bus_wins() {
+    let added = BTreeMap::from([(
+        "DBUS_SESSION_BUS_ADDRESS".to_owned(),
+        "unix:path=/agent/bus".to_owned(),
+    )]);
+    for x11 in [true, false] {
+        let environment = environment_of(x11, Some(&seat_buses()), &added);
+        assert_eq!(
+            environment[OsStr::new("DBUS_SESSION_BUS_ADDRESS")],
+            "unix:path=/agent/bus",
+            "with an X display: {x11}"
+        );
+        assert_eq!(
+            environment[OsStr::new(BUS_VARIABLE)],
+            "unix:path=/r/seat-2.a11y/bus"
+        );
+    }
+    let without = environment_of(true, None, &added);
+    assert_eq!(
+        without[OsStr::new("DBUS_SESSION_BUS_ADDRESS")],
+        "unix:path=/agent/bus"
+    );
 }
 
 /// A seat's dbus-daemon gets Yuna's kept variables, no session bus and its seat's

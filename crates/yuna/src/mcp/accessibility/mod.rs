@@ -1,57 +1,79 @@
-//! Accessibility in `yuna mcp`: each agent's seat has an accessibility bus of its own, on which
-//! Yuna is the AT-SPI registry and the one reader, so that an agent reads the accessibility tree
-//! of the programs it started with `accessibility: true`, through MCP alone.
+//! Accessibility in `yuna mcp`: each agent's seat has two buses of its own, on which Yuna is the
+//! AT-SPI registry and the one reader, so that an agent reads the accessibility tree of the
+//! programs it started with `accessibility: true`, through MCP alone
+//! ([ADR-0190](../../../../../docs/adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
 //!
-//! - `bus.rs`: the seat's `dbus-daemon`, started by the seat's first `spawn start` with
-//!   accessibility, never before; its stages up to Yuna owning `org.a11y.atspi.Registry`.
-//! - `registry.rs`: Yuna's answers to what toolkits ask of the registry, every call listed.
+//! - `bus.rs`: the seat's two `dbus-daemon`s, the accessibility bus and the session bus, started
+//!   by the seat's first `spawn start` with accessibility, never before; their stages up to Yuna
+//!   owning its name on each; their bounds.
+//! - `registry.rs`: Yuna's answers, on the accessibility bus, to what toolkits ask of the
+//!   registry, every call listed.
+//! - `session.rs`: Yuna's answers, on the session bus, as `org.a11y.Bus`: accessibility is on,
+//!   and where the accessibility bus is. AccessKit turns on only once it is told so.
 //! - `reader.rs`: a walk of the applications' trees for one call.
+//! - `flights.rs`: the walks' calls waiting on the accessibility bus, and what an application that
+//!   does not answer owes.
 //! - `names.rs`: AT-SPI's names of roles and states.
 //!
-//! Everything runs on Yuna's loop, through Yuna's own D-Bus connection (`crate::dbus`): the
-//! sources of each bus (its daemon's pidfd, its address's pipe, its connection's socket) and the
-//! calls' timers only note what came; after each round, [`Accessibility::service`] reads the
-//! buses, answers the toolkits, sends the walks' calls and answers the calls that are done.
+//! Everything runs on Yuna's loop, through Yuna's own D-Bus connection to each bus
+//! (`crate::dbus`): the sources of each bus (its daemon's pidfd, its address's pipe, its
+//! connection's socket) and the calls' timers only note what came; after each round,
+//! [`Accessibility::service`] reads the buses, answers the toolkits, sends the walks' calls and
+//! answers the calls that are done.
+//!
+//! **The buses' lives.** A seat's two buses start together, each when absent, with the seat's
+//! first program started with accessibility; the program waits until Yuna owns both names, then
+//! gets both addresses. Each is watched on its own: an accessibility bus that ends is forgotten,
+//! its calls failed, and started again on demand while the session bus stays, whose
+//! `GetAddress` names the same address; a session bus that ends takes its GLib programs with it
+//! and is started again on demand. Both end with their seat, among its processes, and with Yuna.
 //!
 //! **A call**, `accessibility {seat, window?, pid?, name?, role?, states?, max_nodes?,
-//! wait_ms?}`, walks the trees of the applications embedded on the seat's bus, only those whose
-//! process is the `pid` or `window`'s given, each application's process being its connection's,
-//! as the bus gives it (`GetConnectionUnixProcessID`). A node is given when its role is `role`,
-//! its name holds `name`, compared lowercased, and its states hold every one of `states`. Its
-//! window is the seat's window of its application's process; when that process has several,
-//! the one whose title is the name of the node's window node, the root's child above it. Its
-//! rectangle is in its output's logical units from the output's corner, the units `pointer`
+//! wait_ms?}`, walks the trees of the applications embedded on the seat's accessibility bus, only
+//! those whose process is the `pid` or `window`'s given, each application's process being its
+//! connection's, as the bus gives it (`GetConnectionUnixProcessID`). A node is given when its role
+//! is `role`, its name holds `name`, compared lowercased, and its states hold every one of
+//! `states`. Its window is the seat's window of its application's process; when that process has
+//! several, the one whose title is the name of the node's window node, the root's child above it.
+//! Its rectangle is in its output's logical units from the output's corner, the units `pointer`
 //! takes: where Yuna draws the window, plus the node's extents in window coordinates less its
 //! window node's ([`reader::Walk::rect_in_window`]): GTK 4 counts them from its window widget's
 //! origin, Qt from its window's corner, and Qt on X11 in its own logical pixels, Xwayland's
 //! pixels divided by its device pixel ratio, which is Xwayland's scale (ADR-0068).
 //!
 //! Bounds: at most [`MAX_NODES`] nodes visited by a call, fewer with `max_nodes`;
-//! [`reader::MAX_DEPTH`] levels; [`reader::IN_FLIGHT_PER_APP`] calls in flight to one
-//! application, [`MAX_IN_FLIGHT`] on one bus; [`reader::MAX_MATCHES`] nodes given; the
-//! applications, then the nodes, fewer when they would take the call's text block past
-//! [`MAX_TEXT_REPLY`](super::tools::MAX_TEXT_REPLY), `more` true then (`call_result`);
-//! [`MAX_TEXT`] characters of a name or a description given; a reply is the bus's message size
-//! at most (`crate::dbus::MAX_MESSAGE`). Each application of a walk has [`APP_DEADLINE`]: one that
-//! does not answer by then costs that deadline, is told as such, and never holds the others.
-//! A call with `wait_ms`, at most [`MAX_WAIT`] on real time, walks again while nothing matches:
-//! once an application embeds, a client of its seat commits or a process is known, no sooner than
-//! [`REWALK_AFTER`] after the last walk, and at least every [`REWALK_INTERVAL`]. Its first walk
-//! always ends; a later one is cut by the wait's end. Calls count against
-//! [`MAX_WAITING_CALLS`](super::tools::MAX_WAITING_CALLS) while in flight, fail when their seat
-//! closes, and are dropped by `notifications/cancelled`. At rest, once every call is answered,
-//! nothing runs: no timer, no poll.
+//! [`reader::MAX_DEPTH`] levels; [`reader::IN_FLIGHT_PER_APP`] calls waiting on one application,
+//! every walk's and the stuck calls together, [`MAX_IN_FLIGHT`] in flight on one bus;
+//! [`reader::MAX_MATCHES`] nodes given; the applications, then the nodes, fewer when they would
+//! take the call's text block past [`MAX_TEXT_REPLY`](super::tools::MAX_TEXT_REPLY), `more` true
+//! then (`call_result`); [`MAX_TEXT`] characters of a name or a description given; a reply is the
+//! bus's message size at most (`crate::dbus::MAX_MESSAGE`). Each application of a walk has
+//! [`APP_DEADLINE`]: one that does not answer by then costs that deadline, is told as such, and
+//! never holds the others. The buses have no reply timeout: the calls a walk still waits on when
+//! it ends become stuck calls of their application, which take their part of its room; once they
+//! are overdue and nothing came from it since, a later walk asks it nothing and says it is not
+//! answering (`flights.rs`). A reply is taken only from the connection its call went to, or from
+//! the bus, which answers for a callee that left. A call with `wait_ms`, at most [`MAX_WAIT`] on
+//! real time, walks again while nothing matches: once an application embeds, a client of its
+//! seat commits or a process is known, no sooner than [`REWALK_AFTER`] after the last walk, and
+//! at least every [`REWALK_INTERVAL`]. Its first walk always ends; a later one is cut by the
+//! wait's end. Calls count against [`MAX_WAITING_CALLS`](super::tools::MAX_WAITING_CALLS) while
+//! in flight, fail when their seat closes or its accessibility bus ends, and are dropped by
+//! `notifications/cancelled`. At rest, once every call is answered, nothing runs: no timer, no
+//! poll, in Yuna or in either daemon.
 
 mod bus;
+mod flights;
 mod names;
 mod reader;
 mod registry;
+mod session;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -72,9 +94,10 @@ use crate::dbus::{
 use crate::events::cut;
 use crate::rest::{Source, Wake, insert_source};
 use crate::state::State;
-use bus::{BusFiles, START_LIMIT};
-use reader::{AppWalk, Filter, Query, Walk};
-use registry::{REGISTRY_NAME, Registry};
+use bus::{BusFiles, BusKind, START_LIMIT};
+use flights::Flights;
+use reader::{AppWalk, Filter, Query, Room, Walk};
+use registry::Registry;
 
 pub(super) use bus::DAEMON;
 
@@ -118,9 +141,9 @@ enum Stage {
         source: RegistrationToken,
         read: Vec<u8>,
     },
-    /// Yuna's connection authenticates and asks for the registry's name.
+    /// Yuna's connection authenticates and asks for its name.
     Connecting(Link),
-    /// Yuna owns the name: programs may be given the address.
+    /// Yuna owns its name.
     Ready(Link),
     /// The daemon is killed, for the reason recorded; its end is awaited.
     Ending,
@@ -137,29 +160,71 @@ struct Link {
 }
 
 /// What Yuna waits for, by the serial of its call on a bus: each removed with its reply, which
-/// the bus always sends, an error after its reply timeout at the latest.
+/// the callee sends, or the bus at once when the callee leaves. A walk's call to a program that
+/// never answers stays, a stuck call ([`Flights`]).
 #[derive(Debug, Clone)]
 enum Pending {
-    RegistryName,
+    /// The name Yuna owns on the bus ([`BusKind::name`]).
+    Name,
     Match,
     /// The process of the application on this connection.
     Process(String),
-    /// A walk's call: its call's key, its walk's serial, its application, its node and what it
-    /// asks.
+    /// A walk's call: its call's key, its walk's serial, its application, by index in the walk
+    /// and by bus name, its node, what it asks, and when it was sent.
     Walk {
         call: u64,
         walk: u64,
         app: usize,
+        bus_name: String,
         node: usize,
         query: Query,
+        sent: Instant,
     },
+    /// A walk's call its walk no longer waits for: a stuck call of the application of this bus
+    /// name.
+    Stuck(String),
 }
 
-/// One seat's accessibility bus.
+impl Pending {
+    /// Whether a reply from `sender` answers this call: one from the connection the call went
+    /// to, or from the bus, which answers Yuna's calls to itself and a call whose callee left.
+    /// The bus sets every sender, and refuses a reply nobody asked for, but Yuna's count of the
+    /// calls waiting does not lean on the bus's policy: a reply from another connection with the
+    /// right serial is not taken.
+    fn answered_by(&self, sender: Option<&str>) -> bool {
+        let Some(sender) = sender else {
+            return false;
+        };
+        sender == BUS_NAME
+            || match self {
+                Pending::Walk { bus_name, .. } | Pending::Stuck(bus_name) => sender == bus_name,
+                Pending::Name | Pending::Match | Pending::Process(_) => false,
+            }
+    }
+}
+
+/// Takes from `pending` the call that `reply` answers, if any: its serial and what it was, only
+/// when `reply` comes from the connection that may answer it ([`Pending::answered_by`]).
+fn answered_call(pending: &mut HashMap<u32, Pending>, reply: &Message) -> Option<(u32, Pending)> {
+    let serial = reply.reply_serial?;
+    let call = pending.get(&serial)?;
+    if !call.answered_by(reply.sender.as_deref()) {
+        tracing::debug!(
+            serial,
+            sender = reply.sender.as_deref(),
+            "a reply from a connection the call did not go to is dropped"
+        );
+        return None;
+    }
+    pending.remove(&serial).map(|call| (serial, call))
+}
+
+/// One of a seat's `dbus-daemon`s and Yuna's connection to it: what both buses share.
 #[derive(Debug)]
-struct SeatBus {
+struct Daemon {
     number: u64,
     seat: SeatId,
+    kind: BusKind,
     files: BusFiles,
     address: String,
     pid: Pid,
@@ -170,33 +235,110 @@ struct SeatBus {
     /// How its daemon ended, when `yuna mcp`'s reaping of every child took it first.
     reaped: Option<End>,
     stage: Stage,
-    registry: Registry,
     pending: HashMap<u32, Pending>,
-    /// Walks' calls in flight.
-    in_flight: usize,
     /// Why it is ending, once it is.
     failure: Option<String>,
 }
 
-/// Where a seat's bus is, for `spawn start`.
+/// A seat's accessibility bus: its daemon, Yuna's registry there, and its walks' calls.
+#[derive(Debug)]
+struct AccessibilityBus {
+    daemon: Daemon,
+    registry: Registry,
+    flights: Flights,
+}
+
+/// A seat's session bus: its daemon, and the address `GetAddress` names, the seat's accessibility
+/// bus's, which stays the same while that bus starts again or is absent.
+#[derive(Debug)]
+struct SessionBus {
+    daemon: Daemon,
+    accessibility_address: String,
+}
+
+/// The seats' buses, each kind by seat.
+#[derive(Debug, Default)]
+struct Buses {
+    accessibility: HashMap<SeatId, AccessibilityBus>,
+    session: HashMap<SeatId, SessionBus>,
+}
+
+impl Buses {
+    fn get(&self, seat: SeatId, kind: BusKind) -> Option<&Daemon> {
+        match kind {
+            BusKind::Accessibility => self.accessibility.get(&seat).map(|bus| &bus.daemon),
+            BusKind::Session => self.session.get(&seat).map(|bus| &bus.daemon),
+        }
+    }
+
+    fn get_mut(&mut self, seat: SeatId, kind: BusKind) -> Option<&mut Daemon> {
+        match kind {
+            BusKind::Accessibility => self.accessibility.get_mut(&seat).map(|bus| &mut bus.daemon),
+            BusKind::Session => self.session.get_mut(&seat).map(|bus| &mut bus.daemon),
+        }
+    }
+
+    /// Forgets `seat`'s bus of `kind`, and gives its daemon.
+    fn remove(&mut self, seat: SeatId, kind: BusKind) -> Option<Daemon> {
+        match kind {
+            BusKind::Accessibility => self.accessibility.remove(&seat).map(|bus| bus.daemon),
+            BusKind::Session => self.session.remove(&seat).map(|bus| bus.daemon),
+        }
+    }
+
+    /// Every daemon, both kinds.
+    fn daemons(&self) -> impl Iterator<Item = &Daemon> {
+        self.accessibility
+            .values()
+            .map(|bus| &bus.daemon)
+            .chain(self.session.values().map(|bus| &bus.daemon))
+    }
+
+    fn daemons_mut(&mut self) -> impl Iterator<Item = &mut Daemon> {
+        self.accessibility
+            .values_mut()
+            .map(|bus| &mut bus.daemon)
+            .chain(self.session.values_mut().map(|bus| &mut bus.daemon))
+    }
+
+    /// The seat and kind of the bus numbered `number`.
+    fn key_of(&self, number: u64) -> Option<(SeatId, BusKind)> {
+        self.daemons()
+            .find(|daemon| daemon.number == number)
+            .map(|daemon| (daemon.seat, daemon.kind))
+    }
+}
+
+/// Where a seat's buses are, for `spawn start`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BusState {
-    /// No bus: the next program with accessibility starts one.
+    /// One bus or both are absent, and none is being ended: the next program with accessibility
+    /// starts what is missing ([`Accessibility::start_buses`]).
     Absent,
-    /// Starting: a program waits for it.
+    /// Both are there, one at least still starting: a program waits.
     Starting,
-    /// Ready at this address.
-    Ready(String),
-    /// Being ended, its daemon killed and not yet reaped, for this reason.
+    /// Both are ready, at these addresses.
+    Ready {
+        accessibility: String,
+        session: String,
+    },
+    /// One is being ended, its daemon killed and not yet reaped, for this reason.
     Ending(String),
+}
+
+/// The folders of a seat's two buses, in the programs' folder.
+#[derive(Debug, Clone)]
+pub(super) struct BusFolders {
+    pub accessibility: PathBuf,
+    pub session: PathBuf,
 }
 
 /// What a round of [`Accessibility::service`] did that the server answers.
 #[derive(Debug, Default)]
 pub(super) struct Outcome {
-    /// The seats whose bus became ready.
+    /// The seats one of whose buses became ready.
     pub ready: Vec<SeatId>,
-    /// The seats whose bus ended or could not start, and why.
+    /// The seats one of whose buses ended or could not start, and why.
     pub ended: Vec<(SeatId, String)>,
     /// The calls answered.
     pub answers: Vec<Answer>,
@@ -246,11 +388,11 @@ struct UnderWay {
     started: Instant,
 }
 
-/// The accessibility buses of the seats and the calls in flight.
+/// The buses of the seats and the calls in flight.
 pub(super) struct Accessibility {
     handle: LoopHandle<'static, State>,
     notes: Rc<RefCell<Notes>>,
-    buses: HashMap<SeatId, SeatBus>,
+    buses: Buses,
     next_bus: u64,
     calls: Vec<TreeCall>,
     next_call: u64,
@@ -267,7 +409,7 @@ impl Accessibility {
         Accessibility {
             handle,
             notes: Rc::default(),
-            buses: HashMap::new(),
+            buses: Buses::default(),
             next_bus: 1,
             calls: Vec::new(),
             next_call: 1,
@@ -277,40 +419,58 @@ impl Accessibility {
         }
     }
 
-    /// Where `seat`'s bus is.
+    /// Where `seat`'s buses are.
     pub(super) fn bus_state(&self, seat: SeatId) -> BusState {
-        let Some(bus) = self.buses.get(&seat) else {
-            return BusState::Absent;
-        };
-        match &bus.stage {
-            Stage::Ready(_) => BusState::Ready(bus.address.clone()),
-            Stage::Ending => BusState::Ending(bus.failure.clone().unwrap_or_default()),
-            Stage::Starting { .. } | Stage::Connecting(_) => BusState::Starting,
+        let accessibility = self.buses.get(seat, BusKind::Accessibility);
+        let session = self.buses.get(seat, BusKind::Session);
+        if let Some(ending) = [accessibility, session]
+            .into_iter()
+            .flatten()
+            .find(|daemon| matches!(daemon.stage, Stage::Ending))
+        {
+            return BusState::Ending(ending.failure.clone().unwrap_or_default());
+        }
+        match (accessibility, session) {
+            (Some(accessibility), Some(session)) => match (&accessibility.stage, &session.stage) {
+                (Stage::Ready(_), Stage::Ready(_)) => BusState::Ready {
+                    accessibility: accessibility.address.clone(),
+                    session: session.address.clone(),
+                },
+                _ => BusState::Starting,
+            },
+            _ => BusState::Absent,
         }
     }
 
-    /// The process of `seat`'s daemon, which belongs to the seat's processes.
+    /// The processes of `seat`'s daemons, which belong to the seat's processes.
     #[cfg(test)]
-    pub(super) fn daemon_pid(&self, seat: SeatId) -> Option<Pid> {
-        self.buses.get(&seat).map(|bus| bus.pid)
+    pub(super) fn daemon_pids(&self, seat: SeatId) -> Vec<Pid> {
+        [BusKind::Accessibility, BusKind::Session]
+            .into_iter()
+            .filter_map(|kind| self.buses.get(seat, kind).map(|daemon| daemon.pid))
+            .collect()
     }
 
-    /// The process of `seat`'s daemon, which its seat's closing ends: its pid, and a pidfd that
-    /// names it, a copy of the bus's own, which stays once the bus is forgotten. None without a
-    /// bus, or when the copy cannot be made, out of descriptors: the daemon then ends with Yuna.
-    pub(super) fn daemon(&self, seat: SeatId) -> Option<(Pid, OwnedFd)> {
-        let bus = self.buses.get(&seat)?;
-        match bus.pidfd.try_clone() {
-            Ok(pidfd) => Some((bus.pid, pidfd)),
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    seat = seat.0,
-                    "a closing seat's accessibility daemon cannot be named: it ends with Yuna"
-                );
-                None
-            }
-        }
+    /// The processes of `seat`'s daemons, which its seat's closing ends: each one's pid, and a
+    /// pidfd that names it, a copy of the bus's own, which stays once the bus is forgotten. A
+    /// daemon whose copy cannot be made, out of descriptors, is left out: it then ends with Yuna.
+    pub(super) fn daemons(&self, seat: SeatId) -> Vec<(Pid, OwnedFd)> {
+        [BusKind::Accessibility, BusKind::Session]
+            .into_iter()
+            .filter_map(|kind| self.buses.get(seat, kind))
+            .filter_map(|daemon| match daemon.pidfd.try_clone() {
+                Ok(pidfd) => Some((daemon.pid, pidfd)),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        seat = seat.0,
+                        "a closing seat's {} daemon cannot be named: it ends with Yuna",
+                        daemon.kind.words()
+                    );
+                    None
+                }
+            })
+            .collect()
     }
 
     /// How many calls are in flight: they count among the waiting calls.
@@ -324,34 +484,74 @@ impl Accessibility {
         self.calls.iter().map(|call| call.reserved)
     }
 
-    /// Starts `seat`'s bus in `folder`, its daemon with `environment`, its output to what `log`
-    /// makes of its log's path; dbus-daemon is the one `crate::dbus::find_daemon` finds.
-    /// Refused, with the reason, when the daemon is not there or cannot start. On the state
-    /// thread, as every process Yuna starts
+    /// Starts `seat`'s buses that are absent, in `folders`, their daemons with `environment`,
+    /// their output to what `log` makes of each log's path; dbus-daemon is the one
+    /// `crate::dbus::find_daemon` finds. Refused, with the reason, when the daemon is not there,
+    /// a socket's path is too long, or a daemon cannot start. What can be checked is checked for
+    /// both buses before either starts; a bus this call started when the other then fails is
+    /// ended, so that a start that fails leaves nothing of its own running. On the state thread,
+    /// as every process Yuna starts
     /// ([ADR-0174](../../../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)):
-    /// the daemon's parent-death signal follows the thread that starts it, which lives as long as
+    /// a daemon's parent-death signal follows the thread that starts it, which lives as long as
     /// Yuna.
-    pub(super) fn start_bus(
+    pub(super) fn start_buses(
         &mut self,
         seat: SeatId,
-        folder: PathBuf,
+        folders: BusFolders,
         environment: BTreeMap<OsString, OsString>,
-        log: impl FnOnce(&std::path::Path) -> std::io::Result<OwnedFd>,
+        mut log: impl FnMut(&Path) -> std::io::Result<OwnedFd>,
     ) -> Result<(), String> {
-        if self.buses.contains_key(&seat) {
-            return Ok(());
+        let accessibility_address =
+            unix_address(&BusFiles::in_folder(folders.accessibility.clone()).socket);
+        let absent: Vec<(BusKind, BusFiles)> = [
+            (BusKind::Accessibility, folders.accessibility),
+            (BusKind::Session, folders.session),
+        ]
+        .into_iter()
+        .filter(|(kind, _)| self.buses.get(seat, *kind).is_none())
+        .map(|(kind, folder)| (kind, BusFiles::in_folder(folder)))
+        .collect();
+        for (kind, files) in &absent {
+            bus::check_socket_path(*kind, &files.socket)?;
         }
         let program = crate::dbus::find_daemon()?;
-        let files = BusFiles::in_folder(folder);
-        bus::check_socket_path(&files.socket)?;
+        let mut started = Vec::new();
+        for (kind, files) in absent {
+            match self.start_daemon(seat, kind, &program, files, environment.clone(), &mut log) {
+                Ok(daemon) => self.add_bus(daemon, &accessibility_address),
+                Err(reason) => {
+                    for other in started {
+                        let why = format!("the seat's {} could not start: {reason}", kind.words());
+                        self.end_bus(seat, other, why);
+                    }
+                    return Err(reason);
+                }
+            }
+            started.push(kind);
+        }
+        Ok(())
+    }
+
+    /// Starts `seat`'s daemon of `kind`, whose files are `files`, with `program`, as
+    /// [`Accessibility::start_buses`] does once its socket's path is checked, and watches it:
+    /// the bus starting, to be recorded ([`Accessibility::add_bus`]).
+    fn start_daemon(
+        &mut self,
+        seat: SeatId,
+        kind: BusKind,
+        program: &Path,
+        files: BusFiles,
+        environment: BTreeMap<OsString, OsString>,
+        log: impl FnOnce(&Path) -> std::io::Result<OwnedFd>,
+    ) -> Result<Daemon, String> {
         let address = unix_address(&files.socket);
-        let started = bus::start(&program, &files, &address, environment, log)
+        let started = bus::start(program, kind, &files, &address, environment, log)
             .map_err(|error| format!("{DAEMON} could not start: {error}"))?;
         let number = self.next_bus;
         self.next_bus += 1;
         let fail_start = |error: String| {
             kill(&started.pidfd);
-            format!("the accessibility bus could not be watched: {error}")
+            format!("the {} could not be watched: {error}", kind.words())
         };
         let pidfd_source = self
             .watch(
@@ -388,32 +588,51 @@ impl Accessibility {
         tracing::info!(
             seat = seat.0,
             pid = started.pid.as_raw_nonzero().get(),
-            "an accessibility bus starts"
+            "a seat's {} starts",
+            kind.words()
         );
-        self.buses.insert(
+        Ok(Daemon {
+            number,
             seat,
-            SeatBus {
-                number,
-                seat,
-                files,
-                address,
-                pid: started.pid,
-                pidfd: started.pidfd,
-                pidfd_source,
-                start_timer,
-                reaped: None,
-                stage: Stage::Starting {
-                    address: started.address,
-                    source: address_source,
-                    read: Vec::new(),
-                },
-                registry: Registry::default(),
-                pending: HashMap::new(),
-                in_flight: 0,
-                failure: None,
+            kind,
+            files,
+            address,
+            pid: started.pid,
+            pidfd: started.pidfd,
+            pidfd_source,
+            start_timer,
+            reaped: None,
+            stage: Stage::Starting {
+                address: started.address,
+                source: address_source,
+                read: Vec::new(),
             },
-        );
-        Ok(())
+            pending: HashMap::new(),
+            failure: None,
+        })
+    }
+
+    /// Records `daemon`, one of its seat's buses, starting; a session bus's `GetAddress` names
+    /// `accessibility_address`.
+    fn add_bus(&mut self, daemon: Daemon, accessibility_address: &str) {
+        let seat = daemon.seat;
+        match daemon.kind {
+            BusKind::Accessibility => {
+                let bus = AccessibilityBus {
+                    daemon,
+                    registry: Registry::default(),
+                    flights: Flights::default(),
+                };
+                self.buses.accessibility.insert(seat, bus);
+            }
+            BusKind::Session => {
+                let bus = SessionBus {
+                    daemon,
+                    accessibility_address: accessibility_address.to_owned(),
+                };
+                self.buses.session.insert(seat, bus);
+            }
+        }
     }
 
     /// A source on a copy of `fd` that notes bus `number`, named `wake`.
@@ -517,18 +736,20 @@ impl Accessibility {
             }
         };
         let ready = matches!(
-            self.buses.get(&seat).map(|bus| &bus.stage),
+            self.buses
+                .get(seat, BusKind::Accessibility)
+                .map(|bus| &bus.stage),
             Some(Stage::Ready(_))
         );
         if !ready && wait.is_zero() {
             return Some(ToolResult::failed(no_bus_message(
                 seat,
-                self.buses.contains_key(&seat),
+                self.buses.accessibility.contains_key(&seat),
             )));
         }
         if let Some(pid) = pid
             && wait.is_zero()
-            && !self.buses[&seat]
+            && !self.buses.accessibility[&seat]
                 .registry
                 .apps()
                 .iter()
@@ -561,32 +782,48 @@ impl Accessibility {
         None
     }
 
-    /// Records how a child that `yuna mcp`'s reaping took ended, when it is a seat's daemon:
-    /// its pidfd then finds it reaped, its end unknown.
+    /// Records how a child that `yuna mcp`'s reaping took ended, when it is one of the seats'
+    /// daemons: its pidfd then finds it reaped, its end unknown.
     pub(super) fn child_reaped(&mut self, pid: Pid, status: WaitStatus) {
-        if let Some(bus) = self.buses.values_mut().find(|bus| bus.pid == pid) {
-            bus.reaped = End::of(status);
+        if let Some(daemon) = self.buses.daemons_mut().find(|daemon| daemon.pid == pid) {
+            daemon.reaped = End::of(status);
         }
     }
 
     /// Drops the calls of request `id`, unanswered.
     pub(super) fn cancel(&mut self, id: &Value) {
-        let handle = self.handle.clone();
-        self.calls.retain(|call| {
-            let cancelled = &call.id == id;
-            if cancelled && let Some((token, _)) = call.timer {
-                handle.remove(token);
+        let mut index = 0;
+        while index < self.calls.len() {
+            if &self.calls[index].id != id {
+                index += 1;
+                continue;
             }
-            !cancelled
-        });
+            let call = self.calls.remove(index);
+            self.drop_call(call);
+        }
     }
 
-    /// Forgets `seat`'s bus and fails its calls, the seat closing: its daemon is ended among the
-    /// seat's processes, its folder removed.
+    /// Forgets `call`: its timer removed, the calls its walk still waits on left to their
+    /// applications as stuck calls.
+    fn drop_call(&mut self, call: TreeCall) {
+        if let Some((token, _)) = call.timer {
+            self.handle.remove(token);
+        }
+        if let Some(under_way) = call.walk
+            && let Some(bus) = self.buses.accessibility.get_mut(&call.seat)
+        {
+            leave_behind(bus, call.key, under_way.serial, Instant::now());
+        }
+    }
+
+    /// Forgets `seat`'s buses and fails its calls, the seat closing: their daemons are ended
+    /// among the seat's processes, their folders removed.
     pub(super) fn remove_seat(&mut self, seat: SeatId) -> Vec<Answer> {
-        if let Some(bus) = self.buses.remove(&seat) {
-            self.drop_sources(&bus);
-            bus::remove_folder(&bus.files);
+        for kind in [BusKind::Accessibility, BusKind::Session] {
+            if let Some(daemon) = self.buses.remove(seat, kind) {
+                self.drop_sources(&daemon);
+                bus::remove_folder(&daemon.files);
+            }
         }
         self.fail_calls(seat, &format!("seat {} was closed", seat.0))
     }
@@ -594,8 +831,9 @@ impl Accessibility {
     /// Drops every bus's connection and source, Yuna stopping: its daemons end among every
     /// process under Yuna.
     pub(super) fn stop(&mut self) {
-        for (_, bus) in std::mem::take(&mut self.buses) {
-            self.drop_sources(&bus);
+        let buses = std::mem::take(&mut self.buses);
+        for daemon in buses.daemons() {
+            self.drop_sources(daemon);
         }
         for call in std::mem::take(&mut self.calls) {
             if let Some((token, _)) = call.timer {
@@ -604,12 +842,12 @@ impl Accessibility {
         }
     }
 
-    fn drop_sources(&self, bus: &SeatBus) {
-        self.handle.remove(bus.pidfd_source);
-        if let Some(timer) = bus.start_timer {
+    fn drop_sources(&self, daemon: &Daemon) {
+        self.handle.remove(daemon.pidfd_source);
+        if let Some(timer) = daemon.start_timer {
             self.handle.remove(timer);
         }
-        match &bus.stage {
+        match &daemon.stage {
             Stage::Starting { source, .. } => self.handle.remove(*source),
             Stage::Connecting(link) | Stage::Ready(link) => {
                 self.handle.remove(link.readable);
@@ -629,15 +867,13 @@ impl Accessibility {
                 continue;
             }
             let call = self.calls.remove(index);
-            if let Some((token, _)) = call.timer {
-                self.handle.remove(token);
-            }
             answers.push(Answer {
-                id: call.id,
+                id: call.id.clone(),
                 revision: call.revision,
                 reserved: call.reserved,
                 result: ToolResult::failed(reason),
             });
+            self.drop_call(call);
         }
         answers
     }
@@ -661,91 +897,85 @@ impl Accessibility {
             }
         }
         for number in notes.late_starts {
-            let Some(bus) = self.buses.values_mut().find(|bus| bus.number == number) else {
+            let Some((seat, kind)) = self.buses.key_of(number) else {
+                continue;
+            };
+            let Some(daemon) = self.buses.get_mut(seat, kind) else {
                 continue;
             };
             // It dropped itself.
-            bus.start_timer = None;
-            if !matches!(bus.stage, Stage::Ready(_) | Stage::Ending) {
-                let seat = bus.seat;
+            daemon.start_timer = None;
+            if !matches!(daemon.stage, Stage::Ready(_) | Stage::Ending) {
                 let reason = format!(
-                    "the accessibility bus was not ready in {} s",
+                    "the {} was not ready in {} s",
+                    kind.words(),
                     START_LIMIT.as_secs()
                 );
-                self.end_bus(seat, reason);
+                self.end_bus(seat, kind, reason);
             }
         }
         let mut noted = notes.buses;
         noted.sort_unstable();
         noted.dedup();
         for number in noted {
-            let Some(seat) = self
-                .buses
-                .values()
-                .find(|bus| bus.number == number)
-                .map(|bus| bus.seat)
-            else {
+            let Some((seat, kind)) = self.buses.key_of(number) else {
                 continue;
             };
-            self.service_bus(seat, &mut outcome);
+            self.service_bus(seat, kind, &mut outcome);
         }
         if !self.calls.is_empty() {
             self.advance_calls(compositor, &mut outcome);
-            let seats: Vec<SeatId> = self.buses.keys().copied().collect();
+            let seats: Vec<SeatId> = self.buses.accessibility.keys().copied().collect();
             for seat in seats {
                 self.send_walks(seat);
-                self.flush(seat);
+                self.flush(seat, BusKind::Accessibility);
             }
         }
         outcome
     }
 
-    /// Serves `seat`'s bus: its daemon's end, its start's limit, its address, its messages.
-    fn service_bus(&mut self, seat: SeatId, outcome: &mut Outcome) {
-        let Some(bus) = self.buses.get_mut(&seat) else {
+    /// Serves `seat`'s bus of `kind`: its daemon's end, its start's limit, its address, its
+    /// messages.
+    fn service_bus(&mut self, seat: SeatId, kind: BusKind, outcome: &mut Outcome) {
+        let Some(daemon) = self.buses.get_mut(seat, kind) else {
             return;
         };
-        if let Some(end) = reap(bus.pidfd.as_fd()) {
-            self.bus_ended(seat, end, outcome);
+        if let Some(end) = reap(daemon.pidfd.as_fd()) {
+            self.bus_ended(seat, kind, end, outcome);
             return;
         }
-        let Some(bus) = self.buses.get_mut(&seat) else {
-            return;
-        };
-        if let Stage::Starting { address, read, .. } = &mut bus.stage {
+        if let Stage::Starting { address, read, .. } = &mut daemon.stage {
             match bus::read_address(address, read) {
                 Ok(None) => return,
-                Ok(Some(printed)) if bus::is_address(&printed, &bus.address) => {
-                    if let Err(error) = self.connect(seat) {
-                        self.end_bus(seat, error);
+                Ok(Some(printed)) if bus::is_address(&printed, &daemon.address) => {
+                    if let Err(error) = self.connect(seat, kind) {
+                        self.end_bus(seat, kind, error);
                     }
                 }
                 Ok(Some(printed)) => {
-                    self.end_bus(
-                        seat,
-                        format!(
-                            "{DAEMON} listens at {printed}, not at {}",
-                            self.buses[&seat].address
-                        ),
-                    );
+                    let reason =
+                        format!("{DAEMON} listens at {printed}, not at {}", daemon.address);
+                    self.end_bus(seat, kind, reason);
                     return;
                 }
                 Err(error) => {
-                    self.end_bus(seat, error);
+                    self.end_bus(seat, kind, error);
                     return;
                 }
             }
         }
-        self.read_bus(seat, outcome);
-        self.flush(seat);
+        self.read_bus(seat, kind, outcome);
+        self.flush(seat, kind);
     }
 
-    /// Connects to `seat`'s bus once its daemon listens, and asks for the registry's name and
-    /// the bus's signals of names lost.
-    fn connect(&mut self, seat: SeatId) -> Result<(), String> {
-        let bus = self.buses.get_mut(&seat).ok_or("the bus is gone")?;
-        let mut connection = Connection::connect(&bus.files.socket).map_err(|e| e.to_string())?;
-        let request = Body::new("su", &(REGISTRY_NAME, 4_u32)).map_err(|e| e.to_string())?;
+    /// Connects to `seat`'s bus of `kind` once its daemon listens, and asks for Yuna's name
+    /// there; on the accessibility bus, for the bus's signals of names lost too.
+    fn connect(&mut self, seat: SeatId, kind: BusKind) -> Result<(), String> {
+        let daemon = self.buses.get_mut(seat, kind).ok_or("the bus is gone")?;
+        let mut connection =
+            Connection::connect(&daemon.files.socket).map_err(|e| e.to_string())?;
+        // DBUS_NAME_FLAG_DO_NOT_QUEUE: the name is Yuna's at once, or refused.
+        let request = Body::new("su", &(kind.name(), 4_u32)).map_err(|e| e.to_string())?;
         let name = connection
             .send(Message::method_call(
                 BUS_NAME,
@@ -755,22 +985,22 @@ impl Accessibility {
                 request,
             ))
             .map_err(|e| e.to_string())?;
-        let rule = Body::new(
-            "s",
-            "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',\
-             member='NameOwnerChanged'",
-        )
-        .map_err(|e| e.to_string())?;
-        let matched = connection
-            .send(Message::method_call(
-                BUS_NAME,
-                BUS_PATH,
-                BUS_INTERFACE,
-                "AddMatch",
-                rule,
-            ))
-            .map_err(|e| e.to_string())?;
-        let number = bus.number;
+        let matched = match kind {
+            BusKind::Accessibility => {
+                let rule = Body::new(
+                    "s",
+                    "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',\
+                     member='NameOwnerChanged'",
+                )
+                .map_err(|e| e.to_string())?;
+                let call =
+                    Message::method_call(BUS_NAME, BUS_PATH, BUS_INTERFACE, "AddMatch", rule);
+                Some(connection.send(call).map_err(|e| e.to_string())?)
+            }
+            // Nothing on the session bus changes what Yuna answers there.
+            BusKind::Session => None,
+        };
+        let number = daemon.number;
         let wake = Wake::of_seat(Source::AccessibilityBus, seat);
         let readable = self.watch(&connection.fd(), Interest::READ, number, wake)?;
         // Left alone, the first source would watch its copy of the socket after the daemon is
@@ -783,17 +1013,19 @@ impl Accessibility {
             }
         };
         let _ = self.handle.disable(&writable);
-        let Some(bus) = self.buses.get_mut(&seat) else {
+        let Some(daemon) = self.buses.get_mut(seat, kind) else {
             self.handle.remove(readable);
             self.handle.remove(writable);
             return Err("the bus is gone".to_owned());
         };
-        if let Stage::Starting { source, .. } = &bus.stage {
+        if let Stage::Starting { source, .. } = &daemon.stage {
             self.handle.remove(*source);
         }
-        bus.pending.insert(name, Pending::RegistryName);
-        bus.pending.insert(matched, Pending::Match);
-        bus.stage = Stage::Connecting(Link {
+        daemon.pending.insert(name, Pending::Name);
+        if let Some(matched) = matched {
+            daemon.pending.insert(matched, Pending::Match);
+        }
+        daemon.stage = Stage::Connecting(Link {
             connection,
             readable,
             writable,
@@ -802,38 +1034,49 @@ impl Accessibility {
         Ok(())
     }
 
-    /// Reads `seat`'s connection, and handles each message.
-    fn read_bus(&mut self, seat: SeatId, outcome: &mut Outcome) {
-        let Some(bus) = self.buses.get_mut(&seat) else {
+    /// Reads `seat`'s connection to its bus of `kind`, and handles each message.
+    fn read_bus(&mut self, seat: SeatId, kind: BusKind, outcome: &mut Outcome) {
+        let Some(daemon) = self.buses.get_mut(seat, kind) else {
             return;
         };
-        let messages = match &mut bus.stage {
+        let messages = match &mut daemon.stage {
             Stage::Connecting(link) | Stage::Ready(link) => link.connection.read(),
             _ => return,
         };
         let messages = match messages {
             Ok(messages) => messages,
             Err(error) => {
-                self.end_bus(
-                    seat,
-                    format!("Yuna's connection to the accessibility bus ended: {error}"),
-                );
+                let reason = format!("Yuna's connection to the {} ended: {error}", kind.words());
+                self.end_bus(seat, kind, reason);
                 return;
             }
         };
         for message in messages {
-            self.handle_message(seat, message, outcome);
+            match kind {
+                BusKind::Accessibility => self.handle_accessibility_message(seat, message, outcome),
+                BusKind::Session => self.handle_session_message(seat, message, outcome),
+            }
         }
     }
 
-    /// One message from `seat`'s bus: a call to the registry, a reply to Yuna, or a signal.
-    fn handle_message(&mut self, seat: SeatId, message: Message, outcome: &mut Outcome) {
-        let Some(bus) = self.buses.get_mut(&seat) else {
+    /// One message from `seat`'s accessibility bus: a call to the registry, a reply to Yuna, or
+    /// a signal. Whatever it is, its sender is heard from, which an application with stuck calls
+    /// needs to be walked again.
+    fn handle_accessibility_message(
+        &mut self,
+        seat: SeatId,
+        message: Message,
+        outcome: &mut Outcome,
+    ) {
+        let Some(bus) = self.buses.accessibility.get_mut(&seat) else {
             return;
         };
+        if let Some(sender) = message.sender.as_deref() {
+            bus.flights.heard_from(sender, Instant::now());
+        }
         match message.kind {
             Kind::MethodCall => {
-                let own_name = match &bus.stage {
+                let own_name = match &bus.daemon.stage {
                     Stage::Connecting(link) | Stage::Ready(link) => {
                         link.connection.unique_name().unwrap_or_default().to_owned()
                     }
@@ -841,7 +1084,7 @@ impl Accessibility {
                 };
                 let answer = bus.registry.answer(&message, &own_name);
                 if let Some(reply) = answer.reply {
-                    send(bus, reply);
+                    send(&mut bus.daemon, reply);
                 }
                 if let Some(name) = answer.embedded {
                     tracing::debug!(seat = seat.0, %name, "an application is embedded");
@@ -853,9 +1096,9 @@ impl Accessibility {
                         "GetConnectionUnixProcessID",
                         body,
                     );
-                    match send(bus, call) {
+                    match send(&mut bus.daemon, call) {
                         Some(serial) => {
-                            bus.pending.insert(serial, Pending::Process(name));
+                            bus.daemon.pending.insert(serial, Pending::Process(name));
                         }
                         // Not asked, its process stays unknown: walked, its nodes without a
                         // window, rather than never walked.
@@ -866,67 +1109,75 @@ impl Accessibility {
             Kind::Signal => {
                 if let Some(name) = name_left(&message) {
                     bus.registry.name_lost(&name);
+                    // Its stuck calls are never answered by it now: forgotten, and the daemon's
+                    // late errors for them, if any, find nothing.
+                    bus.flights.name_lost(&name);
+                    bus.daemon.pending.retain(
+                        |_, pending| !matches!(pending, Pending::Stuck(app) if *app == name),
+                    );
                 }
             }
             Kind::MethodReturn | Kind::Error => {
-                let Some(pending) = message
-                    .reply_serial
-                    .and_then(|serial| bus.pending.remove(&serial))
+                let Some((serial, pending)) = answered_call(&mut bus.daemon.pending, &message)
                 else {
                     return;
                 };
-                self.take_reply(seat, pending, &message, outcome);
+                self.take_reply(
+                    seat,
+                    BusKind::Accessibility,
+                    serial,
+                    pending,
+                    &message,
+                    outcome,
+                );
             }
         }
     }
 
-    /// A reply to one of Yuna's calls on `seat`'s bus.
+    /// One message from `seat`'s session bus: a call to `org.a11y.Bus`, answered at once, or the
+    /// reply to Yuna's asking for that name.
+    fn handle_session_message(&mut self, seat: SeatId, message: Message, outcome: &mut Outcome) {
+        let Some(bus) = self.buses.session.get_mut(&seat) else {
+            return;
+        };
+        match message.kind {
+            Kind::MethodCall => {
+                if let Some(reply) = session::answer(&message, &bus.accessibility_address) {
+                    send(&mut bus.daemon, reply);
+                }
+            }
+            Kind::MethodReturn | Kind::Error => {
+                let Some((serial, pending)) = answered_call(&mut bus.daemon.pending, &message)
+                else {
+                    return;
+                };
+                self.take_reply(seat, BusKind::Session, serial, pending, &message, outcome);
+            }
+            Kind::Signal => {}
+        }
+    }
+
+    /// A reply to Yuna's call `serial` on `seat`'s bus of `kind`.
     fn take_reply(
         &mut self,
         seat: SeatId,
+        kind: BusKind,
+        serial: u32,
         pending: Pending,
         reply: &Message,
         outcome: &mut Outcome,
     ) {
-        let Some(bus) = self.buses.get_mut(&seat) else {
-            return;
-        };
         match pending {
-            Pending::RegistryName => match reply.body::<u32>("u") {
-                // DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER.
-                Ok(1) => {
-                    if let Stage::Connecting(_) = bus.stage {
-                        let Stage::Connecting(link) =
-                            std::mem::replace(&mut bus.stage, Stage::Ending)
-                        else {
-                            return;
-                        };
-                        bus.stage = Stage::Ready(link);
-                        if let Some(timer) = bus.start_timer.take() {
-                            self.handle.remove(timer);
-                        }
-                        tracing::info!(seat = seat.0, "the accessibility bus is ready");
-                        outcome.ready.push(seat);
-                    }
-                }
-                _ => self.end_bus(
-                    seat,
-                    format!(
-                        "Yuna could not own {REGISTRY_NAME} on the seat's bus: {}",
-                        if reply.kind == Kind::Error {
-                            reply.error_text()
-                        } else {
-                            "another process owns it".to_owned()
-                        }
-                    ),
-                ),
-            },
+            Pending::Name => self.take_name(seat, kind, reply, outcome),
             Pending::Match => {
                 if reply.kind == Kind::Error {
                     tracing::warn!(error = %reply.error_text(), "the bus refused Yuna's match rule");
                 }
             }
             Pending::Process(name) => {
+                let Some(bus) = self.buses.accessibility.get_mut(&seat) else {
+                    return;
+                };
                 let pid = reply
                     .body::<u32>("u")
                     .ok()
@@ -940,26 +1191,74 @@ impl Accessibility {
                 call,
                 walk,
                 app,
+                bus_name,
                 node,
                 query,
+                ..
             } => {
-                bus.in_flight = bus.in_flight.saturating_sub(1);
+                if let Some(bus) = self.buses.accessibility.get_mut(&seat) {
+                    bus.flights.answered(&bus_name);
+                }
                 deliver(&mut self.calls, (call, walk), app, node, query, reply);
+            }
+            Pending::Stuck(app) => {
+                if let Some(bus) = self.buses.accessibility.get_mut(&seat) {
+                    bus.flights.stuck_answered(&app, serial);
+                }
             }
         }
     }
 
-    /// Kills `seat`'s daemon for `reason`: its end, through its pidfd, forgets the bus.
-    fn end_bus(&mut self, seat: SeatId, reason: String) {
-        let Some(bus) = self.buses.get_mut(&seat) else {
+    /// The reply to Yuna's asking for its name on `seat`'s bus of `kind`: the bus is ready once
+    /// the name is Yuna's, else ended.
+    fn take_name(&mut self, seat: SeatId, kind: BusKind, reply: &Message, outcome: &mut Outcome) {
+        let Some(daemon) = self.buses.get_mut(seat, kind) else {
             return;
         };
-        tracing::warn!(seat = seat.0, %reason, "the accessibility bus is ended");
-        kill(&bus.pidfd);
-        if bus.failure.is_none() {
-            bus.failure = Some(reason);
+        match reply.body::<u32>("u") {
+            // DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER.
+            Ok(1) => {
+                if let Stage::Connecting(_) = daemon.stage {
+                    let Stage::Connecting(link) =
+                        std::mem::replace(&mut daemon.stage, Stage::Ending)
+                    else {
+                        return;
+                    };
+                    daemon.stage = Stage::Ready(link);
+                    if let Some(timer) = daemon.start_timer.take() {
+                        self.handle.remove(timer);
+                    }
+                    tracing::info!(seat = seat.0, "the seat's {} is ready", kind.words());
+                    outcome.ready.push(seat);
+                }
+            }
+            _ => {
+                let reason = format!(
+                    "Yuna could not own {} on the seat's {}: {}",
+                    kind.name(),
+                    kind.words(),
+                    if reply.kind == Kind::Error {
+                        reply.error_text()
+                    } else {
+                        "another process owns it".to_owned()
+                    }
+                );
+                self.end_bus(seat, kind, reason);
+            }
         }
-        let stage = std::mem::replace(&mut bus.stage, Stage::Ending);
+    }
+
+    /// Kills `seat`'s daemon of `kind` for `reason`: its end, through its pidfd, forgets the bus.
+    fn end_bus(&mut self, seat: SeatId, kind: BusKind, reason: String) {
+        let Some(daemon) = self.buses.get_mut(seat, kind) else {
+            return;
+        };
+        tracing::warn!(seat = seat.0, %reason, "the seat's {} is ended", kind.words());
+        kill(&daemon.pidfd);
+        if daemon.failure.is_none() {
+            daemon.failure = Some(reason);
+        }
+        let stage = std::mem::replace(&mut daemon.stage, Stage::Ending);
         match stage {
             Stage::Starting { source, .. } => self.handle.remove(source),
             Stage::Connecting(link) | Stage::Ready(link) => {
@@ -970,14 +1269,15 @@ impl Accessibility {
         }
     }
 
-    /// `seat`'s daemon ended: the bus is forgotten, its socket removed, its calls failed.
-    fn bus_ended(&mut self, seat: SeatId, end: End, outcome: &mut Outcome) {
-        let Some(bus) = self.buses.remove(&seat) else {
+    /// `seat`'s daemon of `kind` ended: its bus is forgotten, its socket removed, and, for the
+    /// accessibility bus, its calls failed. The other bus stays.
+    fn bus_ended(&mut self, seat: SeatId, kind: BusKind, end: End, outcome: &mut Outcome) {
+        let Some(daemon) = self.buses.remove(seat, kind) else {
             return;
         };
-        self.drop_sources(&bus);
-        bus::remove_socket(&bus.files);
-        let end = match (end, bus.reaped) {
+        self.drop_sources(&daemon);
+        bus::remove_socket(&daemon.files);
+        let end = match (end, daemon.reaped) {
             (End::Unknown, Some(reaped)) => reaped,
             (end, _) => end,
         };
@@ -986,30 +1286,37 @@ impl Accessibility {
             End::Killed(signal) => format!("{DAEMON} was killed by signal {signal}"),
             End::Unknown => format!("{DAEMON} ended"),
         };
-        let reason = match &bus.failure {
-            Some(failure) => format!("{failure} ({how}); its log is {}", bus.files.log.display()),
+        let reason = match &daemon.failure {
+            Some(failure) => format!(
+                "{failure} ({how}); its log is {}",
+                daemon.files.log.display()
+            ),
             None => format!(
-                "the seat's accessibility bus ended: {how}; its log is {}. The next program \
-                 started with `accessibility: true` starts another",
-                bus.files.log.display()
+                "the seat's {} ended: {how}; its log is {}. The next program started with \
+                 `accessibility: true` starts another",
+                kind.words(),
+                daemon.files.log.display()
             ),
         };
-        tracing::warn!(seat = seat.0, %reason, "the accessibility bus is gone");
-        outcome.answers.extend(self.fail_calls(seat, &reason));
+        tracing::warn!(seat = seat.0, %reason, "the seat's {} is gone", kind.words());
+        if kind == BusKind::Accessibility {
+            outcome.answers.extend(self.fail_calls(seat, &reason));
+        }
         outcome.ended.push((seat, reason));
     }
 
-    /// Writes what waits on `seat`'s connection, and watches it for writing while some is left.
-    fn flush(&mut self, seat: SeatId) {
-        let Some(bus) = self.buses.get_mut(&seat) else {
+    /// Writes what waits on `seat`'s connection to its bus of `kind`, and watches it for writing
+    /// while some is left.
+    fn flush(&mut self, seat: SeatId, kind: BusKind) {
+        let Some(daemon) = self.buses.get_mut(seat, kind) else {
             return;
         };
-        let (Stage::Connecting(link) | Stage::Ready(link)) = &mut bus.stage else {
+        let (Stage::Connecting(link) | Stage::Ready(link)) = &mut daemon.stage else {
             return;
         };
         if let Err(error) = link.connection.flush() {
-            let reason = format!("Yuna's connection to the accessibility bus ended: {error}");
-            self.end_bus(seat, reason);
+            let reason = format!("Yuna's connection to the {} ended: {error}", kind.words());
+            self.end_bus(seat, kind, reason);
             return;
         }
         let wants = link.connection.wants_write();
@@ -1035,8 +1342,9 @@ impl Accessibility {
             let seat = self.calls[index].seat;
             // Its own seat's drawing alone says its trees may have changed.
             let commits = compositor.seat_commits(seat);
-            let bus = self.buses.get(&seat);
-            let ready = matches!(bus.map(|bus| &bus.stage), Some(Stage::Ready(_)));
+            let bus = self.buses.accessibility.get(&seat);
+            let has_bus = bus.is_some();
+            let ready = matches!(bus.map(|bus| &bus.daemon.stage), Some(Stage::Ready(_)));
             let generation = bus.map_or(0, |bus| bus.registry.generation());
             let call = &mut self.calls[index];
             let wait_over = call.wait_until.is_some_and(|until| now >= until);
@@ -1049,7 +1357,10 @@ impl Accessibility {
                     under_way.walk.cut_at_wait();
                 }
                 let ended = under_way.walk.is_done();
-                if ended && let Some(UnderWay { walk, .. }) = call.walk.take() {
+                if ended && let Some(UnderWay { walk, serial, .. }) = call.walk.take() {
+                    if let Some(bus) = self.buses.accessibility.get_mut(&seat) {
+                        leave_behind(bus, call.key, serial, now);
+                    }
                     call.last_end = Some(now);
                     let (described, outputs) = windows.get_or_insert_with(|| {
                         (compositor.windows(), compositor.output_descriptions())
@@ -1061,9 +1372,9 @@ impl Accessibility {
                     None
                 }
             } else if !ready {
-                wait_over.then(|| ToolResult::failed(no_bus_message(seat, bus.is_some())))
+                wait_over.then(|| ToolResult::failed(no_bus_message(seat, has_bus)))
             } else if wait_over && call.last_end.is_some() {
-                let registry = &self.buses[&seat].registry;
+                let registry = &self.buses.accessibility[&seat].registry;
                 Some(timed_out_result(call, registry))
             } else {
                 let due = match call.last_end {
@@ -1074,13 +1385,16 @@ impl Accessibility {
                     }
                 };
                 if due {
-                    let apps: Vec<registry::App> = self.buses[&seat]
+                    // An application not answering is asked nothing; the others share their
+                    // room with the calls earlier walks left waiting on them (`flights.rs`).
+                    let bus = &self.buses.accessibility[&seat];
+                    let apps: Vec<(registry::App, Room)> = bus
                         .registry
                         .apps()
                         .iter()
                         .filter(|app| !app.pid_asked)
                         .filter(|app| call.pid.is_none_or(|pid| app.pid == Some(pid)))
-                        .cloned()
+                        .map(|app| (app.clone(), bus.flights.room(&app.bus_name, now)))
                         .collect();
                     let walk = Walk::new(apps, call.filter.clone(), call.max_nodes);
                     let done = walk.is_done();
@@ -1092,8 +1406,8 @@ impl Accessibility {
                     self.next_walk += 1;
                     call.seen = (commits, generation);
                     if done {
-                        // Nothing to walk, no application on the bus: it ends in this round,
-                        // looked at again now rather than at its deadline.
+                        // Nothing to walk, no application on the bus or none answering: it ends
+                        // in this round, looked at again now rather than at its deadline.
                         continue;
                     }
                 }
@@ -1164,45 +1478,50 @@ impl Accessibility {
         self.calls[index].timer = timer;
     }
 
-    /// Sends the walks' calls of `seat`, while the bus and each application have room.
+    /// Sends the walks' calls of `seat`, while the bus and each application have room: one call
+    /// of each walk's each application in turn, so that walks of one application share its room
+    /// rather than the first taking it all.
     fn send_walks(&mut self, seat: SeatId) {
-        let Some(bus) = self.buses.get_mut(&seat) else {
+        let Some(bus) = self.buses.accessibility.get_mut(&seat) else {
             return;
         };
-        if !matches!(bus.stage, Stage::Ready(_)) {
+        if !matches!(bus.daemon.stage, Stage::Ready(_)) {
             return;
         }
-        for call in self.calls.iter_mut().filter(|call| call.seat == seat) {
-            let Some(UnderWay {
-                serial: walk_serial,
-                walk,
-                ..
-            }) = &mut call.walk
-            else {
-                continue;
-            };
-            let mut progress = true;
-            while progress && bus.in_flight < MAX_IN_FLIGHT {
-                progress = false;
+        let mut progress = true;
+        while progress {
+            progress = false;
+            for call in self.calls.iter_mut().filter(|call| call.seat == seat) {
+                let Some(UnderWay {
+                    serial: walk_serial,
+                    walk,
+                    ..
+                }) = &mut call.walk
+                else {
+                    continue;
+                };
                 for app in 0..walk.apps.len() {
-                    if bus.in_flight >= MAX_IN_FLIGHT {
-                        break;
+                    if !bus.flights.has_room(&walk.apps[app].app.bus_name) {
+                        continue;
                     }
                     let Some((node, query, message)) = walk.next_call(app) else {
                         continue;
                     };
                     progress = true;
-                    match send(bus, message) {
+                    let bus_name = walk.apps[app].app.bus_name.clone();
+                    match send(&mut bus.daemon, message) {
                         Some(serial) => {
-                            bus.in_flight += 1;
-                            bus.pending.insert(
+                            bus.flights.sent(&bus_name);
+                            bus.daemon.pending.insert(
                                 serial,
                                 Pending::Walk {
                                     call: call.key,
                                     walk: *walk_serial,
                                     app,
+                                    bus_name,
                                     node,
                                     query,
+                                    sent: Instant::now(),
                                 },
                             );
                         }
@@ -1228,18 +1547,41 @@ fn name_left(signal: &Message) -> Option<String> {
     new.is_empty().then_some(name)
 }
 
-/// Sends `message` on `bus`'s connection; none when it cannot be, which the caller treats as
+/// Sends `message` on `daemon`'s connection; none when it cannot be, which the caller treats as
 /// the call's failure.
-fn send(bus: &mut SeatBus, message: Message) -> Option<u32> {
-    let (Stage::Connecting(link) | Stage::Ready(link)) = &mut bus.stage else {
+fn send(daemon: &mut Daemon, message: Message) -> Option<u32> {
+    let (Stage::Connecting(link) | Stage::Ready(link)) = &mut daemon.stage else {
         return None;
     };
     match link.connection.send(message) {
         Ok(serial) => Some(serial),
         Err(error) => {
-            tracing::warn!(%error, "a message to the accessibility bus is dropped");
+            tracing::warn!(%error, "a message to the seat's {} is dropped", daemon.kind.words());
             None
         }
+    }
+}
+
+/// Leaves the calls of walk `serial` of call `key` that still wait for a reply on `bus` to their
+/// applications, as stuck calls: the walk ended at `ended`, cut at its deadline or its wait's end,
+/// or dropped with its call, and no longer waits for them ([`Flights::leave_behind`]).
+fn leave_behind(bus: &mut AccessibilityBus, key: u64, serial: u64, ended: Instant) {
+    for (&message, pending) in bus.daemon.pending.iter_mut() {
+        let Pending::Walk {
+            call,
+            walk: walk_serial,
+            bus_name,
+            sent,
+            ..
+        } = pending
+        else {
+            continue;
+        };
+        if *call != key || *walk_serial != serial {
+            continue;
+        }
+        bus.flights.leave_behind(bus_name, message, *sent, ended);
+        *pending = Pending::Stuck(std::mem::take(bus_name));
     }
 }
 
@@ -1301,6 +1643,8 @@ fn call_result(
     let describe_app = |app: &AppWalk| {
         let status = if let Some(failure) = &app.failed {
             format!("failed: {failure}")
+        } else if let Some(owed) = app.not_answering {
+            not_answering_status(owed)
         } else if app.timed_out {
             format!("no answer within {} s", APP_DEADLINE.as_secs())
         } else if app.waited_out || !app.is_done() {
@@ -1398,6 +1742,15 @@ fn call_result(
     Found { value, matched }
 }
 
+/// The status of an application a walk did not ask, not answering: `owed` calls of earlier walks
+/// still wait for its reply.
+fn not_answering_status(owed: usize) -> String {
+    format!(
+        "not answering: {owed} calls of an earlier walk still wait for its reply, so it was not \
+         asked again; it is walked once it answers"
+    )
+}
+
 /// What a call whose wait ended answers: its plain failure when the process it names never
 /// joined the bus, else no node, timed out.
 fn timed_out_result(call: &TreeCall, registry: &Registry) -> ToolResult {
@@ -1443,7 +1796,8 @@ fn not_on_bus_message(seat: SeatId, pid: i32, window: Option<WindowId>) -> Strin
     format!(
         "{what} is not on seat {}'s accessibility bus: only programs started with `spawn start` \
          and `accessibility: true` are, once their toolkit has joined it; start it so, or give \
-         wait_ms while it starts",
+         wait_ms while it starts. A program started so before the seat's accessibility bus ended \
+         and started again stays off the new one: start it again",
         seat.0
     )
 }

@@ -4,6 +4,37 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+## M2.18c — The buses at rest (2026-12-14)
+
+Whether anything runs in Yuna or in a seat's two buses once a walk is answered, with no reply
+timeout on either bus
+([ADR-0190](adr/0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md)).
+A count of context switches, not a time. `yuna mcp`, debug build of the M2.18c work on
+`b157a7b`, uncommitted, on the owner's second machine (AMD Custom APU 0932, 8 threads, Linux
+7.3.5-valve1), dbus 1.16.4, GTK 4.24.1, GTK 3.24.52 and Qt 6.12.0 of the shell, on llvmpipe and
+lavapipe. The test `yuna_and_the_bus_rest_once_a_tree_is_read` (`crates/yuna/tests/mcp.rs`)
+starts `gtk4-demo --run=dialog`, `gtk3-demo --run=dialog` on Wayland and Qt's `qml` with
+`accessibility: true` on one seat, finds each one's button, then walks all three once; from 1 s
+after that walk's answer, it reads the context switches of every thread of Yuna and of each
+daemon, `/proc/<pid>/task/*/status`, before and after 30 s.
+
+| What | Walk | Yuna over 30 s | Accessibility bus | Session bus |
+|---|---|---|---|---|
+| GTK 4, GTK 3 and Qt on one seat | 237 nodes, one call | 0 context switches (1,658 → 1,658) | 0 (463 → 463) | 0 (44 → 44) |
+| The same and egui's hello world, by hand | 242 nodes, one call | 0 (1,732 → 1,732) | 0 (347 → 347) | 0 (51 → 51) |
+
+- M1.11 waited 6 s of quiet before counting, past the reply timeout's wake
+  ([M1.11](#m111-accessibility-at-rest-2026-11-18)); with no reply timeout, counting from 1 s
+  finds none.
+- Load: the one-minute load average, read from `/proc/loadavg`, was 2.51 before the run and 1.52
+  after it: other work ran beside it. A process at rest does not switch context under load:
+  nothing here is a time.
+- egui's row is `yuna_and_the_buses_rest_with_egui_on_them`, `#[ignore]`, run by hand with uwui's
+  egui hello world built apart (one-minute load average 4.67 just before): AccessKit's tree,
+  still, wakes nothing.
+- Not measured: Chromium on the buses (M2.18d's job, ADR-0192); a seat at rest with a program
+  stopped while it owes calls; a walk's time.
+
 ## M2.18b — Replies in bytes (2026-12-14)
 
 Sizes alone, in bytes, which no load moves: no time was measured. Built from the worst inputs
