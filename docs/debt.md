@@ -115,7 +115,8 @@ read again.
 - On llvmpipe, Smithay logs `Erroneous EGL call didn't set EGLError` once at start (seen since
   M1.4's B1); its cause is not read.
 - Every output draws one background frame when it is created, even with no client. Taken up
-  with Yuna's own scene and damage tracking at Stage 2a, M2.7 (the scene, alone).
+  with Yuna's own scene and damage tracking, built at Stage 2a, M2.7a, and drawn from M2.8
+  (the Vulkan renderer).
 - A panic of Yuna's state stops it through `_exit`, no destructor run
   ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)): `yuna --headless`
   leaves its socket and its lock in `XDG_RUNTIME_DIR`, and its Xauthority folder beside them;
@@ -169,7 +170,7 @@ read again.
 - A Wayland drag's icon (`wl_drag_icon`) is dropped, and the cursors clients ask are recorded,
   not drawn: a capture shows neither, and a client asking cursors painted into its frames gets
   none. An X11 drag's icon is a menu, drawn. Touch has no drag: Yuna has no touch. Taken up with
-  Yuna's own scene at Stage 2a, M2.7 (the scene, alone).
+  Yuna's own scene: its cursors and drag icons at Stage 2a, M2.7b, drawn from M2.8.
 - A client's shared-memory pools and the descriptors they hold, its buffers' memory, a window's
   subsurfaces and a client's windows not yet mapped are unbounded: their protocols refuse only by
   ending the client. The owner kept them so on 2026-11-18, until Stage 2's core and its queue of
@@ -364,7 +365,7 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   is its windows'; revisited when the X11 manager becomes a task, at Stage 2a, M2.17.
 - Damage is not followed by client: a commit counts among a frame's causes when it brought a
   buffer, whatever part of the frame it damaged. Kept: the frame record names each commit's
-  window, and damage is per output in Smithay's tracker until Yuna's scene, at Stage 2a, M2.7.
+  window, and damage is per output in Smithay's tracker until Yuna's scene draws, at Stage 2a, M2.8.
 - Each client costs Yuna a second descriptor, so a seat's socket runs out of descriptors at about
   half the clients it did. A client whose second descriptor cannot be made is served unnamed,
   counted among the unnamed wakes. Kept: the limit is raised at start; the pidfd taken at accept
@@ -628,7 +629,7 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   seat with no output never arranges, so its subscriber gets no state until an output comes, and
   a client that changes the layout after every refresh holds it back as long. Kept: an agent's
   seat always has an output, and the wait keeps a page from mixing a window's new workspace with
-  its old place; revisited with the scene's latches (M2.7).
+  its old place; revisited with the scene's latches, once the scene draws (M2.8).
 - An idle connection keeps its place among the socket's 64 for as long as it stays open: a
   program that leaks 64 connections locks every other one out, told `too_many_connections`, until
   it closes them or ends. `yuna msg` has no time limit on a reply: a Yuna that stops answering
@@ -988,7 +989,7 @@ Yuna's code were not traced.
   scaled by the viewport Xwayland gives the game's surface. Paid at Stage 4, with games.
 - A menu drawn with no window enters no output (`wl_surface.enter`): Xwayland's surfaces have one
   scale, which outputs do not change. Kept: nothing reads it for X11 yet; revisited at Stage 2a,
-  M2.7 (the scene, alone).
+  M2.8, once Yuna's scene draws.
 - A menu drawn with its window is drawn only on the outputs its window overlaps: one overflowing
   onto the next output is cut there, as an xdg popup is. Paid at Stage 2a, M2.13 (xdg-shell and
   popups), with xdg popups', in Yuna's own scene.
@@ -1096,7 +1097,7 @@ Yuna's code were not traced.
 - The X11 element declares no opaque region: the damage tracker draws what lies under an opaque
   X11 window too, the background and the windows below it, where a Wayland surface's opaque
   region would let it skip them; a whole frame costs up to that overdraw more on each output.
-  Paid at Stage 2a, M2.7 (the scene, alone), with Yuna's own scene.
+  Paid at Stage 2a, M2.8, when Yuna's own scene draws.
 
 ## Architecture
 
