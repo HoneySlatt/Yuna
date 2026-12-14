@@ -1192,6 +1192,13 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   so that no coordinate overflows; a buffer stretched over a wider destination is drawn over the
   cut one, squeezed. Only a viewport's destination near 2³¹ units can reach it. Paid at Stage 2a,
   M2.8, by cutting the entry's source with its destination.
+- A latch walks every visible node and compares each entry with its record, so that a change of
+  one window among 1,500 drawn costs about 2.9 million instructions, a moving camera 6.4 million
+  ([measurements](measurements.md)): a cost in proportion to what is drawn, not to what changed
+  ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
+  item 4). Skipping a subtree nothing changed needs marks recorded when a batch applies, which
+  ADR-0133 rules out. Waits for the latch's timed run, on the owner's go: past ADR-0133's 417 µs
+  at 1,500 drawn windows, an ADR that revisits ADR-0133 is put to the owner.
 - A fill's opaque region is trusted even when the fill's colour is translucent: the core gives a
   fill an opaque region only when it is opaque. Kept: the scene trusts every opaque region it is
   given, a surface's as its client sent it.

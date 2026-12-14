@@ -129,6 +129,13 @@ enum Raw {
         colour: u8,
         radius: u8,
     },
+    /// An ordered strip of more children than one chunk holds (128), under the root: thin fills
+    /// along its axis, some overlapping, which later batches move along it.
+    Strip {
+        count: u8,
+        colour: u8,
+        vertical: bool,
+    },
 }
 
 fn rect4() -> impl Strategy<Value = (u8, u8, u8, u8)> {
@@ -169,6 +176,8 @@ fn raw() -> impl Strategy<Value = Raw> {
             .prop_map(|(pick, which)| Raw::Description { pick, which }),
         2 => (any::<u8>(), any::<u8>(), any::<u8>(), any::<u8>())
             .prop_map(|(count, shape, colour, radius)| Raw::Tiles { count, shape, colour, radius }),
+        1 => (any::<u8>(), any::<u8>(), any::<bool>())
+            .prop_map(|(count, colour, vertical)| Raw::Strip { count, colour, vertical }),
     ]
 }
 
@@ -264,6 +273,8 @@ struct Reach {
     translucent_fills_drawn: usize,
     made_inert: usize,
     tiles: usize,
+    /// Children of ordered strips past one chunk of 128.
+    strip_children: usize,
 }
 
 impl Reach {
@@ -279,6 +290,7 @@ impl Reach {
         self.translucent_fills_drawn += other.translucent_fills_drawn;
         self.made_inert += other.made_inert;
         self.tiles += other.tiles;
+        self.strip_children += other.strip_children;
     }
 }
 
@@ -702,7 +714,55 @@ impl Run {
                 colour,
                 radius,
             } => self.tiles(count, shape, colour, radius),
+            Raw::Strip {
+                count,
+                colour,
+                vertical,
+            } => self.strip(count, colour, vertical),
         }
+    }
+
+    /// Writes an ordered group under the root, across and past the view, holding 130 to 385 fills
+    /// along its axis at places that repeat and overlap, in no order of creation: more than one
+    /// chunk of children, so that the ordered walk's binary search and the chunks' upkeep are
+    /// judged by the rasteriser as later batches move the fills along the strip.
+    fn strip(&mut self, count: u8, colour: u8, vertical: bool) {
+        let root = self.nodes[0].id;
+        let (width, height) = self.logical_view();
+        // Twice the view along its axis, starting half a view before it, as a scrolled strip: a
+        // child that starts before the view and reaches into it is found by the walk's reach back.
+        let place = if vertical {
+            Rect::new(8.0, 8.0 - height / 2.0, width, 2.0 * height)
+        } else {
+            Rect::new(8.0 - width / 2.0, 8.0, 2.0 * width, height)
+        };
+        let strip = self.create_at(Some(root), ZOrder::Top, KindOf::Group, place);
+        let axis = if vertical {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        };
+        self.batch.set_axis(strip, Some(axis));
+        let count = 130 + usize::from(count);
+        let along = if vertical { place.h } else { place.w };
+        for child in 0..count {
+            // A scattered place along the axis, a fraction in, so that places repeat and overlap.
+            let at = ((child * 37) % count) as f64 * along / count as f64 + 0.25;
+            let length = along / count as f64 * (1.0 + (child % 3) as f64);
+            let place = if vertical {
+                Rect::new(0.0, at, width / 2.0, length)
+            } else {
+                Rect::new(at, 0.0, length, height / 2.0)
+            };
+            let id = self.create_at(Some(strip), ZOrder::Top, KindOf::Fill, place);
+            let index = self.nodes.len() - 1;
+            self.paint(index, colour.wrapping_add(child as u8));
+            if !self.nodes[index].translucent {
+                self.batch
+                    .set_opaque_region(id, &[Rect::new(0.0, 0.0, place.w, place.h)]);
+            }
+        }
+        self.reach.strip_children += count;
     }
 
     /// Writes fills under the root in rows across the view, each with an opaque region of one or

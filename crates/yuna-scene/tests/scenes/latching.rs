@@ -115,8 +115,13 @@ fn an_ordered_strip_draws_what_a_plain_group_draws() {
         failure_persistence: None,
         ..Config::default()
     });
+    // A strip of a few columns, or of more than one chunk of a group's children (128).
+    let column = || (-200i16..600, 1u8..120);
     let strategy = (
-        proptest::collection::vec((-200i16..600, 1u8..120), 1..40),
+        prop_oneof![
+            3 => proptest::collection::vec(column(), 1..40),
+            1 => proptest::collection::vec(column(), 129..300),
+        ],
         proptest::collection::vec(strip_change(), 1..40),
     );
     runner

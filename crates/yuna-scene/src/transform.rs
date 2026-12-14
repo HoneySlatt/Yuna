@@ -65,6 +65,14 @@ pub(crate) fn apply(transform: Transform, a: f64, b: f64) -> (f64, f64) {
 /// The transform that does `inner`, then `outer`. Found by where the two take three corners,
 /// which tell the eight apart.
 pub(crate) fn compose(outer: Transform, inner: Transform) -> Transform {
+    // The usual case at each entry the latch emits: a buffer shown as it is, or an output as it
+    // is.
+    if inner == Transform::Normal {
+        return outer;
+    }
+    if outer == Transform::Normal {
+        return inner;
+    }
     let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)];
     let both = corners.map(|(a, b)| {
         let (a, b) = apply(inner, a, b);
@@ -117,6 +125,9 @@ pub(crate) fn apply_to_box(
 /// turned image's pixels (`height` by `width` when the axes swap). Exact: the eight transforms take
 /// whole pixels to whole pixels.
 pub(crate) fn map_rect(transform: Transform, rect: Edges, width: i64, height: i64) -> Edges {
+    if transform == Transform::Normal {
+        return rect;
+    }
     let Parts {
         swap,
         mirror_first,

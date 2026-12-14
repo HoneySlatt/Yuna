@@ -1,6 +1,7 @@
 //! Rectangles of a view's pixels as the latch works on them, and the two bounded sets it builds:
 //! a damage, whose pair adding least area merges past its bound, and the region hidden by opaque
-//! nodes, which keeps its largest rectangles.
+//! nodes, which keeps its largest rectangles. A coalescer before the damage joins, without loss,
+//! the rectangles whose union is a rectangle, so that the damage merges fewer.
 
 use yuna_types::{DeviceRect, PixelRect};
 
@@ -136,6 +137,12 @@ impl Edges {
     /// renderer draws it. Its sides are then at most 2^31, so that subtracting its edges never
     /// overflows.
     pub(crate) fn cut_to_device_limit(self) -> Edges {
+        // Most places lie inside the limit, in order: the cut leaves them as they are.
+        let inside =
+            |low: i64, high: i64| -DEVICE_LIMIT <= low && low <= high && high <= DEVICE_LIMIT;
+        if inside(self.x0, self.x1) && inside(self.y0, self.y1) {
+            return self;
+        }
         let clamp = |value: i64| value.clamp(-DEVICE_LIMIT, DEVICE_LIMIT);
         let (x0, y0) = (clamp(self.x0), clamp(self.y0));
         Edges {
@@ -149,12 +156,13 @@ impl Edges {
     /// As a node's place in device pixels, cut to [`DEVICE_LIMIT`] so that it fits 32 bits.
     pub(crate) fn to_device_rect(self) -> DeviceRect {
         let Edges { x0, y0, x1, y1 } = self.cut_to_device_limit();
-        // Within ±2^30 each, the corner fits an i32 and each side, at most 2^31, a u32.
+        // Within ±2^30 each, the corner fits an i32 and each side, at most 2^31 and not negative,
+        // a u32: the casts are exact.
         DeviceRect {
-            x: i32::try_from(x0).unwrap_or(0),
-            y: i32::try_from(y0).unwrap_or(0),
-            width: u32::try_from(x1 - x0).unwrap_or(0),
-            height: u32::try_from(y1 - y0).unwrap_or(0),
+            x: x0 as i32,
+            y: y0 as i32,
+            width: (x1 - x0) as u32,
+            height: (y1 - y0) as u32,
         }
     }
 }
@@ -170,12 +178,17 @@ pub(crate) const DEVICE_LIMIT: i64 = 1 << 30;
 const PIECES: usize = 128;
 
 /// Takes every rectangle of `cuts` away from the rectangles of `pieces`, using `scratch`, which it
-/// leaves empty. Stops early, keeping more than needed, if the pieces would pass [`PIECES`].
+/// leaves empty. Stops early, keeping more than needed, if the pieces would pass [`PIECES`]. A cut
+/// that misses the pieces' box is skipped: it would leave them as they are.
 pub(crate) fn subtract_all(pieces: &mut Vec<Edges>, cuts: &[Edges], scratch: &mut Vec<Edges>) {
     scratch.clear();
+    let reach = bounding_all(pieces);
     for cut in cuts {
         if pieces.is_empty() {
             return;
+        }
+        if cut.intersection(&reach).is_empty() {
+            continue;
         }
         scratch.clear();
         for piece in pieces.iter() {
@@ -188,6 +201,81 @@ pub(crate) fn subtract_all(pieces: &mut Vec<Edges>, cuts: &[Edges], scratch: &mu
         std::mem::swap(pieces, scratch);
     }
     scratch.clear();
+}
+
+/// The smallest rectangle holding every one of `rects`; empty if they are.
+pub(crate) fn bounding_all(rects: &[Edges]) -> Edges {
+    rects
+        .iter()
+        .fold(Edges::default(), |held, rect| held.bounding(rect))
+}
+
+/// Whether the union of `a` and `b`, neither empty, is a rectangle without their being nested:
+/// the same rows, their columns overlapping or touching, or the same columns, their rows
+/// overlapping or touching.
+fn unite_exactly(a: &Edges, b: &Edges) -> bool {
+    (a.y0 == b.y0 && a.y1 == b.y1 && a.x0 <= b.x1 && b.x0 <= a.x1)
+        || (a.x0 == b.x0 && a.x1 == b.x1 && a.y0 <= b.y1 && b.y0 <= a.y1)
+}
+
+/// The rectangles a [`Coalescer`] holds back at most.
+const COALESCED: usize = 8;
+
+/// A few rectangles held back on their way to a [`DamageSet`], each merged with the next ones
+/// whose union with it is a rectangle: what a moving row of windows damages arrives at the set as
+/// one strip, rather than as a rectangle a window that the set would then merge by area. The
+/// pixels held are exactly those given; what the set merges past its bound is fewer rectangles,
+/// and larger ones. Past [`COALESCED`], the oldest goes to the set.
+#[derive(Debug)]
+pub(crate) struct Coalescer {
+    rects: [Edges; COALESCED],
+    len: usize,
+}
+
+impl Coalescer {
+    pub(crate) fn new() -> Coalescer {
+        Coalescer {
+            rects: [Edges::default(); COALESCED],
+            len: 0,
+        }
+    }
+
+    /// Takes `rect`, merged with every rectangle held that it holds, that holds it, or whose union
+    /// with it is a rectangle; the oldest held goes to `damage` if no room is left.
+    pub(crate) fn push(&mut self, rect: Edges, damage: &mut DamageSet) {
+        if rect.is_empty() {
+            return;
+        }
+        let mut rect = rect;
+        // Newest first: the strip a row is growing is most often the last held. Once grown, the
+        // rectangle is checked again against all, until none joins it.
+        while let Some(index) = (0..self.len).rev().find(|&index| {
+            let held = &self.rects[index];
+            rect.contains(held) || held.contains(&rect) || unite_exactly(held, &rect)
+        }) {
+            rect = rect.bounding(&self.rects[index]);
+            self.remove(index);
+        }
+        if self.len == COALESCED {
+            damage.add(self.rects[0]);
+            self.remove(0);
+        }
+        self.rects[self.len] = rect;
+        self.len += 1;
+    }
+
+    /// Gives every rectangle held to `damage`, oldest first.
+    pub(crate) fn flush(&mut self, damage: &mut DamageSet) {
+        for rect in &self.rects[..self.len] {
+            damage.add(*rect);
+        }
+        self.len = 0;
+    }
+
+    fn remove(&mut self, index: usize) {
+        self.rects.copy_within(index + 1..self.len, index);
+        self.len -= 1;
+    }
 }
 
 /// A damage of a view, bounded at `capacity` rectangles: past it, the pair whose union adds least
@@ -390,42 +478,64 @@ impl DamageSet {
 #[derive(Debug)]
 pub(crate) struct Hidden {
     rects: Vec<Edges>,
+    /// A box holding every rectangle held: what lies outside it hides behind none.
+    reach: Edges,
+    /// Once full, the first of the smallest rectangles held, by its index and area: what a larger
+    /// one takes the place of.
+    smallest: (usize, u128),
 }
 
 impl Hidden {
     pub(crate) fn new() -> Hidden {
         Hidden {
             rects: Vec::with_capacity(crate::HIDDEN_RECTS),
+            reach: Edges::default(),
+            smallest: (0, 0),
         }
     }
 
     pub(crate) fn clear(&mut self) {
         self.rects.clear();
+        self.reach = Edges::default();
     }
 
     pub(crate) fn rects(&self) -> &[Edges] {
         &self.rects
     }
 
+    /// Whether some of `rect` may be hidden.
+    pub(crate) fn may_hide(&self, rect: &Edges) -> bool {
+        !self.reach.intersection(rect).is_empty()
+    }
+
     /// Adds `rect`, or, when full, puts it in place of the smallest rectangle if it is larger.
     pub(crate) fn add(&mut self, rect: Edges) {
-        if rect.is_empty() || self.rects.iter().any(|held| held.contains(&rect)) {
+        if rect.is_empty() {
             return;
         }
-        if self.rects.len() < crate::HIDDEN_RECTS {
+        let full = self.rects.len() >= crate::HIDDEN_RECTS;
+        // Full, a rectangle no larger than the smallest held changes nothing.
+        if full && rect.area() <= self.smallest.1 {
+            return;
+        }
+        if self.rects.iter().any(|held| held.contains(&rect)) {
+            return;
+        }
+        self.reach = self.reach.bounding(&rect);
+        if full {
+            if let Some(held) = self.rects.get_mut(self.smallest.0) {
+                *held = rect;
+            }
+        } else {
             self.rects.push(rect);
-            return;
         }
-        let smallest = self
-            .rects
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, held)| held.area())
-            .map(|(index, held)| (index, held.area()));
-        if let Some((index, area)) = smallest
-            && rect.area() > area
-        {
-            self.rects[index] = rect;
+        if self.rects.len() >= crate::HIDDEN_RECTS {
+            self.smallest = self
+                .rects
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, held)| held.area())
+                .map_or((0, 0), |(index, held)| (index, held.area()));
         }
     }
 }
@@ -515,6 +625,54 @@ mod tests {
             assert_eq!(real_area, plain_area, "the same area held");
             assert_eq!(sorted_real.len(), sorted_plain.len());
         }
+    }
+
+    #[test]
+    fn the_coalescer_keeps_exactly_the_pixels_it_is_given() {
+        // A view far larger than the rectangles, whose areas never add up to its own: the set
+        // never takes it whole.
+        let view = edges(0, 0, 200, 200);
+        let covered = |rects: &[Edges]| -> Vec<bool> {
+            (0..60 * 60)
+                .map(|at| {
+                    let pixel = edges(at % 60, at / 60, at % 60 + 1, at / 60 + 1);
+                    rects.iter().any(|rect| rect.contains(&pixel))
+                })
+                .collect()
+        };
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |bound: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as i64
+        };
+        for _ in 0..200 {
+            // Rectangles on a coarse grid, so that many share rows or columns and join.
+            let given: Vec<Edges> = (0..1 + next(20))
+                .map(|_| {
+                    let (x, y) = (next(6) * 10, next(6) * 10);
+                    edges(x, y, x + 10 * (1 + next(2)), y + 10 * (1 + next(2)))
+                })
+                .collect();
+            // A capacity the rectangles never pass: the set merges nothing by area.
+            let mut damage = DamageSet::new(view, 64);
+            let mut coalescer = Coalescer::new();
+            for rect in &given {
+                coalescer.push(*rect, &mut damage);
+            }
+            coalescer.flush(&mut damage);
+            assert_eq!(covered(damage.rects()), covered(&given), "{given:?}");
+        }
+        // A row of rectangles side by side, as a moving row of windows damages, is one strip.
+        let mut damage = DamageSet::new(view, 64);
+        let mut coalescer = Coalescer::new();
+        for column in (0..5).rev() {
+            let x = column * 10;
+            coalescer.push(edges(x, 5, x + 10, 9), &mut damage);
+        }
+        coalescer.flush(&mut damage);
+        assert_eq!(damage.rects(), &[edges(0, 5, 50, 9)]);
     }
 
     #[test]

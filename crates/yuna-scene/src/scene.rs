@@ -87,9 +87,8 @@ impl Scene {
         self.nodes
             .node(node)
             .and_then(|node| node.kind.group())
-            .map(|group| group.children.as_slice())
-            .unwrap_or(&[])
-            .iter()
+            .into_iter()
+            .flat_map(|group| group.children.iter())
             .map(|&slot| self.nodes.id_at(slot))
     }
 

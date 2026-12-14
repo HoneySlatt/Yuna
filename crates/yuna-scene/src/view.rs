@@ -4,7 +4,7 @@
 use yuna_colour::steps::{BlendTarget, FinalSteps};
 use yuna_types::{Point, Scale, Transform};
 
-use crate::list::RenderList;
+use crate::list::{Content, Entry, RenderList};
 use crate::region::{DamageSet, Edges};
 use crate::{BUFFER_AGES, DAMAGE_RECTS, NodeId, SceneId, ViewId};
 
@@ -58,41 +58,83 @@ pub(crate) enum PoolSlot {
     Out,
 }
 
-/// What a view drew of one node at its last list: enough to tell, at the next, whether the node
-/// changed, moved, or changed its content.
+/// What a view drew of one node at its last list: the entry it gave the renderer, and enough
+/// besides to tell, at the next, whether the node changed, moved, or changed its content. The
+/// walk writes each entry here once; the list is filled from these records when the latch gives
+/// one. An entry's `damage` and `uploads` are its last list's, never compared.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Record {
-    pub(crate) node: NodeId,
+    pub(crate) entry: Entry,
     /// The latest stamp of the node and its ancestors: when one last moved in the tree.
     pub(crate) stamp: u64,
-    /// Its content's generation.
-    pub(crate) generation: u64,
-    pub(crate) look: Look,
+    /// The generation of its description's index, 0 without one: an index freed and taken by
+    /// another description is another colour.
+    pub(crate) description_generation: u32,
 }
 
-/// How a node was drawn, as values compared exactly: floats by their bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Look {
-    pub(crate) destination: Edges,
-    pub(crate) visible: Edges,
-    pub(crate) transform: Transform,
-    pub(crate) opacity: u32,
-    pub(crate) radius: u32,
-    /// Its description's index and the index's generation.
-    pub(crate) description: Option<(u16, u32)>,
-    pub(crate) content: LookContent,
-    pub(crate) opaque: bool,
-}
+impl Record {
+    /// Its content's generation: 0 for a fill.
+    pub(crate) fn generation(&self) -> u64 {
+        match self.entry.content {
+            Content::Buffer { generation, .. } => generation,
+            Content::Fill(_) => 0,
+        }
+    }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LookContent {
-    /// A buffer's source, by bits, and its size. The buffer itself is not compared: a new one
-    /// comes with a new generation, whose damage the surface gives.
-    Buffer {
-        source: [u64; 4],
-        size: (u32, u32),
-    },
-    Fill([u32; 4]),
+    /// Its visible region, as the latch works on it.
+    pub(crate) fn visible(&self) -> Edges {
+        let rect = self.entry.visible;
+        Edges {
+            x0: i64::from(rect.x),
+            y0: i64::from(rect.y),
+            x1: i64::from(rect.x) + i64::from(rect.width),
+            y1: i64::from(rect.y) + i64::from(rect.height),
+        }
+    }
+
+    /// Whether `self` draws what `old` drew, its content's generation apart: the same place,
+    /// region, transform, opacity, corners, description and opaqueness, and the same source of a
+    /// buffer of the same size, or the same fill. Floats are compared by their bits. The buffer
+    /// itself is not compared: a new one comes with a new generation, whose damage the surface
+    /// gives.
+    pub(crate) fn looks_like(&self, old: &Record) -> bool {
+        let (new, old_entry) = (&self.entry, &old.entry);
+        let same_content = match (new.content, old_entry.content) {
+            (
+                Content::Buffer { size, source, .. },
+                Content::Buffer {
+                    size: old_size,
+                    source: old_source,
+                    ..
+                },
+            ) => {
+                size == old_size
+                    && [source.x, source.y, source.w, source.h].map(f64::to_bits)
+                        == [old_source.x, old_source.y, old_source.w, old_source.h]
+                            .map(f64::to_bits)
+            }
+            (Content::Fill(colour), Content::Fill(old_colour)) => {
+                [colour.red, colour.green, colour.blue, colour.alpha].map(f32::to_bits)
+                    == [
+                        old_colour.red,
+                        old_colour.green,
+                        old_colour.blue,
+                        old_colour.alpha,
+                    ]
+                    .map(f32::to_bits)
+            }
+            _ => false,
+        };
+        same_content
+            && new.destination == old_entry.destination
+            && new.visible == old_entry.visible
+            && new.transform == old_entry.transform
+            && new.opacity.to_bits() == old_entry.opacity.to_bits()
+            && new.corner_radius.to_bits() == old_entry.corner_radius.to_bits()
+            && new.description == old_entry.description
+            && self.description_generation == old.description_generation
+            && new.opaque == old_entry.opaque
+    }
 }
 
 /// A view of the scene.

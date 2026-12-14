@@ -5,13 +5,18 @@
 //! [ADR-0188](../../../docs/adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md),
 //! [ADR-0189](../../../docs/adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)).
 //!
-//! It works in two passes over the entries, both front to back. The walk places each node, emits
-//! an entry for what is drawn, and compares it with the view's record: what changed of it is its
-//! own damage, and a node changed or moved also damages where it was. The second pass, run only as
-//! far back as the last entry with damage, builds the region opaque entries hide and takes it from
-//! each entry's damage behind them; the part of a moved node's old place is taken too, unless its
-//! order changed, since what was in front of it may now be behind. Nodes in the record and no
-//! longer drawn damage their old place whole.
+//! It works in two passes, both front to back. The walk places each node, writes the entry for
+//! what is drawn into the view's next record, and compares it with the last record: what changed
+//! of it is its own damage, and a node changed or moved also damages where it was. The walk keeps
+//! aside the changed entries and every entry's opaque pieces. The second pass reads the changed
+//! entries alone: in front of each, it adds to the region opaque entries hide the pieces that
+//! overlap some damage behind them, and takes that region from the entry's damage; the part of a
+//! moved node's old place is taken too, unless its order changed, since what was in front of it
+//! may now be behind. Nodes in the record and no longer drawn damage their old place whole. When
+//! the latch gives a list, it fills it from the record, back to front.
+//!
+//! The walk costs every node the view shows, a few hundred instructions an entry, whatever
+//! changed; the second pass costs the changed entries and the opaque pieces in front of them.
 
 use std::ops::Range;
 
@@ -19,10 +24,10 @@ use yuna_types::{BufferRect, BufferSourceRect, FrameId, Point, Transform};
 
 use crate::list::{Content, Entry, RenderList};
 use crate::nodes::{Kind, Node, NodeStore, changed_since};
-use crate::region::{DamageSet, Edges, Hidden, subtract_all};
+use crate::region::{Coalescer, DamageSet, Edges, Hidden, bounding_all, subtract_all};
 use crate::tables::{Buffers, Descriptions};
 use crate::transform::{apply_to_box, compose, inverse, map_rect};
-use crate::view::{Look, LookContent, NO_RECORD, Record, View, ViewConfig};
+use crate::view::{NO_RECORD, Record, View, ViewConfig};
 use crate::{
     BUFFER_AGES, DAMAGE_RECTS, DescriptionIndex, ENTRIES_PER_LIST, Effects, Scene, UnknownView,
     ViewId,
@@ -46,15 +51,21 @@ pub enum Latch {
 /// The latch's scratch, kept by the scene so that its capacity is reused.
 #[derive(Debug)]
 pub(crate) struct LatchScratch {
-    /// What the walk found of each entry, in the walk's order.
-    work: Vec<EntryWork>,
+    /// The entries the walk found changed, moved or new, in the walk's order.
+    changed: Vec<ChangedEntry>,
+    /// The entries with opaque pieces, in the walk's order.
+    opaque_runs: Vec<OpaqueRun>,
     /// Each entry's opaque pieces, one after the other.
     opaque: Vec<Edges>,
     /// Each entry's content damage, one after the other.
     content: Vec<Edges>,
+    /// For each of `changed`, a box holding what it and the changed entries behind it may lose
+    /// to an opaque entry in front: an opaque piece outside it hides nothing that changed.
+    behind: Vec<Edges>,
     pieces: Vec<Edges>,
     spare: Vec<Edges>,
     hidden: Hidden,
+    coalescer: Coalescer,
     /// This latch's damage, against the last list.
     damage: DamageSet,
     /// The damage of the ages, gathered.
@@ -67,12 +78,15 @@ pub(crate) struct LatchScratch {
 impl Default for LatchScratch {
     fn default() -> Self {
         LatchScratch {
-            work: Vec::new(),
+            changed: Vec::new(),
+            opaque_runs: Vec::new(),
             opaque: Vec::new(),
             content: Vec::new(),
+            behind: Vec::new(),
             pieces: Vec::new(),
             spare: Vec::new(),
             hidden: Hidden::new(),
+            coalescer: Coalescer::new(),
             damage: DamageSet::new(Edges::default(), DAMAGE_RECTS),
             ages: DamageSet::new(Edges::default(), DAMAGE_RECTS),
             #[cfg(test)]
@@ -81,15 +95,24 @@ impl Default for LatchScratch {
     }
 }
 
-/// What the walk found of one entry.
+/// An entry the walk found changed, moved or new.
 #[derive(Debug, Clone)]
-struct EntryWork {
+struct ChangedEntry {
+    /// Its index in the walk's order.
+    entry: u32,
     visible: Edges,
     own: Own,
     /// The place it had in the last list, when it changed or moved, and whether what is in front
     /// of it now also was then, so that what hides it now hid it then.
     old: Option<(Edges, bool)>,
-    opaque: Range<usize>,
+}
+
+/// An entry's opaque pieces: its index in the walk's order, and where its pieces lie in the
+/// scratch's `opaque`.
+#[derive(Debug, Clone)]
+struct OpaqueRun {
+    entry: u32,
+    pieces: Range<usize>,
 }
 
 /// What changed in an entry.
@@ -122,7 +145,32 @@ struct Frame {
 /// The nearest whole number, halves going up, as `yuna-motion`, the layout and the scene round
 /// (ADR-0187): an exact half at a negative position rounds up too. Saturates far off the view.
 fn round_half_up(value: f64) -> i64 {
-    (value + 0.5).floor() as i64
+    floor_to_i64(value + 0.5)
+}
+
+/// The largest whole number not above `value`, as `value.floor() as i64` gives it: saturated past
+/// `i64`'s range, 0 for NaN. Written out because `f64::floor` is a call into libm on the baseline
+/// x86-64, which has no rounding instruction, and the walk rounds every edge it places.
+fn floor_to_i64(value: f64) -> i64 {
+    // `as` cuts towards zero and saturates. A value with a fraction below zero lies under its cut;
+    // past 2^53 every float is whole, and the cut is exact.
+    let whole = value as i64;
+    if (whole as f64) > value {
+        whole.saturating_sub(1)
+    } else {
+        whole
+    }
+}
+
+/// The smallest whole number not below `value`, as `value.ceil() as i64` gives it, written out
+/// as [`floor_to_i64`] is.
+fn ceil_to_i64(value: f64) -> i64 {
+    let whole = value as i64;
+    if (whole as f64) < value {
+        whole.saturating_add(1)
+    } else {
+        whole
+    }
 }
 
 /// A tolerance, in device pixels: a mapped edge this close to a whole pixel is taken as on it, the
@@ -180,7 +228,8 @@ impl Scene {
         view.matched.clear();
         view.matched.resize(view.records.len(), false);
         view.next_records.clear();
-        scratch.work.clear();
+        scratch.changed.clear();
+        scratch.opaque_runs.clear();
         scratch.opaque.clear();
         scratch.content.clear();
 
@@ -195,7 +244,8 @@ impl Scene {
             transform: config.transform,
             pixels: config.pixels(),
             list: &mut list,
-            work: &mut scratch.work,
+            changed: &mut scratch.changed,
+            opaque_runs: &mut scratch.opaque_runs,
             opaque: &mut scratch.opaque,
             content: &mut scratch.content,
             pieces: &mut scratch.pieces,
@@ -231,8 +281,9 @@ impl Scene {
         }
 
         scratch.damage.reset(config.pixels());
-        hide_and_gather(scratch, &mut list);
-        retire_records(view, &mut scratch.damage);
+        hide_and_gather(scratch, &mut view.next_records);
+        retire_records(view, &mut scratch.coalescer, &mut scratch.damage);
+        scratch.coalescer.flush(&mut scratch.damage);
         view.latched_revision = Some(revision);
         let first = view.lists_latched == 0;
         if !first && scratch.damage.is_empty() {
@@ -243,9 +294,12 @@ impl Scene {
             view.push_damage(&scratch.damage);
         }
         write_ages(view, &mut scratch.ages, &mut list);
-        list.data.entries.reverse();
-        for entry in &list.data.entries {
-            if let Some(slot) = entry.buffer_slot {
+        // The records are this walk's now, front to back; the list draws back to front.
+        list.data
+            .entries
+            .extend(view.records.iter().rev().map(|record| record.entry.clone()));
+        for record in &view.records {
+            if let Some(slot) = record.entry.buffer_slot {
                 buffers.use_slot(slot);
             }
         }
@@ -282,74 +336,111 @@ fn prepare(
     }
 }
 
-/// The second pass, front to back, as far back as the last entry with damage: builds the region
-/// opaque entries hide, takes it from the damage of each entry behind them, and gathers the
-/// view's damage into the scratch's `damage`.
-fn hide_and_gather(scratch: &mut LatchScratch, list: &mut RenderList) {
-    let damage = &mut scratch.damage;
-    scratch.hidden.clear();
-    let last = scratch
-        .work
-        .iter()
-        .rposition(|work| !matches!(work.own, Own::Nothing) || work.old.is_some());
-    let through = last.map_or(0, |last| last + 1);
-    for (work, entry) in scratch
-        .work
-        .iter()
-        .zip(list.data.entries.iter_mut())
-        .take(through)
-    {
-        let pieces = &mut scratch.pieces;
-        pieces.clear();
-        match &work.own {
-            Own::Nothing => {}
-            Own::Whole => pieces.push(work.visible),
-            Own::Content(range) => {
-                pieces.extend_from_slice(scratch.content.get(range.clone()).unwrap_or(&[]));
+/// The second pass, front to back over the changed entries: builds the region opaque entries in
+/// front of each hide, takes it from its damage, and gathers the view's damage into the scratch's
+/// `damage`, through its coalescer, which the caller flushes. Only the opaque pieces that overlap
+/// some damage behind them enter the region: the others hide nothing that changed, and the
+/// region's bound is kept for those that do. Once the damage covers the view, nothing more is
+/// taken from it, and the region is no longer built.
+fn hide_and_gather(scratch: &mut LatchScratch, records: &mut [Record]) {
+    let LatchScratch {
+        changed,
+        opaque_runs,
+        opaque,
+        content,
+        behind,
+        pieces,
+        spare,
+        hidden,
+        coalescer,
+        damage,
+        ..
+    } = scratch;
+    hidden.clear();
+    // Back to front, what each changed entry and those behind it may lose to what hides them.
+    behind.clear();
+    behind.resize(changed.len(), Edges::default());
+    let mut reach = Edges::default();
+    for (work, held) in changed.iter().zip(behind.iter_mut()).rev() {
+        reach = reach.bounding(&bounding_all(work.own_pieces(content)));
+        if let Some((old, true)) = work.old {
+            reach = reach.bounding(&old);
+        }
+        *held = reach;
+    }
+    let mut runs = opaque_runs.iter().peekable();
+    for (work, reach) in changed.iter().zip(behind.iter()) {
+        // The opaque pieces of the entries in front of this one, as far as they may hide some of
+        // what changed here or behind.
+        while let Some(run) = runs.next_if(|run| run.entry < work.entry) {
+            if damage.is_whole() {
+                continue;
+            }
+            for rect in opaque.get(run.pieces.clone()).unwrap_or(&[]) {
+                if !rect.intersection(reach).is_empty() {
+                    hidden.add(*rect);
+                }
             }
         }
+        pieces.clear();
+        pieces.extend_from_slice(work.own_pieces(content));
         if !pieces.is_empty() {
-            // Once the damage covers the view, nothing more is taken from it.
-            if !damage.is_whole() {
-                subtract_all(pieces, scratch.hidden.rects(), &mut scratch.spare);
+            if may_be_hidden(pieces, hidden, damage) {
+                subtract_all(pieces, hidden.rects(), spare);
             }
-            let mut bounds = Edges::default();
+            let bounds = bounding_all(pieces);
             for piece in pieces.iter() {
-                damage.add(*piece);
-                bounds = bounds.bounding(piece);
+                coalescer.push(*piece, damage);
             }
             let bounds = bounds.intersection(&work.visible);
-            entry.damage = (!bounds.is_empty()).then(|| bounds.to_pixel_rect());
+            if let Some(record) = records.get_mut(work.entry as usize) {
+                record.entry.damage = (!bounds.is_empty()).then(|| bounds.to_pixel_rect());
+            }
         }
         if let Some((old, occludable)) = work.old {
             pieces.clear();
             pieces.push(old);
-            if occludable && !damage.is_whole() {
-                subtract_all(pieces, scratch.hidden.rects(), &mut scratch.spare);
+            if occludable && may_be_hidden(pieces, hidden, damage) {
+                subtract_all(pieces, hidden.rects(), spare);
             }
             for piece in pieces.iter() {
-                damage.add(*piece);
+                coalescer.push(*piece, damage);
             }
         }
-        for rect in scratch.opaque.get(work.opaque.clone()).unwrap_or(&[]) {
-            scratch.hidden.add(*rect);
+    }
+}
+
+/// Whether some of `pieces` may lie under the `hidden` region and is to be taken from it: not
+/// once `damage` covers the view.
+fn may_be_hidden(pieces: &[Edges], hidden: &Hidden, damage: &DamageSet) -> bool {
+    !damage.is_whole() && hidden.may_hide(&bounding_all(pieces))
+}
+
+impl ChangedEntry {
+    /// The pieces of its own damage, before what hides them: its visible region whole, or its
+    /// content's damage, a range of `content`.
+    fn own_pieces<'a>(&'a self, content: &'a [Edges]) -> &'a [Edges] {
+        match &self.own {
+            Own::Nothing => &[],
+            Own::Whole => std::slice::from_ref(&self.visible),
+            Own::Content(range) => content.get(range.clone()).unwrap_or(&[]),
         }
     }
 }
 
 /// Damages the old place of every node the view drew last time and not now, whole, and makes the
 /// record of this walk the view's.
-fn retire_records(view: &mut View, damage: &mut DamageSet) {
+fn retire_records(view: &mut View, coalescer: &mut Coalescer, damage: &mut DamageSet) {
     for (record, matched) in view.records.iter().zip(&view.matched) {
         if !matched {
-            damage.add(record.look.visible);
-            if let Some(at) = view.record_of.get_mut(record.node.slot as usize) {
+            coalescer.push(record.visible(), damage);
+            if let Some(at) = view.record_of.get_mut(record.entry.node.slot as usize) {
                 *at = NO_RECORD;
             }
         }
     }
     for (index, record) in view.next_records.iter().enumerate() {
-        if let Some(at) = view.record_of.get_mut(record.node.slot as usize) {
+        if let Some(at) = view.record_of.get_mut(record.entry.node.slot as usize) {
             // At most ENTRIES_PER_LIST records.
             *at = u32::try_from(index).unwrap_or(NO_RECORD);
         }
@@ -395,7 +486,8 @@ struct Walk<'a> {
     transform: Transform,
     pixels: Edges,
     list: &'a mut RenderList,
-    work: &'a mut Vec<EntryWork>,
+    changed: &'a mut Vec<ChangedEntry>,
+    opaque_runs: &'a mut Vec<OpaqueRun>,
     opaque: &'a mut Vec<Edges>,
     content: &'a mut Vec<Edges>,
     pieces: &'a mut Vec<Edges>,
@@ -416,9 +508,12 @@ impl Walk<'_> {
     /// edge share it in pixels, and a box keeps its size in pixels wherever its anchor goes.
     fn place(&self, anchor: (i64, i64), rel: (f64, f64), width: f64, height: f64) -> Edges {
         let s = self.scale;
+        // A node at its anchor, a window's group or its main surface, starts there: what the
+        // rounding gives, 0, without it.
+        let offset = |at: f64| if at == 0.0 { 0 } else { round_half_up(at * s) };
         Edges {
-            x0: anchor.0.saturating_add(round_half_up(rel.0 * s)),
-            y0: anchor.1.saturating_add(round_half_up(rel.1 * s)),
+            x0: anchor.0.saturating_add(offset(rel.0)),
+            y0: anchor.1.saturating_add(offset(rel.1)),
             x1: anchor.0.saturating_add(round_half_up((rel.0 + width) * s)),
             y1: anchor.1.saturating_add(round_half_up((rel.1 + height) * s)),
         }
@@ -499,7 +594,7 @@ impl Walk<'_> {
                         .children
                         .partition_point(|child| lead(child) + group.longest <= low);
                     let end = group.children.partition_point(|child| lead(child) < high);
-                    for &child in group.children.get(start..end).unwrap_or(&[]).iter().rev() {
+                    for &child in group.children.range(start, end).rev() {
                         self.visit(child, &frame);
                     }
                 }
@@ -526,7 +621,7 @@ impl Walk<'_> {
     }
 
     fn emit(&mut self, slot: u32, node: &Node, place: Edges, frame: &Frame) {
-        if self.list.data.entries.len() >= ENTRIES_PER_LIST {
+        if self.next.len() >= ENTRIES_PER_LIST {
             self.full = true;
             return;
         }
@@ -535,14 +630,24 @@ impl Walk<'_> {
         };
         let id = self.nodes.id_at(slot);
         let (width, height) = self.image;
-        let destination = map_rect(self.transform, place, width, height);
+        // An output as it is, the usual view, maps nothing.
+        let normal = self.transform == Transform::Normal;
+        let destination = if normal {
+            place
+        } else {
+            map_rect(self.transform, place, width, height)
+        };
         // Where the renderer draws the node: its destination as the list gives it, cut to what 32
         // bits hold. What depends on where its content lands, its opaque region and its changes,
         // is worked out on it.
         let drawn = destination.cut_to_device_limit();
-        let visible =
-            map_rect(self.transform, frame.clip, width, height).intersection(&self.pixels);
-        let (content, transform, generation, buffer_slot, look_content) = match &node.kind {
+        let clip = if normal {
+            frame.clip
+        } else {
+            map_rect(self.transform, frame.clip, width, height)
+        };
+        let visible = clip.intersection(&self.pixels);
+        let (content, transform, generation, buffer_slot) = match &node.kind {
             Kind::Surface(surface) => {
                 let Some(shown) = surface.buffer else {
                     return;
@@ -566,127 +671,113 @@ impl Walk<'_> {
                     compose(self.transform, surface.transform),
                     surface.generation,
                     Some(shown.slot),
-                    LookContent::Buffer {
-                        source: [source.x, source.y, source.w, source.h].map(f64::to_bits),
-                        size: (shown.size.width, shown.size.height),
-                    },
                 )
             }
-            Kind::Fill(fill) => {
-                let colour = fill.colour;
-                (
-                    Content::Fill(colour),
-                    Transform::Normal,
-                    0,
-                    None,
-                    LookContent::Fill(
-                        [colour.red, colour.green, colour.blue, colour.alpha].map(f32::to_bits),
-                    ),
-                )
-            }
+            Kind::Fill(fill) => (Content::Fill(fill.colour), Transform::Normal, 0, None),
             Kind::Group(_) => return,
         };
         let radius = (drawing.radius * self.scale) as f32;
-        let description = drawing
-            .description
-            .map(|index| (index, self.descriptions.generation(index)));
+        let (description, description_generation) = match drawing.description {
+            Some(index) => (
+                Some(DescriptionIndex(index)),
+                self.descriptions.generation(index),
+            ),
+            None => (None, 0),
+        };
 
         let opaque_start = self.opaque.len();
         if frame.opacity >= 1.0 {
             // The place drawn, back in the view's image, before its transform.
-            let drawn_place = map_rect(
-                inverse(self.transform),
-                drawn,
-                self.pixels.x1,
-                self.pixels.y1,
-            );
+            let drawn_place = if normal {
+                drawn
+            } else {
+                map_rect(
+                    inverse(self.transform),
+                    drawn,
+                    self.pixels.x1,
+                    self.pixels.y1,
+                )
+            };
             self.opaque_pieces(node, drawn_place, frame.clip, drawing.radius);
         }
         let opaque_range = opaque_start..self.opaque.len();
         let opaque = !opaque_range.is_empty() && self.covers(visible, opaque_range.clone());
 
-        let look = Look {
-            destination,
-            visible,
-            transform,
-            opacity: frame.opacity.to_bits(),
-            radius: radius.to_bits(),
-            description,
-            content: look_content,
-            opaque,
-        };
+        // Written once, in the record the next latch compares with; the list is filled from the
+        // records when the latch gives one.
+        let index = self.next.len();
+        self.next.push(Record {
+            entry: Entry {
+                node: id,
+                content,
+                destination: drawn.to_device_rect(),
+                transform,
+                opacity: frame.opacity,
+                corner_radius: radius,
+                description,
+                opaque,
+                visible: visible.to_pixel_rect(),
+                damage: None,
+                buffer_slot,
+                uploads: 0..0,
+            },
+            stamp: frame.stamp,
+            description_generation,
+        });
         let previous = self
             .record_of
             .get(slot as usize)
-            .filter(|&&index| index != NO_RECORD)
-            .and_then(|&index| Some((index as usize, self.records.get(index as usize)?)))
-            .filter(|(_, record)| record.node == id);
-        let (own, old, content_changed) = match previous {
-            None => (Own::Whole, None, true),
-            Some((index, record)) => {
-                if let Some(matched) = self.matched.get_mut(index) {
+            .filter(|&&at| at != NO_RECORD)
+            .and_then(|&at| Some((at as usize, self.records.get(at as usize)?)))
+            .filter(|(_, record)| record.entry.node == id);
+        let (own, old, content_changed) = match (previous, self.next.get(index)) {
+            (Some((at, record)), Some(new)) => {
+                if let Some(matched) = self.matched.get_mut(at) {
                     *matched = true;
                 }
-                if record.look != look || record.stamp != frame.stamp {
-                    let old = Some((record.look.visible, record.stamp == frame.stamp));
-                    (Own::Whole, old, record.generation != generation)
-                } else if record.generation != generation {
-                    (
-                        self.content_damage(
-                            node,
-                            record.generation,
-                            &content,
-                            transform,
-                            drawn,
-                            visible,
-                        ),
-                        None,
-                        true,
-                    )
+                let since = record.generation();
+                if record.stamp != frame.stamp || !new.looks_like(record) {
+                    let old = Some((record.visible(), record.stamp == frame.stamp));
+                    (Own::Whole, old, since != generation)
+                } else if since != generation {
+                    let own = self.content_damage(node, since, &content, transform, drawn, visible);
+                    (own, None, true)
                 } else {
                     (Own::Nothing, None, false)
                 }
             }
+            _ => (Own::Whole, None, true),
         };
-        let uploads = match &node.kind {
-            Kind::Surface(surface) if content_changed => {
-                let start = self.list.data.uploads.len();
-                self.list
-                    .data
-                    .uploads
-                    .extend_from_slice(surface.history.steps());
+        if let Kind::Surface(surface) = &node.kind
+            && content_changed
+        {
+            let start = self.list.data.uploads.len();
+            self.list
+                .data
+                .uploads
+                .extend_from_slice(surface.history.steps());
+            if let Some(record) = self.next.get_mut(index) {
                 // At most ENTRIES_PER_LIST × UPLOAD_HISTORY steps.
-                u32::try_from(start).unwrap_or(0)
-                    ..u32::try_from(self.list.data.uploads.len()).unwrap_or(0)
+                record.entry.uploads = u32::try_from(start).unwrap_or(0)
+                    ..u32::try_from(self.list.data.uploads.len()).unwrap_or(0);
             }
-            _ => 0..0,
-        };
-        self.next.push(Record {
-            node: id,
-            stamp: frame.stamp,
-            generation,
-            look,
-        });
-        self.work.push(EntryWork {
-            visible,
-            own,
-            old,
-            opaque: opaque_range,
-        });
-        self.list.data.entries.push(Entry {
-            node: id,
-            content,
-            destination: drawn.to_device_rect(),
-            transform,
-            opacity: frame.opacity,
-            corner_radius: radius,
-            description: description.map(|(index, _)| DescriptionIndex(index)),
-            opaque,
-            visible: visible.to_pixel_rect(),
-            damage: None,
-            buffer_slot,
-            uploads,
-        });
+        }
+        // At most ENTRIES_PER_LIST entries.
+        let entry = u32::try_from(index).unwrap_or(u32::MAX);
+        if !opaque_range.is_empty() {
+            self.opaque_runs.push(OpaqueRun {
+                entry,
+                pieces: opaque_range,
+            });
+        }
+        if !matches!(own, Own::Nothing) || old.is_some() {
+            self.changed.push(ChangedEntry {
+                entry,
+                visible,
+                own,
+                old,
+            });
+        }
     }
 
     /// Pushes to `opaque` the pieces of the node's opaque region, in the view's pixels: each
@@ -700,42 +791,57 @@ impl Walk<'_> {
         if drawing.opaque.is_empty() || node.size.w <= 0.0 || node.size.h <= 0.0 {
             return;
         }
-        let corner = (radius * self.scale).ceil() as i64;
-        let bands = if corner > 0 {
-            [
-                Edges {
-                    y0: place.y0.saturating_add(corner),
-                    y1: place.y1.saturating_sub(corner),
-                    ..place
-                },
-                Edges {
-                    x0: place.x0.saturating_add(corner),
-                    x1: place.x1.saturating_sub(corner),
-                    ..place
-                },
-            ]
+        let corner = if radius == 0.0 {
+            0
         } else {
-            [place, Edges::default()]
+            ceil_to_i64(radius * self.scale)
+        };
+        let (bands, band_count) = if corner > 0 {
+            (
+                [
+                    Edges {
+                        y0: place.y0.saturating_add(corner),
+                        y1: place.y1.saturating_sub(corner),
+                        ..place
+                    },
+                    Edges {
+                        x0: place.x0.saturating_add(corner),
+                        x1: place.x1.saturating_sub(corner),
+                        ..place
+                    },
+                ],
+                2,
+            )
+        } else {
+            ([place, Edges::default()], 1)
         };
         let width = (place.x1 - place.x0) as f64;
         let height = (place.y1 - place.y0) as f64;
         let (image_width, image_height) = self.image;
         for rect in &drawing.opaque {
-            let inner = Edges {
-                x0: place
-                    .x0
-                    .saturating_add((rect.x / node.size.w * width).ceil() as i64),
-                y0: place
-                    .y0
-                    .saturating_add((rect.y / node.size.h * height).ceil() as i64),
-                x1: place
-                    .x0
-                    .saturating_add(((rect.x + rect.w) / node.size.w * width).floor() as i64),
-                y1: place
-                    .y0
-                    .saturating_add(((rect.y + rect.h) / node.size.h * height).floor() as i64),
+            let whole =
+                rect.x == 0.0 && rect.y == 0.0 && rect.w == node.size.w && rect.h == node.size.h;
+            let inner = if whole {
+                // The node's whole box, most opaque regions: `place` itself, exactly as the
+                // fractions below give it (0 and w / w are exact), without their divisions.
+                place
+            } else {
+                Edges {
+                    x0: place
+                        .x0
+                        .saturating_add(ceil_to_i64(rect.x / node.size.w * width)),
+                    y0: place
+                        .y0
+                        .saturating_add(ceil_to_i64(rect.y / node.size.h * height)),
+                    x1: place
+                        .x0
+                        .saturating_add(floor_to_i64((rect.x + rect.w) / node.size.w * width)),
+                    y1: place
+                        .y0
+                        .saturating_add(floor_to_i64((rect.y + rect.h) / node.size.h * height)),
+                }
             };
-            for band in &bands {
+            for band in bands.iter().take(band_count) {
                 let piece = inner.intersection(band).intersection(&clip);
                 if !piece.is_empty() {
                     self.opaque
@@ -747,6 +853,11 @@ impl Walk<'_> {
 
     /// Whether the pieces `range` of `opaque` cover `visible` whole.
     fn covers(&mut self, visible: Edges, range: Range<usize>) -> bool {
+        // Most often one piece covers it: a window's opaque region is its whole box.
+        let pieces = self.opaque.get(range.clone()).unwrap_or(&[]);
+        if !visible.is_empty() && pieces.iter().any(|piece| piece.contains(&visible)) {
+            return true;
+        }
         self.pieces.clear();
         self.pieces.push(visible);
         subtract_all(
@@ -825,8 +936,8 @@ fn map_damage(
         && shown_width == width
         && shown_height == height;
     let margin = i64::from(!exact);
-    let outward_low = |value: f64| settle(value).floor() as i64;
-    let outward_high = |value: f64| settle(value).ceil() as i64;
+    let outward_low = |value: f64| floor_to_i64(settle(value));
+    let outward_high = |value: f64| ceil_to_i64(settle(value));
     Edges {
         x0: destination
             .x0

@@ -17,8 +17,8 @@ use yuna_types::Rect;
 
 use crate::batch::{Axis, NewKind, Op, ZOrder};
 use crate::nodes::{
-    Changed, Fill, Group, HistoryStep, Kind, ShownBuffer, SlotState, damage_box, new_node,
-    new_surface,
+    Changed, Children, Fill, Group, HistoryStep, Kind, ShownBuffer, SlotState, damage_box,
+    new_node, new_surface,
 };
 use crate::{Batch, Bound, Effects, GROUP_DEPTH, Inert, NodeId, OPAQUE_RECTS, Refusal, Scene};
 
@@ -69,10 +69,22 @@ enum Resolved {
     Live(KindTag),
 }
 
+/// The capacity of the check's map that a batch always keeps for the next. Clearing a map costs its
+/// capacity, not what it holds: a map grown by one large batch (a scene built in one) would cost
+/// every later batch that much. So a map is dropped only when it is past this and more than
+/// [`SIMS_SHRINK`] times what the last batch put in it: steady batches of any size reuse theirs,
+/// allocating nothing, and one far larger batch costs the next ones nothing.
+const SIMS_KEPT: usize = 256;
+
+/// How many times what the last batch held the check's map may be before it is dropped.
+const SIMS_SHRINK: usize = 4;
+
 /// The check's scratch, kept by the scene so that its capacity is reused.
 #[derive(Debug, Default)]
 pub(crate) struct Checking {
     sims: FxHashMap<u32, Sim>,
+    /// How many nodes the last batch put in `sims`.
+    sims_used: usize,
     /// Whether the batch destroyed a node so far: until it does, no ancestor needs reading.
     destroyed_any: bool,
     /// A walk of a subtree when applying.
@@ -101,12 +113,20 @@ impl Scene {
     // ----- The check -----
 
     fn check(&mut self, batch: &Batch) -> Result<(), Refusal> {
-        self.checking.sims.clear();
-        self.checking.destroyed_any = false;
-        for (index, op) in batch.ops.iter().enumerate() {
-            self.check_op(index, op, batch)?;
+        let capacity = self.checking.sims.capacity();
+        if capacity > SIMS_KEPT && capacity > SIMS_SHRINK * self.checking.sims_used.max(1) {
+            self.checking.sims = FxHashMap::default();
+        } else {
+            self.checking.sims.clear();
         }
-        Ok(())
+        self.checking.destroyed_any = false;
+        let checked = batch
+            .ops
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, op)| self.check_op(index, op, batch));
+        self.checking.sims_used = self.checking.sims.len();
+        checked
     }
 
     fn check_op(&mut self, index: usize, op: &Op, batch: &Batch) -> Result<(), Refusal> {
@@ -568,7 +588,7 @@ impl Scene {
         while let Some(at) = stack.pop() {
             if let Some(node) = self.nodes.at(at) {
                 if let Some(group) = node.kind.group() {
-                    stack.extend_from_slice(&group.children);
+                    stack.extend(group.children.iter().copied());
                 }
                 self.drop_resources(at);
             }
@@ -655,19 +675,14 @@ impl Scene {
             let Some(group) = node.kind.group() else {
                 continue;
             };
-            let children = group.children.len();
-            for index in 0..children {
-                let child = self
-                    .nodes
-                    .at(at)
-                    .and_then(|node| node.kind.group())
-                    .and_then(|group| group.children.get(index).copied());
-                if let Some(child) = child
-                    && let Some(node) = self.nodes.at_mut(child)
-                {
+            // The children go on the stack, then each takes its depth; one not created is
+            // skipped when popped.
+            let from = stack.len();
+            stack.extend(group.children.iter().copied());
+            for &child in stack.get(from..).unwrap_or(&[]) {
+                if let Some(node) = self.nodes.at_mut(child) {
                     node.depth = child_depth;
                     deepest = deepest.max(child_depth);
-                    stack.push(child);
                 }
             }
         }
@@ -699,39 +714,70 @@ impl Scene {
                 .at_mut(parent)
                 .and_then(|node| node.kind.group_mut())
             {
-                group.longest = group.longest.max(length);
+                group.count_length(length);
             }
         }
     }
 
-    /// Takes `child` out of `parent`'s children.
+    /// Takes `child` out of `parent`'s children. In an ordered group, it is found by binary
+    /// search on its position, which has not changed since it was put in order.
     fn remove_child(&mut self, parent: u32, child: u32) {
         let Some((mut children, axis)) = self.take_children(parent) else {
             return;
         };
-        children.retain(|&sibling| sibling != child);
+        match axis {
+            Some(axis) => {
+                let lead = self.lead_of(child, axis);
+                if let Some(index) = self.ordered_index(&children, child, lead, axis) {
+                    children.remove(index);
+                }
+            }
+            None => {
+                if let Some(index) = children.position(child) {
+                    children.remove(index);
+                }
+            }
+        }
         self.put_children(parent, children);
         if let Some(axis) = axis {
             let length = self.nodes.at(child).map_or(0.0, |node| node.length(axis));
-            let longest = self
+            let stale = self
                 .nodes
-                .at(parent)
-                .and_then(|node| node.kind.group())
-                .map_or(0.0, |group| group.longest);
-            if length >= longest {
+                .at_mut(parent)
+                .and_then(|node| node.kind.group_mut())
+                .is_some_and(|group| group.uncount_length(length));
+            if stale {
                 self.recompute_longest(parent);
             }
         }
     }
 
+    /// The index of `child` among the `children` of a group ordered along `axis`, `lead` its
+    /// place along it: the run of children at that place, found by binary search, holds it.
+    fn ordered_index(
+        &self,
+        children: &Children,
+        child: u32,
+        lead: f64,
+        axis: Axis,
+    ) -> Option<usize> {
+        let start = children.partition_point(|&sibling| self.lead_of(sibling, axis) < lead);
+        children
+            .range(start, children.len())
+            .position(|&sibling| sibling == child)
+            .map(|offset| start + offset)
+            // The order is an invariant; were it broken, the child is still found.
+            .or_else(|| children.position(child))
+    }
+
     /// Takes a group's children out of it, so that its siblings can be read while they are
     /// reordered; `put_children` puts them back.
-    fn take_children(&mut self, parent: u32) -> Option<(Vec<u32>, Option<Axis>)> {
+    fn take_children(&mut self, parent: u32) -> Option<(Children, Option<Axis>)> {
         let group = self.nodes.at_mut(parent)?.kind.group_mut()?;
         Some((std::mem::take(&mut group.children), group.axis))
     }
 
-    fn put_children(&mut self, parent: u32, children: Vec<u32>) {
+    fn put_children(&mut self, parent: u32, children: Children) {
         if let Some(group) = self
             .nodes
             .at_mut(parent)
@@ -745,6 +791,8 @@ impl Scene {
         self.nodes.at(slot).map_or(f64::MAX, |node| node.lead(axis))
     }
 
+    /// Finds again the longest child of the ordered group at `parent`, and how many children
+    /// are that long.
     fn recompute_longest(&mut self, parent: u32) {
         let Some(group) = self.nodes.at(parent).and_then(|node| node.kind.group()) else {
             return;
@@ -752,18 +800,27 @@ impl Scene {
         let Some(axis) = group.axis else {
             return;
         };
-        let longest = group
+        let mut longest = 0.0;
+        let mut at_longest = 0;
+        for child in group
             .children
             .iter()
             .filter_map(|&child| self.nodes.at(child))
-            .map(|child| child.length(axis))
-            .fold(0.0, f64::max);
+        {
+            let length = child.length(axis);
+            if length > longest {
+                (longest, at_longest) = (length, 1);
+            } else if length == longest {
+                at_longest += 1;
+            }
+        }
         if let Some(group) = self
             .nodes
             .at_mut(parent)
             .and_then(|node| node.kind.group_mut())
         {
             group.longest = longest;
+            group.at_longest = at_longest;
         }
     }
 
@@ -772,39 +829,40 @@ impl Scene {
             return;
         };
         let old = node.position;
-        node.position = position;
-        let Some(parent) = node.parent else {
-            return;
-        };
-        let axis = self
-            .nodes
-            .at(parent)
+        let parent = node.parent;
+        let axis = parent
+            .and_then(|parent| self.nodes.at(parent))
             .and_then(|node| node.kind.group())
             .and_then(|group| group.axis);
-        let Some(axis) = axis else {
+        let lead_moves = axis.map(|axis| match axis {
+            Axis::Horizontal => (old.x, position.x),
+            Axis::Vertical => (old.y, position.y),
+        });
+        let (Some(parent), Some(axis), Some((old_lead, lead))) = (parent, axis, lead_moves) else {
+            self.with_node(slot, |node| node.position = position);
             return;
         };
-        let Some((mut children, _)) = self.take_children(parent) else {
+        let taken = (lead != old_lead)
+            .then(|| self.take_children(parent))
+            .flatten();
+        let Some((mut children, _)) = taken else {
+            self.with_node(slot, |node| node.position = position);
             return;
         };
-        let lead = self.lead_of(slot, axis);
-        let old_lead = match axis {
-            Axis::Horizontal => old.x,
-            Axis::Vertical => old.y,
-        };
-        if lead != old_lead
-            && let Some(from) = children.iter().position(|&child| child == slot)
-        {
+        // Found at its old place, where the order holds it, then put in order at its new one.
+        let from = self.ordered_index(&children, slot, old_lead, axis);
+        if let Some(from) = from {
             children.remove(from);
+        }
+        self.with_node(slot, |node| node.position = position);
+        if let Some(from) = from {
             let to = children.partition_point(|&sibling| self.lead_of(sibling, axis) <= lead);
             children.insert(to, slot);
             if to != from {
                 // It passed a neighbour: their order, and so what shows where they overlap,
                 // changed.
                 let stamp = self.next_stamp();
-                if let Some(node) = self.nodes.at_mut(slot) {
-                    node.stamp = stamp;
-                }
+                self.with_node(slot, |node| node.stamp = stamp);
             }
         }
         self.put_children(parent, children);
@@ -833,9 +891,12 @@ impl Scene {
             Axis::Horizontal => (old.w, size.w),
             Axis::Vertical => (old.h, size.h),
         };
-        if length > group.longest {
-            group.longest = length;
-        } else if length < old_length && old_length >= group.longest {
+        if length == old_length {
+            return;
+        }
+        let stale = group.uncount_length(old_length);
+        group.count_length(length);
+        if stale && group.at_longest == 0 {
             self.recompute_longest(parent);
         }
     }

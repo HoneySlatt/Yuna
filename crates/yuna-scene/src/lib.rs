@@ -39,13 +39,14 @@
 //!   applies records only a surface's own damage, the buffer pixels each content change touched,
 //!   in its upload history (ADR-0133). A node keeps only values, among them when it last moved in
 //!   the tree, a stamp the latch compares, since a change of order changes what shows where nodes
-//!   overlap. Each view keeps its own record of its last list: what each node drew, where, its
-//!   content's generation, and the latest stamp of it and the nodes above it. The latch compares,
-//!   through a slot index, adds each surface's own damage since the record (from its upload
-//!   history, mapped through source, transform and destination), damages the old place of what
-//!   moved or went, and takes away what opaque entries in front hide, clipped by their rounded
-//!   corners; a group below opacity 1 hides nothing. A node's damage is its own entry's and its
-//!   view's: another view never sees it.
+//!   overlap. Each view keeps its own record of its last list: the entry each node drew (where,
+//!   how, its content's generation), and the latest stamp of it and the nodes above it. The latch
+//!   compares, through a slot index, adds each surface's own damage since the record (from its
+//!   upload history, mapped through source, transform and destination), damages the old place of
+//!   what moved or went, and takes away what opaque entries in front hide, clipped by their
+//!   rounded corners; a group below opacity 1 hides nothing. An entry is unchanged when what the
+//!   renderer is given of it is: a place cut at the device limit that stays the same is not a
+//!   move. A node's damage is its own entry's and its view's: another view never sees it.
 //! - **Damage by buffer age.** A list gives what to draw again into a buffer of each age up to
 //!   [`BUFFER_AGES`]; older is drawn whole, as is a view's first list.
 //! - **Nothing changed, nothing done.** A latch with no batch applied since the view's last
@@ -64,7 +65,8 @@
 //! - **Ordered groups** (ADR-0189). The children of a group ordered along an axis are kept in
 //!   order of position, re-sorted when one moves; they are drawn in that order, the last in front.
 //!   The latch finds the first that may show by binary search, so a strip costs the logarithm of
-//!   its children plus what it draws.
+//!   its children plus what it draws. A group keeps its children in chunks of at most 128, so
+//!   that putting one in or taking one out moves a chunk, not every child after it.
 //! - **Release in two steps** (ADR-0188). The scene counts each buffer's uses: one by the tree
 //!   while a surface shows it, one by each entry of a list out. A list returned ends its uses;
 //!   a buffer replaced or a node destroyed ends the tree's. Each buffer is listed released once,
@@ -96,6 +98,31 @@
 //! past its bound is refused; a view with its frames in flight out does not latch; a list past
 //! its bound leaves its bottom entries out; damage past its bound merges; an opaque or hidden
 //! region past its bound keeps its largest rectangles, hiding less, never more.
+//!
+//! # Its costs
+//!
+//! Counted in instructions by the parity job, on the example `latch` (ADR-0189), whose baseline
+//! holds the figures; untimed.
+//!
+//! - **Not in proportion to what changed:** a latch that has a batch to show walks every node its
+//!   view shows and compares every entry with its record, a few hundred instructions an entry: at
+//!   1,500 drawn windows, 2.7 to 2.9 million instructions whatever changed. When it gives a list,
+//!   it copies every entry into it, and returning the list ends each entry's use of its buffer.
+//!   Only a group outside the view, and an ordered group's children outside it, are skipped.
+//! - **In proportion to what changed:** the second pass reads the changed entries and the opaque
+//!   pieces in front of them; the region opaque entries hide takes only the pieces that overlap
+//!   some damage behind them, and it is not built once the damage covers the view. Each view's
+//!   damage merges a few rectangles at a time: those whose union is a rectangle are joined before
+//!   the set merges any pair by area. A latch with no batch applied since the last returns at
+//!   once.
+//! - **Applying a batch** costs its operations, but for an ordered group, where putting a child in
+//!   or taking one out reads the chunks' lengths and moves one chunk, and finding a child among
+//!   several at the same place reads them. Two operations of an ordered group read every child:
+//!   giving it its axis, which sorts them, and a child of the greatest length leaving or
+//!   shrinking when no other has that length, which finds the longest again (a strip's one wide
+//!   column closed or narrowed). The check's map of the nodes a batch touched is kept from batch
+//!   to batch, and dropped only when one far larger batch grew it past four times what the last
+//!   batch used: steady batches of any size allocate nothing once warm.
 //!
 //! # Its failure behaviour
 //!

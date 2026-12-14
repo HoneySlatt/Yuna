@@ -9,7 +9,8 @@
 //! The count comes from a global allocator that counts while the test turns it on: a test binary
 //! of its own holding one test, so that no other test runs beside it, and an allocator of this
 //! binary alone, never of the crate's. The batch each case applies is not counted: applying may
-//! allocate (a new node, a new group's children); `--nocapture` prints what it took.
+//! allocate (a new node, a new group's children); `--nocapture` prints what it took. A batch of
+//! hundreds of commits, warm, allocates nothing either.
 
 #![expect(
     unsafe_code,
@@ -118,5 +119,83 @@ fn a_warm_latch_allocates_nothing_in_any_case_of_the_example() {
     assert!(
         allocating.is_empty(),
         "warm latches allocated: {allocating:?}"
+    );
+    steady_large_batches_allocate_nothing_once_warm();
+}
+
+/// A batch may allocate, but the same batch again, warm, need not: 300 surfaces committing in
+/// each batch, past the check map's capacity kept for any batch, then one far larger batch and
+/// back, reuse what they made. (Part of the one test of this binary: its counter is global.)
+fn steady_large_batches_allocate_nothing_once_warm() {
+    use yuna_scene::{Batch, BufferSize, Effects, NewBuffer, Owner, Scene, SceneId, ZOrder};
+    use yuna_types::{BufferId, BufferRect, ClientId, Point, Size};
+
+    let mut scene = Scene::new(SceneId(1));
+    let mut batch = Batch::new();
+    let mut effects = Effects::new();
+    let root = scene.new_node_id(Owner::Yuna);
+    batch.create_group(root, None, ZOrder::Top);
+    batch.set_size(root, Size { w: 1e4, h: 1e4 });
+    let mut surfaces = Vec::new();
+    for index in 0..3_000_u64 {
+        let surface = scene.new_node_id(Owner::Client(ClientId(index / 1_000 + 1)));
+        batch.create_surface(surface, Some(root), ZOrder::Top);
+        batch.set_position(
+            surface,
+            Point {
+                x: (index % 100) as f64 * 4.0,
+                y: (index / 100) as f64 * 4.0,
+            },
+        );
+        batch.set_size(surface, Size { w: 4.0, h: 4.0 });
+        let buffer = NewBuffer {
+            id: BufferId(index + 1),
+            size: BufferSize {
+                width: 4,
+                height: 4,
+            },
+        };
+        batch.set_buffer(surface, Some(buffer), 1, &[]);
+        surfaces.push(surface);
+    }
+    scene.apply(&batch, &mut effects).expect("the scene");
+    batch.clear();
+    let damage = [BufferRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    }];
+    let mut generation = 1;
+    let mut commit = |count: usize, scene: &mut Scene, batch: &mut Batch| {
+        generation += 1;
+        for &surface in &surfaces[..count] {
+            batch.damage_surface(surface, generation, &damage);
+        }
+        let applying = allocations_of(|| {
+            scene.apply(batch, &mut effects).expect("a commit");
+        });
+        batch.clear();
+        applying
+    };
+    // Warm: the batch's vectors, the check's map and the upload histories.
+    for _ in 0..yuna_scene::UPLOAD_HISTORY + 2 {
+        commit(300, &mut scene, &mut batch);
+    }
+    let steady: Vec<u64> = (0..4)
+        .map(|_| commit(300, &mut scene, &mut batch))
+        .collect();
+    assert_eq!(steady, [0; 4], "300 commits a batch, warm");
+    // One far larger batch, then back to 300: the large map is kept once, then dropped once.
+    commit(3_000, &mut scene, &mut batch);
+    for _ in 0..yuna_scene::UPLOAD_HISTORY + 2 {
+        commit(300, &mut scene, &mut batch);
+    }
+    let after: Vec<u64> = (0..4)
+        .map(|_| commit(300, &mut scene, &mut batch))
+        .collect();
+    assert_eq!(
+        after, [0; 4],
+        "300 commits a batch, warm again after a larger one"
     );
 }

@@ -39,13 +39,16 @@ pub(crate) enum Kind {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Group {
     /// Its children's slots, back to front; in an ordered group, by position along its axis.
-    pub(crate) children: Vec<u32>,
+    pub(crate) children: Children,
     pub(crate) axis: Option<Axis>,
     pub(crate) snaps_corner: bool,
     /// In an ordered group, at least the largest length of a child along its axis: what the
-    /// binary search reaches back by. Raised at once; lowered when the longest child shrinks or
-    /// leaves.
+    /// binary search reaches back by. Raised at once; lowered when the last child that long
+    /// shrinks or leaves, found again then from every child.
     pub(crate) longest: f64,
+    /// In an ordered group, how many children are `longest` long: a strip's columns are often
+    /// all as wide, and one of them leaving then reads none of the others.
+    pub(crate) at_longest: u32,
 }
 
 /// What surfaces and fills share: the properties of what is drawn.
@@ -110,6 +113,167 @@ impl Kind {
         match self {
             Kind::Group(group) => Some(group),
             _ => None,
+        }
+    }
+}
+
+/// The children a chunk of [`Children`] holds at most: 128 slots, half a KiB, moved at most when
+/// one is put in or taken out.
+const CHUNK: usize = 128;
+
+/// A group's children, back to front, in chunks of at most [`CHUNK`] and none empty. Putting a
+/// child in or taking one out moves the rest of its chunk alone, and finding its chunk reads the
+/// chunks' lengths: a strip of 10,000 columns moves at most 128 slots and reads 80 to 160
+/// lengths, where one vector of them moved every slot after the child.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Children {
+    chunks: Vec<Vec<u32>>,
+    len: usize,
+}
+
+impl Children {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Back to front.
+    pub(crate) fn iter(&self) -> std::iter::Flatten<std::slice::Iter<'_, Vec<u32>>> {
+        self.chunks.iter().flatten()
+    }
+
+    /// The children from `start` to `end`, not included; none if `end` is not past `start`.
+    pub(crate) fn range(&self, start: usize, end: usize) -> impl DoubleEndedIterator<Item = &u32> {
+        let end = end.min(self.len);
+        let (first, from) = self.locate(start);
+        let (last, to) = self.locate(end);
+        let chunks = if start < end {
+            self.chunks.get(first..=last).unwrap_or(&[])
+        } else {
+            &[]
+        };
+        chunks.iter().enumerate().flat_map(move |(at, chunk)| {
+            let low = if at == 0 { from } else { 0 };
+            let high = if first + at == last { to } else { chunk.len() };
+            chunk.get(low..high).unwrap_or(&[]).iter()
+        })
+    }
+
+    /// The first index at which `before` is false, the children being partitioned by it: all
+    /// for which it holds come first.
+    pub(crate) fn partition_point(&self, mut before: impl FnMut(&u32) -> bool) -> usize {
+        let chunk = self
+            .chunks
+            .partition_point(|chunk| chunk.last().is_some_and(&mut before));
+        let skipped: usize = self.chunks.iter().take(chunk).map(Vec::len).sum();
+        skipped
+            + self
+                .chunks
+                .get(chunk)
+                .map_or(0, |held| held.partition_point(before))
+    }
+
+    /// The index of `child`, if it is among them.
+    pub(crate) fn position(&self, child: u32) -> Option<usize> {
+        self.iter().position(|&held| held == child)
+    }
+
+    /// Puts `child` in front.
+    pub(crate) fn push(&mut self, child: u32) {
+        self.insert(self.len, child);
+    }
+
+    /// Puts `child` at `index`, or in front if `index` is past them.
+    pub(crate) fn insert(&mut self, index: usize, child: u32) {
+        let (chunk, offset) = self.locate(index.min(self.len));
+        let Some(held) = self.chunks.get_mut(chunk) else {
+            self.chunks.push(vec![child]);
+            self.len += 1;
+            return;
+        };
+        held.insert(offset.min(held.len()), child);
+        self.len += 1;
+        if held.len() > CHUNK {
+            let half = held.split_off(held.len() / 2);
+            self.chunks.insert(chunk + 1, half);
+        }
+    }
+
+    /// Takes out the child at `index`, if there is one.
+    pub(crate) fn remove(&mut self, index: usize) -> Option<u32> {
+        if index >= self.len {
+            return None;
+        }
+        let (chunk, offset) = self.locate(index);
+        let held = self.chunks.get_mut(chunk)?;
+        let child = (offset < held.len()).then(|| held.remove(offset))?;
+        self.len -= 1;
+        let left = held.len();
+        if left == 0 {
+            self.chunks.remove(chunk);
+        } else if left < CHUNK / 4
+            && self
+                .chunks
+                .get(chunk + 1)
+                .is_some_and(|next| left + next.len() <= CHUNK)
+        {
+            // A small chunk takes in the next when both fit one, so that the chunks stay few.
+            let next = self.chunks.remove(chunk + 1);
+            if let Some(held) = self.chunks.get_mut(chunk) {
+                held.extend_from_slice(&next);
+            }
+        }
+        Some(child)
+    }
+
+    /// Orders them by `compare`, stably.
+    pub(crate) fn sort_by(&mut self, compare: impl FnMut(&u32, &u32) -> std::cmp::Ordering) {
+        let mut all: Vec<u32> = self.iter().copied().collect();
+        all.sort_by(compare);
+        self.chunks = all.chunks(CHUNK / 2).map(<[u32]>::to_vec).collect();
+    }
+
+    /// The chunk and the offset in it of `index`; past the last child, the end of the last chunk.
+    fn locate(&self, index: usize) -> (usize, usize) {
+        let mut before = 0;
+        for (chunk, held) in self.chunks.iter().enumerate() {
+            if index < before + held.len() {
+                return (chunk, index - before);
+            }
+            before += held.len();
+        }
+        let last = self.chunks.len().saturating_sub(1);
+        (last, self.chunks.last().map_or(0, Vec::len))
+    }
+}
+
+impl<'a> IntoIterator for &'a Children {
+    type Item = &'a u32;
+    type IntoIter = std::iter::Flatten<std::slice::Iter<'a, Vec<u32>>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl Group {
+    /// Counts a child `length` long along its axis in `longest`.
+    pub(crate) fn count_length(&mut self, length: f64) {
+        if length > self.longest {
+            self.longest = length;
+            self.at_longest = 1;
+        } else if length == self.longest {
+            self.at_longest = self.at_longest.saturating_add(1);
+        }
+    }
+
+    /// Uncounts a child `length` long: whether it was the last that long, so that `longest` is
+    /// to be found again.
+    pub(crate) fn uncount_length(&mut self, length: f64) -> bool {
+        if length == self.longest && self.at_longest > 0 {
+            self.at_longest -= 1;
+            self.at_longest == 0
+        } else {
+            false
         }
     }
 }
@@ -531,6 +695,101 @@ mod tests {
             damage_box(&[rect(u32::MAX, 0, u32::MAX, 1)], 100, 50),
             Changed::Nothing
         );
+    }
+
+    #[test]
+    fn chunked_children_hold_what_one_vector_would() {
+        // Random insertions and removals, a vector as the model, across many chunks' splits and
+        // joins; the values kept sorted half the time, so that the partition point is checked.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        for sorted in [false, true] {
+            let mut children = Children::default();
+            let mut model: Vec<u32> = Vec::new();
+            for step in 0..6_000u32 {
+                // Grows to some 2,000, then shrinks by half.
+                let grow = if step < 4_000 { 3 } else { 1 };
+                if model.is_empty() || next(4) < grow {
+                    let value = next(1_000) as u32;
+                    let at = if sorted {
+                        model.partition_point(|&held| held <= value)
+                    } else {
+                        next(model.len() + 2)
+                    };
+                    model.insert(at.min(model.len()), value);
+                    children.insert(at, value);
+                } else {
+                    let at = next(model.len());
+                    assert_eq!(children.remove(at), Some(model.remove(at)));
+                }
+                assert_eq!(children.len(), model.len());
+                if step % 97 == 0 {
+                    assert!(children.iter().copied().eq(model.iter().copied()));
+                    assert!(
+                        children
+                            .iter()
+                            .rev()
+                            .copied()
+                            .eq(model.iter().rev().copied())
+                    );
+                    let (start, end) = (next(model.len() + 1), next(model.len() + 1));
+                    let expected = model.get(start..end).unwrap_or(&[]);
+                    assert!(
+                        children
+                            .range(start, end)
+                            .copied()
+                            .eq(expected.iter().copied())
+                    );
+                    assert!(
+                        children
+                            .range(start, end)
+                            .rev()
+                            .copied()
+                            .eq(expected.iter().rev().copied())
+                    );
+                    if sorted {
+                        let bound = next(1_001) as u32;
+                        assert_eq!(
+                            children.partition_point(|&held| held < bound),
+                            model.partition_point(|&held| held < bound)
+                        );
+                    }
+                    if let Some(&value) = model.get(next(model.len().max(1))) {
+                        assert_eq!(
+                            children.position(value),
+                            model.iter().position(|&held| held == value)
+                        );
+                    }
+                }
+            }
+            assert!(children.chunks.iter().all(|chunk| !chunk.is_empty()));
+            assert!(children.chunks.iter().all(|chunk| chunk.len() <= CHUNK));
+            while !model.is_empty() {
+                let at = next(model.len());
+                assert_eq!(children.remove(at), Some(model.remove(at)));
+            }
+            assert!(children.chunks.is_empty(), "no empty chunk is kept");
+            assert_eq!(children.remove(0), None);
+        }
+    }
+
+    #[test]
+    fn chunked_children_sort_and_stay_chunked() {
+        let mut children = Children::default();
+        for value in (0..1_000u32).rev() {
+            children.push(value);
+        }
+        assert!(children.chunks.len() > 1);
+        assert!(children.chunks.iter().all(|chunk| chunk.len() <= CHUNK));
+        children.sort_by(|a, b| a.cmp(b));
+        assert!(children.iter().copied().eq(0..1_000));
+        assert_eq!(children.len(), 1_000);
+        assert!(children.chunks.iter().all(|chunk| !chunk.is_empty()));
     }
 
     #[test]
