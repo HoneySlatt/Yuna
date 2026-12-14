@@ -1092,8 +1092,8 @@ fn output_mode((width, height, scale): (u32, u32, f64)) -> Value {
 
 /// The folder of SlimeEngine's examples, built at the revision
 /// `.github/workflows/slimeengine.yml` pins: the `window`, `interface` and `editor` binaries,
-/// `cooked/`, the examples' cooked data, and `assets/`, their sources, the editor's yard among
-/// them. That weekly job names it in `YUNA_SLIMEENGINE_EXAMPLES` and runs the ignored tests:
+/// `windowed_lifecycle`, the binary of `slime-app`'s windowed lifecycle test, `cooked/`, the
+/// examples' cooked data, and `assets/`, their sources, the editor's yard among them. That weekly job names it in `YUNA_SLIMEENGINE_EXAMPLES` and runs the ignored tests:
 /// `cargo test --test applications -- --ignored`.
 fn slimeengine_examples() -> PathBuf {
     std::env::var_os("YUNA_SLIMEENGINE_EXAMPLES")
@@ -1140,6 +1140,72 @@ fn slimeengine_editor_rests_with_its_window_open() {
     let report = editor_at_rest().unwrap_or_else(|failure| panic!("{failure}"));
     eprintln!("{report}");
 }
+
+/// SlimeEngine's windowed lifecycle test (`crates/slime-app/tests/windowed_lifecycle.rs`, its own
+/// binary, built at the revision `.github/workflows/slimeengine.yml` pins), in `yuna --headless`
+/// on an agent's seat, as SlimeEngine's `scripts/check.sh` runs it: its scenarios on an output
+/// refreshed at 240 Hz, so that a burst of redraws runs ahead of its schedule.
+#[test]
+#[ignore = "needs SlimeEngine's examples, which the weekly job builds"]
+fn slimeengine_windows_live_through_their_lifecycle() {
+    slimeengine_lifecycle(&["--agent-seat"], "1024x640@240,1", false)
+        .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+/// SlimeEngine's windowed lifecycle test resized, as M2.6c asks of it: on an agent's seat whose
+/// windows float at the size they ask, the test turns the output's scale from 1 to 2 through
+/// `yuna msg` once its window opened, and the window doubles in pixels: resized alone, resized
+/// while another thread submits work, and doubled past the largest image the device takes
+/// ([ADR-0183](../../../docs/adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
+#[test]
+#[ignore = "needs SlimeEngine's examples, which the weekly job builds"]
+fn slimeengine_windows_follow_their_output_rescaled_through_yuna_msg() {
+    slimeengine_lifecycle(&["--agent-seat", "--floating"], "1024x640@60,1", true)
+        .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+/// Runs SlimeEngine's lifecycle test in a `yuna --headless` of `arguments` on `output`, with
+/// `SLIME_APP_TEST_RESCALED` set when `rescaled`: its `yuna msg` is this build's `yuna`, found
+/// first on the `PATH`, and finds its socket beside `WAYLAND_DISPLAY`'s `wayland-N`.
+fn slimeengine_lifecycle(arguments: &[&str], output: &str, rescaled: bool) -> Result<(), String> {
+    let test = slimeengine_examples().join("windowed_lifecycle");
+    let yuna = Yuna::start_headless(arguments, output);
+    let mut command = application(&yuna, &test);
+    let (name, libraries) = slimeengine_libraries();
+    let yuna_folder = Path::new(env!("CARGO_BIN_EXE_yuna"))
+        .parent()
+        .expect("the yuna binary's folder");
+    let socket_name = yuna.socket.file_name().expect("wayland-N").to_owned();
+    command
+        .env(name, libraries)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                yuna_folder.display(),
+                shell_variable("YUNA_APPLICATIONS_PATH")
+            ),
+        )
+        .env("WAYLAND_DISPLAY", socket_name);
+    if rescaled {
+        command.env("SLIME_APP_TEST_RESCALED", "1");
+    }
+    let mut test = Application::start("SlimeEngine's lifecycle test", &yuna, command);
+    let status = test
+        .wait(LIFECYCLE_PATIENCE)
+        .map_err(|failure| format!("{failure}\n{}", yuna.diagnosis(&test.log)))?;
+    if !status.success() {
+        return Err(format!(
+            "SlimeEngine's lifecycle test ended with {status}\n{}",
+            yuna.diagnosis(&test.log)
+        ));
+    }
+    eprintln!("{}", fs::read_to_string(&test.log).unwrap_or_default());
+    Ok(())
+}
+
+/// How long SlimeEngine's lifecycle test may run: what its own `scripts/check.sh` gives it.
+const LIFECYCLE_PATIENCE: Duration = Duration::from_secs(120);
 
 /// How long Yuna must go without a round before the editor counts as quiet: longer than its
 /// first run's hint shows.
@@ -1434,10 +1500,16 @@ fn application(yuna: &Yuna, program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+/// The output of `yuna`'s runs: 1920 × 1080 at 60 Hz and scale 1, or the mode
+/// `YUNA_APPLICATIONS_OUTPUT` names.
+fn default_output() -> String {
+    std::env::var("YUNA_APPLICATIONS_OUTPUT").unwrap_or_else(|_| "1920x1080@60,1".to_owned())
+}
+
 /// A `yuna` process, `yuna --headless` or `yuna mcp`, with one output, in a folder of its own:
 /// its runtime folder, its log, and its application's home. The output is 1920 × 1080 at 60 Hz
 /// and scale 1, or the mode `YUNA_APPLICATIONS_OUTPUT` names, as `--output` takes it, to measure
-/// rest on another output; `yuna mcp` gives it to the seat the test creates.
+/// rest on another output, or the one a test asks of [`Yuna::start_headless`]; `yuna mcp` gives it to the seat the test creates.
 struct Yuna {
     child: Child,
     folder: PathBuf,
@@ -1460,7 +1532,15 @@ struct Program {
 impl Yuna {
     /// `yuna --headless`, its socket read from what it prints.
     fn start() -> Yuna {
-        let mut yuna = Yuna::launch(&["--headless"], Stdio::null());
+        Yuna::start_headless(&[], &default_output())
+    }
+
+    /// `yuna --headless` with `arguments` on one output of `output`, as `--output` takes it, its
+    /// socket read from what it prints.
+    fn start_headless(arguments: &[&str], output: &str) -> Yuna {
+        let mut mode = vec!["--headless"];
+        mode.extend_from_slice(arguments);
+        let mut yuna = Yuna::launch_on(&mode, output, Stdio::null());
         // Read on a thread of its own, so that a Yuna that never prints fails the test in time.
         let stdout = yuna.child.stdout.take().expect("its standard output");
         let (sender, receiver) = mpsc::channel();
@@ -1480,13 +1560,14 @@ impl Yuna {
     /// `yuna mcp`, driven as an agent drives it: requests on its standard input, one a line,
     /// replies read from its standard output on a thread.
     fn start_mcp() -> Yuna {
-        let mut yuna = Yuna::launch(&["mcp"], Stdio::piped());
+        let mut yuna = Yuna::launch_on(&["mcp"], &default_output(), Stdio::piped());
         yuna.mcp = Some(McpClient::connect(&mut yuna.child));
         yuna
     }
 
-    /// Starts `yuna` with `mode`'s arguments and its output, at the `debug` level.
-    fn launch(mode: &[&str], input: Stdio) -> Yuna {
+    /// Starts `yuna` with `mode`'s arguments and its output, on one output of `output`, at the
+    /// `debug` level.
+    fn launch_on(mode: &[&str], output: &str, input: Stdio) -> Yuna {
         static RUNS: AtomicU32 = AtomicU32::new(0);
         let folder = std::env::temp_dir().join(format!(
             "yuna-applications-{}-{}",
@@ -1500,12 +1581,10 @@ impl Yuna {
             .create(folder.join("runtime"))
             .expect("a runtime folder");
         let log = folder.join("yuna.log");
-        let output = std::env::var("YUNA_APPLICATIONS_OUTPUT")
-            .unwrap_or_else(|_| "1920x1080@60,1".to_owned());
         let mut command = Command::new(env!("CARGO_BIN_EXE_yuna"));
         command
             .args(mode)
-            .args(["--output", &output])
+            .args(["--output", output])
             // What it draws with, from the shell; Xwayland, for its seats' X11 programs, and
             // dbus-daemon, for their accessibility buses; a throwaway home, so that Mesa reads
             // none of the user's settings.

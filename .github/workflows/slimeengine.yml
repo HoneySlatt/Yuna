@@ -1,6 +1,9 @@
 # Runs SlimeEngine's examples, which draw through wgpu and Vulkan, in Yuna (ADR-0025, ADR-0029,
 # ADR-0043): `window` draws its frames and leaves, `editor` rests with its window open, and an
-# agent, through `yuna mcp` alone, types and clicks in `interface` and checks it by capture. A
+# agent, through `yuna mcp` alone, types and clicks in `interface` and checks it by capture. And
+# SlimeEngine's own windowed lifecycle test, in `yuna --headless` as its `scripts/check.sh` runs
+# it, once at 240 Hz and once on a floating seat whose output it turns from scale 1 to 2 through
+# `yuna msg` (ADR-0183). A
 # workflow of its own, beside CI's one job, since it runs on other events: weekly, on demand, and
 # on a push that changes anything its test builds or reads. The examples are built at the
 # SlimeEngine revision below, in Yuna's development shell, so that they link the shell's own
@@ -48,8 +51,9 @@ permissions:
   contents: read
 
 env:
-  # SlimeEngine's revision, raised by hand in a commit of its own: main on 2026-11-12.
-  SLIMEENGINE_REVISION: dc4ceaa30af84733d4e8bc242603f1d7df905d74
+  # SlimeEngine's revision, raised by hand in a commit of its own: main on 2026-12-14, whose
+  # lifecycle test resizes its window through `yuna msg`.
+  SLIMEENGINE_REVISION: 9356c647f5964397181ad3ca0e360dd85c57147e
 
 jobs:
   examples:
@@ -79,7 +83,8 @@ jobs:
           path: slimeengine
           persist-credentials: false
       # Without --no-update-lock-file, an incomplete flake.lock would be completed with an unpinned
-      # revision. The folder holds the three examples, their cooked data and their sources, the
+      # revision. The folder holds the three examples, the lifecycle test's binary, which cargo
+      # names by a hash and says where it put, the examples' cooked data and their sources, the
       # editor's yard among them (tests/applications.rs, `slimeengine_examples`).
       - name: Build SlimeEngine's examples and cook their data
         if: steps.cache.outputs.cache-hit != 'true'
@@ -91,6 +96,10 @@ jobs:
               --example window --example interface --example editor
             cargo run --release --locked -p slime-cook -- \
               cook examples/assets ../slimeengine-examples/cooked
+            lifecycle=$(cargo test --locked -p slime-app --test windowed_lifecycle --no-run 2>&1 |
+              sed -n "s/^ *Executable .*(\(.*windowed_lifecycle-[0-9a-f]*\))$/\1/p")
+            [ -n "$lifecycle" ] || { echo "no windowed_lifecycle binary"; exit 1; }
+            cp "$lifecycle" ../slimeengine-examples/windowed_lifecycle
           '
           cp slimeengine/target/release/examples/{window,interface,editor} slimeengine-examples/
           cp -r slimeengine/examples/assets slimeengine-examples/assets

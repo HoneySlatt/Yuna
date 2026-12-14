@@ -77,8 +77,8 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   comes back in its place, and a window of 8,692 × 64 opens at its size with `--floating`.
 - **M2.6c The IPC.** Done on 2026-12-13 (ADR-0180 to ADR-0185): the socket, `yuna msg`, reads,
   events, commands. *Done when* a story of SlimeEngine's `resized` passes through `yuna msg`, and
-  uwui's and Pluto's queries through `yuna msg --json`. SlimeEngine's own `resized` is pinned
-  once its session rewrites it.
+  uwui's and Pluto's queries through `yuna msg --json`. SlimeEngine's own `resized` runs in
+  its CI job, pinned at `9356c64`.
 - **M2.7a The scene's core, alone.** Done: `Scale` in 120ths and the spaces' types in
   `yuna-types`; `yuna-colour`; `yuna-scene`; held captures at 1.25 and 1.5; the latch counted in
   CI ([ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md),
