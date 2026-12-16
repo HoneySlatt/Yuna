@@ -1211,7 +1211,8 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   hundred KB. Kept until a real client nears a bound (ADR-0188's reconsideration); an entry of a
   list, about 640 bytes with what the latch keeps for it, is where it would shrink first.
 - The scene's node bounds know a client by its connection: every X11 program shares Xwayland's,
-  so its windows share one client's bounds, where ADR-0131 counts per X11 client. Paid when the core feeds the scene, at M2.8, if Xwayland's clients near a bound.
+  so its windows share one client's bounds, where ADR-0131 counts per X11 client. Paid when the
+  core feeds the scene, at M2.8, if Xwayland's clients near a bound.
 - The scene trusts the core with the lock: a client's node the core puts under a group marked
   shown while locked shows while locked. The scene refuses only a client's node marked so itself
   ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md)).

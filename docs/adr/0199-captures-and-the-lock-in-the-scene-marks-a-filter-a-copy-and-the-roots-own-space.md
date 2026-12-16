@@ -51,7 +51,8 @@ Made at M2.7b within ADR-0133 and ADR-0108:
 - **A view sees its root in the root's own space**: a view rooted at a window shows it at the same
   place wherever the window moves, and a move, a raise or a new parent damages nothing in it. The
   root's own size, opacity and clip count; the nodes above it count only by their marks of the
-  filter, so that a window inside a group never captured is blanked in its own capture too. The
+  filter, so that a window inside a group never captured is blanked in its own capture too; a
+  root no output could draw (under an inert node) draws nothing in its own view either. The
   lock reads the root and its children alone: a view rooted inside the lock group, unmarked
   itself, shows black while locked. A view is reconfigured in
   place: a new scale, transform, size, steps or target draws it whole; a new origin, root, filter

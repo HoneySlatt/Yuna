@@ -16,19 +16,20 @@ On the Steam Deck (4 cores, 16 GiB).
   `9683372`, whose `yuna-scene` is the pinned baseline's; after: M2.7b's code. Both trees counted
   from paths of the same length, which moves a few cases by up to 40 instructions. Every case gave
   the same digests before and after. The parity threshold is 0.1 % or 100 instructions, whichever
-  is more; the most any case uses is 53 % of it.
+  is more; the most any case uses is 41 % of it.
 
   | Case | 15 windows | 150 | 1,500 | strip of 10,000 |
   |---|---:|---:|---:|---:|
-  | nothing changed | 115 → 122 | 115 → 122 | 115 → 122 | 115 → 122 |
-  | one surface committed | 47,760 → 47,783 | 364,376 → 364,399 | 3,533,358 → 3,533,381 | 51,194 → 51,229 |
-  | the camera moved | 73,634 → 73,685 | 924,592 → 924,913 | 7,019,511 → 7,022,532 | 67,260 → 67,313 |
-  | a window opened, one closed | 76,229 → 76,254 | 386,907 → 386,938 | 3,468,097 → 3,468,122 | 85,865 → 85,890 |
-  | a column of three resized | 53,058 → 53,090 | 369,703 → 369,735 | 3,538,753 → 3,538,785 | 56,467 → 56,487 |
-  | 1,500 overlapping opaque windows | 35,937 → 35,967 | 333,774 → 333,804 | 3,315,066 → 3,315,096 | 3,321,572 → 3,321,602 |
-  | a list returned | 41,706 → 41,728 | 358,342 → 358,376 | 3,527,301 → 3,527,335 | 45,175 → 45,197 |
+  | nothing changed | 115 → 124 | 115 → 124 | 115 → 124 | 115 → 124 |
+  | one surface committed | 47,760 → 47,782 | 364,376 → 364,398 | 3,533,358 → 3,533,380 | 51,194 → 51,228 |
+  | the camera moved | 73,634 → 73,600 | 924,592 → 924,018 | 7,019,511 → 7,013,537 | 67,260 → 67,222 |
+  | a window opened, one closed | 76,229 → 76,251 | 386,907 → 386,935 | 3,468,097 → 3,468,119 | 85,865 → 85,887 |
+  | a column of three resized | 53,058 → 53,086 | 369,703 → 369,731 | 3,538,753 → 3,538,781 | 56,467 → 56,483 |
+  | 1,500 overlapping opaque windows | 35,937 → 35,978 | 333,774 → 333,815 | 3,315,066 → 3,315,107 | 3,321,572 → 3,321,613 |
+  | a list returned | 41,706 → 41,727 | 358,342 → 358,375 | 3,527,301 → 3,527,334 | 45,175 → 45,196 |
 
-  About 25 instructions more a latch, and one more an entry when every entry moves (the camera).
+  About 25 instructions more a latch, the root's ancestors read included; 2 fewer an entry when
+  every entry moves (the camera), from where the compiler keeps the latch's values.
   The first build counted 1.35 to 3.17 % more: helpers that `emit` shares with a capture's blank
   were no longer inlined. Counting with the release profile's default sixteen codegen units, as
   first done, showed 0.4 to 1.3 % fewer: only the parity job's build is a reference.
