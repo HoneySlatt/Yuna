@@ -378,3 +378,52 @@ fn a_view_resized_counts_its_ages_from_its_first_list_at_its_new_size() {
         give_back(&mut stage.scene, list);
     }
 }
+
+/// A view rooted where no output draws, under a group made inert past the depth bound, draws
+/// nothing either: neither the node's content nor what a never-captured group above would blank.
+#[test]
+fn a_view_rooted_under_an_inert_group_draws_nothing() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let private = stage.group(root, Rect::new(0.0, 0.0, 1_000.0, 1_000.0));
+    stage.batch.set_never_captured(private, true);
+    let mut deep = private;
+    for _ in 0..100 {
+        deep = stage.group(deep, Rect::new(0.0, 0.0, 1_000.0, 1_000.0));
+    }
+    let moved = stage.group(root, Rect::new(0.0, 0.0, 1_000.0, 1_000.0));
+    let mut chain = moved;
+    for _ in 0..39 {
+        chain = stage.group(chain, Rect::new(0.0, 0.0, 1_000.0, 1_000.0));
+    }
+    let surface = stage.surface(chain, Rect::new(0.0, 0.0, 100.0, 100.0), 1, (100, 100));
+    stage.apply();
+    // Past the depth bound: `moved` is made inert, what it holds hangs undrawn.
+    stage
+        .batch
+        .move_node(moved, Some(deep), yuna_scene::ZOrder::Top);
+    stage.apply();
+
+    let output = stage.view(1_000, 1_000, 120);
+    let shown = latch(&mut stage.scene, output, 1);
+    assert!(entry_of(&shown, surface).is_none(), "no output draws it");
+    give_back(&mut stage.scene, shown);
+    for filter in [
+        yuna_scene::Filter::OUTPUT,
+        yuna_scene::Filter {
+            blank_never_captured: true,
+            cursors: false,
+        },
+    ] {
+        let mut rooted = ViewConfig {
+            root: surface,
+            ..config(stage.root, 100, 100, 120)
+        };
+        rooted.filter = filter;
+        let rooted = stage.scene.add_view(rooted).expect("a view");
+        let list = latch(&mut stage.scene, rooted, 1);
+        assert!(list.entries().is_empty(), "{:?}", list.entries());
+        give_back(&mut stage.scene, list);
+        stage.scene.remove_view(rooted).expect("removed");
+    }
+}

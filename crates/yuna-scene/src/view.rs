@@ -226,7 +226,7 @@ pub(crate) struct View {
     pub(crate) left_out: bool,
     /// Its configuration's changes ([`Scene::configure_view`](crate::Scene::configure_view)): a
     /// list takes the view's steps and target again when it holds an older count.
-    pub(crate) configured: u32,
+    pub(crate) configured: u64,
 }
 
 /// No record for a node slot.

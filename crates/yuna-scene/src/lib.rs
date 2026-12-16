@@ -61,8 +61,9 @@
 //!   window lies, and its move changes nothing there. Nor is its place in the tree: the window
 //!   raised, lowered or put under another group changes nothing there either. The root's size
 //!   still bounds what it draws, as any group's box, and its own opacity and clip count; those
-//!   of the nodes above it do not, but their marks do. An output's root lies at the origin, where
-//!   it makes no difference.
+//!   of the nodes above it do not, but their marks do. A root no output could draw, under an
+//!   inert node or an id past a bound, draws nothing in its view either. An output's root lies at
+//!   the origin, where it makes no difference.
 //! - **The lock** (ADR-0108). [`Batch::set_locked`] locks or unlocks the scene when its batch
 //!   applies, after its operations; a refused batch does not. While locked, every view, one added
 //!   during the lock included, draws only its root, if it is marked shown while locked
@@ -167,9 +168,9 @@
 //!   7.0 million when the camera moves every entry (`docs/measurements.md`). When it gives a list, it copies every entry into it, and
 //!   returning the list ends each entry's use of its buffer. Only a group outside the view, and an
 //!   ordered group's children outside it, are skipped, and, for a capture, what its filter leaves
-//!   out or blanks. A capture's walk reads each node's marks, and its root's ancestors' once a
-//!   latch, at most [`GROUP_DEPTH`]; an output's reads none, and the lock is read at the root
-//!   alone.
+//!   out or blanks. Every latch reads its root's ancestors once, at most [`GROUP_DEPTH`], none
+//!   for an output's root; a capture's walk reads each node's marks, an output's none, and the
+//!   lock is read at the root alone.
 //! - **In proportion to what changed:** the second pass reads the changed entries and the opaque
 //!   pieces in front of them; the region opaque entries hide takes only the pieces that overlap
 //!   some damage behind them, and it is not built once the damage covers the view. Each view's

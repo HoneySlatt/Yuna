@@ -276,13 +276,11 @@ impl Scene {
         } = view.config;
         let (image, pixels) = (view.config.image_size(), view.config.pixels());
         // A mark covers what its node holds, in a view rooted below it too: the root's ancestors'
-        // marks, read once a latch, and only by a view whose filter acts on some mark.
+        // marks, read once a latch. None when no output could draw the root, under an inert node
+        // or an id past a bound: the view then draws nothing either.
         let filtered = filter.marks();
-        let marks_above = if filtered == Marks::NONE {
-            Marks::NONE
-        } else {
-            nodes.marks_above(root)
-        };
+        let above = nodes.above(root);
+        let marks_above = above.unwrap_or(Marks::NONE);
         if view.record_of.len() < nodes.slots.len() {
             view.record_of.resize(nodes.slots.len(), NO_RECORD);
         }
@@ -322,7 +320,7 @@ impl Scene {
             #[cfg(test)]
             visited: 0,
         };
-        if nodes.node(root).is_some() {
+        if above.is_some() {
             // The root's own space: its corner at the origin, from which the view's origin is
             // counted.
             let start = Frame {
@@ -388,7 +386,6 @@ impl Scene {
 /// `revision` too, left nothing out, and draws its root as this one does (ADR-0133). The same
 /// scene in the same pixels and colours, at the same revision, nothing left out of either: the
 /// same image, even when that view found nothing changed and kept its last list.
-#[cold]
 fn copy_source(views: &[ViewSlot], id: ViewId, revision: u64) -> Option<(ViewId, FrameId)> {
     let config = &views.get(id.slot as usize)?.view.as_ref()?.config;
     let source = config.copies.filter(|&source| source != id)?;
@@ -410,7 +407,7 @@ fn prepare(
     list: &mut RenderList,
     frame: FrameId,
     config: &ViewConfig,
-    configured: u32,
+    configured: u64,
     descriptions: &Descriptions,
     locked: bool,
 ) {
@@ -788,7 +785,7 @@ impl<'a> Walk<'a> {
             },
         };
         let marks = if ROOT {
-            node.marks.union(self.marks_above)
+            node.marks.with(self.marks_above, true)
         } else {
             node.marks
         };
@@ -1027,7 +1024,6 @@ impl<'a> Walk<'a> {
     /// its `place`, cut as any entry is: what a capture draws of a node never captured. It is
     /// compared with its record as a fill is: a change inside the node damages nothing, a move or
     /// a new size of the node does.
-    #[cold]
     fn blank(&mut self, slot: u32, place: Edges, frame: &Frame) {
         if self.next.len() >= ENTRIES_PER_LIST {
             self.full = true;
@@ -1069,7 +1065,8 @@ impl<'a> Walk<'a> {
                 // A blank looks the same while it lies in the same place and shows the same part:
                 // its content, opacity and corners never change. Compared here rather than by
                 // `Record::looks_like`, so that the latch's every entry keeps that comparison
-                // inlined: a second caller had it called, at some instructions an entry.
+                // inlined: a second caller had it called, about 10 instructions an entry more on
+                // `examples/latch.rs`'s `grid-1500/commit`, counted as the parity job builds.
                 let same = record.stamp == frame.stamp
                     && record.entry.content == Content::Fill(BLANK)
                     && record.entry.opacity.to_bits() == 1.0_f32.to_bits()

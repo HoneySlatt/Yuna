@@ -58,7 +58,7 @@ pub(crate) struct ListData {
     /// The view and frame whose image equals its own, for the renderer to copy.
     pub(crate) copy_of: Option<(ViewId, FrameId)>,
     /// The view's configuration its steps and target were taken from: its count of changes.
-    pub(crate) configured: u32,
+    pub(crate) configured: u64,
 }
 
 /// What one entry draws.

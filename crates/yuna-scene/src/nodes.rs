@@ -73,11 +73,6 @@ impl Marks {
             Marks(self.0 & !mark.0)
         }
     }
-
-    /// Its marks and those of `other`.
-    pub(crate) fn union(self, other: Marks) -> Marks {
-        Marks(self.0 | other.0)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -605,21 +600,28 @@ impl NodeStore {
         }
     }
 
-    /// The marks of the groups above the node `id`, each covering what it holds: what a view
-    /// rooted at that node reads of its ancestors. It reads at most [`GROUP_DEPTH`] of them, as
-    /// many as a node that is not inert has, and none past an id handed out past a bound, under
-    /// which nothing is drawn.
-    pub(crate) fn marks_above(&self, id: NodeId) -> Marks {
+    /// What a view rooted at the node `id` reads of the groups above it: the union of their
+    /// marks, each covering what it holds; or none when no output could draw the node, so that
+    /// such a view draws nothing either. An output draws nothing under an inert node, nor under
+    /// an id handed out past a bound, nor deeper than [`GROUP_DEPTH`] levels, which only a node
+    /// under an inert one reaches. It reads at most `GROUP_DEPTH` ancestors.
+    pub(crate) fn above(&self, id: NodeId) -> Option<Marks> {
         let mut marks = Marks::NONE;
-        let mut parent = self.node(id).and_then(Node::parent_slot);
+        let mut parent = self.node(id)?.parent;
         for _ in 0..GROUP_DEPTH {
-            let Some(node) = parent.and_then(|slot| self.at(slot)) else {
-                break;
+            let slot = match parent {
+                None => return Some(marks),
+                Some(Parent::Slot(slot)) => slot,
+                Some(Parent::Slotless(_)) => return None,
             };
-            marks = marks.union(node.marks);
-            parent = node.parent_slot();
+            let node = self.at(slot)?;
+            if node.inert {
+                return None;
+            }
+            marks = marks.with(node.marks, true);
+            parent = node.parent;
         }
-        marks
+        None
     }
 
     /// The id of the node at `slot`.
