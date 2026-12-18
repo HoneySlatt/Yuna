@@ -26,7 +26,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0003](0003-a-parallel-project-uwui-first.md) | A parallel project, uwui first on any conflict | Superseded by 0115; amended by 0060 |
 | [0004](0004-the-compositor-alone-under-a-shell.md) | The compositor alone, a shell on top | Superseded by 0107; amended by 0057 and 0063 |
 | [0005](0005-the-layouts.md) | The layouts: scrolling columns, dwindle, floating, special workspaces | Superseded by 0110, and 0111; amended by 0062 |
-| [0006](0006-machines-and-gpus.md) | Machines and GPUs | Accepted |
+| [0006](0006-machines-and-gpus.md) | Machines and GPUs | Superseded by 0200 |
 | [0007](0007-surviving-a-crash.md) | Surviving a crash | Superseded by 0080; amended by 0058 and 0061 |
 | [0008](0008-configuration-in-kdl.md) | Configuration in KDL | Superseded by 0129 |
 | [0009](0009-gpl-private-until-ready.md) | GPL-3.0-or-later, private until ready; the logo apart | Superseded by 0114; amended by 0036 |
@@ -220,3 +220,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0197](0197-accessibilitys-waits-a-node-placed-or-never-placeable.md) | Accessibility's waits: a node placed, or one never placeable | Accepted |
 | [0198](0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md) | Snapshots and previews: previews live, snapshots bounded in screens, images the renderer's | Accepted; supersedes in part 0082 and 0133 |
 | [0199](0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md) | Captures and the lock in the scene: marks, a filter, a copy and the root's own space | Accepted |
+| [0200](0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md) | The high tier moves to a Ryzen 7 7800X3D and an RX 9070 XT | Accepted; supersedes 0006 |

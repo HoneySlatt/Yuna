@@ -64,15 +64,15 @@ On each criterion, the best rival measured is the bar, and Yuna beats it
 
 ### Machines
 
-- **High tier**: RX 6900 XT, Ryzen 7 5800X, ASUS PG32UCDM at 3840 × 2160 and 240 Hz, scale 1.5:
-  4.17 ms a frame.
+- **High tier**: RX 9070 XT, Ryzen 7 7800X3D, ASUS PG32UCDM at 3840 × 2160 and 240 Hz, scale 1.5:
+  4.17 ms a frame. Until 2026-12-18, an RX 6900 XT and a Ryzen 7 5800X.
 - **Lowest tier**: the HP laptop, AMD Athlon Silver 3050U with Radeon Vega graphics and 4 GiB, a
   1600 × 900 panel at 60 Hz; its Vulkan driver imports, synchronises and shows Vulkan's buffers
   ([measurements](measurements.md)); its storage is still to be read.
 - **Steam Deck**, its desktop mode.
 - **CI**: the headless mode on a CPU renderer.
 
-([ADR-0006](adr/0006-machines-and-gpus.md))
+([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md))
 
 ### Budgets
 
@@ -86,9 +86,9 @@ until it is met.
 | At rest | 0 frames, 0 own wake-ups a second, 0 % of a core | every thread's context switches over 10 s, headless and on the desktop |
 | Motion | at 3840 × 2160, 240 Hz and scale 1.5, scrolling, moving columns, switching workspaces and fading the special workspace miss no more frames than the same output redrawn whole without motion, over 10,000 frames or more ([ADR-0127](adr/0127-motions-budget-no-frame-lost-to-motion.md)) | `examples/motion_time.rs`, headless on the GPU, its still baseline measured in the same run; on a real display, the owner's tour at Stage 2's exit, how it judges its misses still open (ADR-0127) |
 | Input to present | at a fixed rate, no commit presented after the first boundary it could reach, and end to end at the 99th percentile against gamescope and KWin; under VRR or tearing, one frame, 4.17 ms on the high tier ([ADR-0076](adr/0076-input-to-present-read-by-mode.md)) | input given through the compositor, presentation feedback and the frame log read |
-| A frame's cost | in a fullscreen game, CPU and GPU time a frame at most the best peer's at equal work, the same day: 198 µs and 203 µs on the high tier, Umbriel's on 2026-11-16 ([ADR-0077](adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)) | the kernel's DRM usage statistics and each thread's CPU time; the renderer's timers for each effect from Stage 6 ([ADR-0030](adr/0030-a-frames-gpu-time-from-the-kernel.md)) |
+| A frame's cost | in a fullscreen game, CPU and GPU time a frame at most the best peer's at equal work, the same day: 198 µs and 203 µs on the former high tier, Umbriel's on 2026-11-16, measured again on the new one before it is judged ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md); [ADR-0077](adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)) | the kernel's DRM usage statistics and each thread's CPU time; the renderer's timers for each effect from Stage 6 ([ADR-0030](adr/0030-a-frames-gpu-time-from-the-kernel.md)) |
 | Power | below dwl's and mango's, at rest and in motion, on the high tier and the laptop | the GPU's sensor on the desktop; the battery on the laptop |
-| Memory | at rest, each at most the best peer's at equal work, the same day: the process's own 102.5 MiB with 15 windows and 0.0063 MiB a window; its GPU's 115.4 MiB and 2.31 MiB a window, on 2026-11-16 ([ADR-0077](adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)); the process's growth a window missed, debt | the process's `Pss_Anon` + `Pss_File`, and the kernel's DRM resident memory, at rest with 1, 15 and 150 windows |
+| Memory | at rest, each at most the best peer's at equal work, the same day: the process's own 102.5 MiB with 15 windows and 0.0063 MiB a window; its GPU's 115.4 MiB and 2.31 MiB a window, on 2026-11-16 on the former high tier, measured again on the new one before it is judged ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md); [ADR-0077](adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)); the process's growth a window missed, debt | the process's `Pss_Anon` + `Pss_File`, and the kernel's DRM resident memory, at rest with 1, 15 and 150 windows |
 | Start | from launch to the first frame, set from the rivals' at Stage 2 | the log's times |
 | A crash | back within 1 s, no black screen; the windows of applications that reconnect kept; the others that restore their session, or whose command is known, started again in place; every X11 program and game ended ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)) | a test that kills Yuna and counts, by kind, what survives and what starts again |
 | VRR flicker | none on the desktop; in games, measured on the owner's monitor | a light sensor on the screen |
@@ -151,7 +151,7 @@ audit.
 | Order | Headless first ([ADR-0002](adr/0002-the-headless-mode-first.md)); a parallel project, uwui first ([ADR-0115](adr/0115-priorities-uwui-first-the-owners-activity-measures-that-check-their-load.md)) |
 | Scope | The compositor alone, a shell on top ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) |
 | Layouts | Scrolling columns, dwindle, floating, special workspaces ([ADR-0005](adr/0005-the-layouts.md)) |
-| Machines | Linux; AMD and Intel first ([ADR-0006](adr/0006-machines-and-gpus.md)) |
+| Machines | Linux; AMD and Intel first ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)) |
 | Failures | A promise for each kind: a client's error ends it alone; a crash restarts Yuna within 1 s by its keeper; a GPU reset keeps every window; a panic of Yuna's state is fatal, of uwui's contained ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)) |
 | Configuration | KDL, reloaded live ([ADR-0129](adr/0129-configuration-in-kdl-its-includes-and-variants.md)) |
 | Licence | GPL-3.0-or-later, public ([ADR-0114](adr/0114-gpl-3-0-or-later-public-the-logo-apart.md), [ADR-0036](adr/0036-yuna-is-public.md)) |

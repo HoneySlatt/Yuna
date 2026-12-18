@@ -17,6 +17,11 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   Waiting for the owner's go: the timed parity runs of M2.4b to M2.6c, `events_look`'s release
   figures, M2.6's worst cases at the bounds, the namespace's cost at a seat's first `spawn`, and
   the latch's time at 1,500 drawn windows (ADR-0189, [debt](debt.md#the-scene)).
+- **A new high tier** from 2026-12-18: a Ryzen 7 7800X3D and an RX 9070 XT
+  ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). The timed
+  runs above run there. The rivals' figures for a frame's cost and memory (ADR-0077) are the former
+  desktop's: they are measured again on the new one, on the owner's go, before those budgets are
+  judged.
 - **Next: M2.7c**, split from M2.7b (ADR-0198).
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.

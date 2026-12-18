@@ -69,8 +69,8 @@ read again.
   [ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md) says never while real clients
   are connected. Kept: MCP's `clock` refuses it, and in the tests every client is the test's own.
 - `--gpu`, its dmabuf feedback and a GPU's dmabufs were checked once, by hand, on the owner's
-  RX 6900 XT ([measurements](measurements.md)); no test covers them: CI has no GPU, and the
-  tests never use `--gpu`
+  RX 6900 XT ([measurements](measurements.md)), not yet on the RX 9070 XT that replaced it; no
+  test covers them: CI has no GPU, and the tests never use `--gpu`
   ([ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)). On
   llvmpipe, a GPU client's dmabufs, Mesa's Vulkan's linear copies outside its video memory
   (`dmabuf.rs`), were checked once too, by hand: `gtk4-demo` on that GPU, through `yuna mcp`. How

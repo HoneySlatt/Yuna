@@ -4,6 +4,11 @@ What the benchmarks and the measurements by hand found, against the budgets of t
 [`ROADMAP.md`](ROADMAP.md#3-quality-bar). One section per milestone or machine, newest first. A
 section names the machine, the build, the command, and the figures with their spread.
 
+Before 2026-12-18, *the high tier* and *the desktop* are the former desktop, a Ryzen 7 5800X and
+an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
+([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
+measured on one is never compared with a time measured on the other.
+
 ## M2.7b — Captures, the lock and cursors in the scene (2026-12-14)
 
 Counts alone, which no load moves: no time was measured; the latch's timed run still waits for

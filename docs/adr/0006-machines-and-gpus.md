@@ -1,6 +1,6 @@
 # 0006. Machines and GPUs
 
-- Status: Accepted
+- Status: Superseded by [0200](0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)
 - Date: 2026-11-11
 
 ## Context
