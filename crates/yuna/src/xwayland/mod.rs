@@ -417,7 +417,7 @@ impl XServer {
 impl Xwayland {
     /// XWayland as `config` asks, for a compositor drawing on `device`, Xwayland found on its
     /// search path; none when it is not there, which is said: X11 programs then get no display.
-    pub(crate) fn new(config: &XwaylandConfig, device: Device) -> Option<Xwayland> {
+    pub(crate) fn new(config: &XwaylandConfig, device: &Device) -> Option<Xwayland> {
         let search_path = config
             .search_path
             .clone()
@@ -430,7 +430,7 @@ impl Xwayland {
         Some(Xwayland {
             program,
             idle_seconds: config.idle_seconds,
-            software: device == Device::Software,
+            software: *device == Device::Software,
             seats: HashMap::new(),
             servers: HashMap::new(),
             next_server: 1,

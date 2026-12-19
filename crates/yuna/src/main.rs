@@ -46,6 +46,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rustix::process::Signal;
@@ -72,10 +73,10 @@ use yuna_types::SeatId;
 const HELP: &str = "\
 Yuna, a Wayland compositor for Linux.
 
-Usage: yuna --headless [--agent-seat [--floating]] [--gpu] [--animations | --reduced-motion]
-                       [--output MODE]... [--rest-audit]
-       yuna mcp [--gpu] [--animations | --reduced-motion] [--output MODE] [--manual-clock]
-                [--rest-audit]
+Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE]]
+                       [--animations | --reduced-motion] [--output MODE]... [--rest-audit]
+       yuna mcp [--gpu[=NODE]] [--animations | --reduced-motion] [--output MODE]
+                [--manual-clock] [--rest-audit]
        yuna msg [--json] VERB [ARGUMENTS]
        yuna -h | --help
        yuna -V | --version
@@ -124,7 +125,10 @@ Options:
       --floating     With --headless --agent-seat: open the seat's Wayland (xdg-shell)
                      windows floating, at the size their clients choose and follow, larger
                      than an output if they ask, rather than tiled. X11 windows still tile.
-      --gpu          Draw on the GPU's render node rather than on Mesa's llvmpipe.
+      --gpu[=NODE]   Draw on a GPU's render node rather than on Mesa's llvmpipe: NODE's,
+                     such as /dev/dri/renderD128 or a link to it in /dev/dri/by-path, or
+                     without NODE the primary GPU, the one the firmware showed the boot on,
+                     else the first. The log names the node drawn on.
       --animations   Move windows, the view and workspaces on springs, and fade the special
                      workspace, rather than show each change at once, as without it.
       --reduced-motion
@@ -195,7 +199,8 @@ enum Request {
 /// What `--headless` and `mcp` run.
 #[derive(Debug, PartialEq)]
 struct Headless {
-    gpu: bool,
+    /// llvmpipe, or a GPU with `--gpu` (ADR-0201).
+    device: Device,
     outputs: Vec<OutputMode>,
     /// The manual clock, which `mcp` alone takes.
     manual_clock: bool,
@@ -248,7 +253,7 @@ fn read_request(arguments: impl IntoIterator<Item = OsString>) -> Request {
 fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
     let invalid = |reason: String| (Request::Invalid(reason), Logging::default());
     let mut headless = mcp;
-    let mut gpu = false;
+    let mut device = Device::Software;
     let mut manual_clock = false;
     let mut animations = false;
     let mut reduced_motion = false;
@@ -261,7 +266,20 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
         match argument.to_str() {
             Some("--headless") if !headless => headless = true,
             Some("--rest-audit") if !rest_audit => rest_audit = true,
-            Some("--gpu") if !gpu => gpu = true,
+            Some(flag) if flag == "--gpu" || flag.starts_with("--gpu=") => {
+                if device != Device::Software {
+                    return invalid("--gpu is given twice".to_owned());
+                }
+                device = match flag.strip_prefix("--gpu=") {
+                    None => Device::Gpu(None),
+                    Some("") => {
+                        return invalid(
+                            "--gpu= needs a render node, such as /dev/dri/renderD128".to_owned(),
+                        );
+                    }
+                    Some(node) => Device::Gpu(Some(PathBuf::from(node))),
+                };
+            }
             Some("--animations") if !animations && !reduced_motion => animations = true,
             Some("--reduced-motion") if !animations && !reduced_motion => reduced_motion = true,
             Some(flag @ "--animations") if animations => {
@@ -291,7 +309,7 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
                 return invalid("--manual-clock is mcp's".to_owned());
             }
             Some(
-                flag @ ("--headless" | "--gpu" | "--manual-clock" | "--agent-seat" | "--floating"
+                flag @ ("--headless" | "--manual-clock" | "--agent-seat" | "--floating"
                 | "--rest-audit"),
             ) => {
                 return invalid(format!("{flag} is given twice"));
@@ -330,7 +348,7 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
         outputs.push(OutputMode::default());
     }
     let headless = Headless {
-        gpu,
+        device,
         outputs,
         manual_clock,
         animations,
@@ -446,7 +464,7 @@ fn run_headless(headless: Headless, logging: &Logging) -> ExitCode {
 /// mcp`. Returns it with the seat it serves and the socket's name; reports why it cannot.
 fn start_compositor(headless: Headless) -> Result<(Compositor, SeatId, OsString), ExitCode> {
     let config = Config {
-        device: device_of(&headless),
+        device: headless.device.clone(),
         animations: animations_of(&headless),
         outputs: if headless.agent_seat {
             Vec::new()
@@ -490,14 +508,6 @@ fn start_compositor(headless: Headless) -> Result<(Compositor, SeatId, OsString)
             print_error(&format!("yuna: {error}\n"));
             Err(ExitCode::FAILURE)
         }
-    }
-}
-
-fn device_of(headless: &Headless) -> Device {
-    if headless.gpu {
-        Device::Gpu
-    } else {
-        Device::Software
     }
 }
 
@@ -562,7 +572,7 @@ fn run_mcp(headless: Headless, logging: &Logging) -> ExitCode {
     let seat_output = headless.outputs.first().copied().unwrap_or_default();
     let config = Config {
         outputs: Vec::new(),
-        device: device_of(&headless),
+        device: headless.device.clone(),
         clock: if headless.manual_clock {
             ClockMode::Manual
         } else {
@@ -702,7 +712,7 @@ mod tests {
         assert_eq!(
             request(&["--headless"]),
             Request::Headless(Headless {
-                gpu: false,
+                device: Device::Software,
                 outputs: vec![mode(3840, 2160, 240.0, 1.5)],
                 manual_clock: false,
                 animations: false,
@@ -725,7 +735,7 @@ mod tests {
                 "2560x1440@144,1.25",
             ]),
             Request::Headless(Headless {
-                gpu: true,
+                device: Device::Gpu(None),
                 outputs: vec![mode(1920, 1080, 60.0, 1.0), mode(2560, 1440, 144.0, 1.25)],
                 manual_clock: false,
                 animations: false,
@@ -741,7 +751,7 @@ mod tests {
         assert_eq!(
             request(&["--headless", "--agent-seat"]),
             Request::Headless(Headless {
-                gpu: false,
+                device: Device::Software,
                 outputs: vec![mode(3840, 2160, 240.0, 1.5)],
                 manual_clock: false,
                 animations: false,
@@ -766,7 +776,7 @@ mod tests {
         assert_eq!(
             request(&["--headless", "--agent-seat", "--floating"]),
             Request::Headless(Headless {
-                gpu: false,
+                device: Device::Software,
                 outputs: vec![mode(3840, 2160, 240.0, 1.5)],
                 manual_clock: false,
                 animations: false,
@@ -790,7 +800,7 @@ mod tests {
         assert_eq!(
             request(&["mcp"]),
             Request::Mcp(Headless {
-                gpu: false,
+                device: Device::Software,
                 outputs: vec![mode(3840, 2160, 240.0, 1.5)],
                 manual_clock: false,
                 animations: false,
@@ -808,7 +818,7 @@ mod tests {
                 "--gpu"
             ]),
             Request::Mcp(Headless {
-                gpu: true,
+                device: Device::Gpu(None),
                 outputs: vec![mode(1920, 1080, 60.0, 1.0)],
                 manual_clock: true,
                 animations: false,
@@ -879,7 +889,7 @@ mod tests {
             assert_eq!(
                 request(&["--headless", "--output", text]),
                 Request::Headless(Headless {
-                    gpu: false,
+                    device: Device::Software,
                     outputs: vec![expected],
                     manual_clock: false,
                     animations: false,
@@ -893,7 +903,7 @@ mod tests {
         assert_eq!(
             request(&["mcp", "--output", "1920x1080@240,1,hdr,vrr=48"]),
             Request::Mcp(Headless {
-                gpu: false,
+                device: Device::Software,
                 outputs: vec![vrr_hdr],
                 manual_clock: false,
                 animations: false,
@@ -945,7 +955,7 @@ mod tests {
             (&["mcp", "--animations"], true),
         ] {
             let expected = Headless {
-                gpu: false,
+                device: Device::Software,
                 outputs: vec![mode(3840, 2160, 240.0, 1.5)],
                 manual_clock: false,
                 animations: true,
@@ -1052,6 +1062,40 @@ mod tests {
             &["msg", "--headless"],
             &["msg", "version", "--output", "1920x1080@60,1"],
             &["--headless", "msg", "version"],
+        ] {
+            assert!(matches!(request(bad), Request::Invalid(_)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn gpu_takes_a_render_node_after_an_equals_sign() {
+        let node = |path: &str| Device::Gpu(Some(PathBuf::from(path)));
+        let Request::Headless(headless) = request(&["--headless", "--gpu=/dev/dri/renderD128"])
+        else {
+            panic!("--gpu=NODE refused");
+        };
+        assert_eq!(headless.device, node("/dev/dri/renderD128"));
+        let link = "/dev/dri/by-path/pci-0000:03:00.0-render";
+        let Request::Mcp(mcp) = request(&["mcp", &format!("--gpu={link}")]) else {
+            panic!("mcp's --gpu=NODE refused");
+        };
+        assert_eq!(mcp.device, node(link));
+        // Checked at start, against the nodes EGL lists, not here: Yuna opens no file to parse.
+        let Request::Headless(headless) = request(&["--headless", "--gpu=renderD128"]) else {
+            panic!("a relative node refused while parsing");
+        };
+        assert_eq!(headless.device, node("renderD128"));
+        for bad in [
+            &["--headless", "--gpu="][..],
+            &["--headless", "--gpu", "--gpu=/dev/dri/renderD128"],
+            &["--headless", "--gpu=/dev/dri/renderD128", "--gpu"],
+            &[
+                "--headless",
+                "--gpu=/dev/dri/renderD128",
+                "--gpu=/dev/dri/renderD129",
+            ],
+            &["--gpu=/dev/dri/renderD128"],
+            &["--headless", "--gpu", "/dev/dri/renderD128"],
         ] {
             assert!(matches!(request(bad), Request::Invalid(_)), "{bad:?}");
         }

@@ -91,13 +91,13 @@ const _: () = assert!(8 + 4 + 2 * MAX_OFFERED_FORMATS <= 4_096);
 
 /// The main device the feedback of a renderer on `device` that imports `format_count` formats
 /// names; none, and no global, without a format.
-fn main_device(device: Device, format_count: usize) -> Option<MainDevice> {
+fn main_device(device: &Device, format_count: usize) -> Option<MainDevice> {
     if format_count == 0 {
         return None;
     }
     Some(match device {
         Device::Software => MainDevice::NoDevice,
-        Device::Gpu => MainDevice::RenderNode,
+        Device::Gpu(_) => MainDevice::RenderNode,
     })
 }
 
@@ -106,9 +106,9 @@ pub(crate) fn create_global(
     display: &DisplayHandle,
     dmabuf_state: &mut DmabufState,
     renderer: &GlesRenderer,
-    device: Device,
+    device: &Device,
 ) -> Offer {
-    let planes_mapped = device == Device::Software;
+    let planes_mapped = *device == Device::Software;
     let imported = renderer.dmabuf_formats();
     let formats = formats_to_offer(imported.iter().copied(), planes_mapped);
     let count = formats.len();
@@ -430,12 +430,13 @@ mod tests {
     #[test]
     fn feedback_names_no_device_on_the_software_device_the_render_node_on_a_gpu() {
         assert_eq!(
-            main_device(Device::Software, 12),
+            main_device(&Device::Software, 12),
             Some(MainDevice::NoDevice)
         );
-        assert_eq!(main_device(Device::Software, 0), None);
-        assert_eq!(main_device(Device::Gpu, 12), Some(MainDevice::RenderNode));
-        assert_eq!(main_device(Device::Gpu, 0), None);
+        assert_eq!(main_device(&Device::Software, 0), None);
+        let gpu = Device::Gpu(None);
+        assert_eq!(main_device(&gpu, 12), Some(MainDevice::RenderNode));
+        assert_eq!(main_device(&gpu, 0), None);
     }
 
     /// The bytes of a pixel are known for formats of one plane alone: never for YUV, packed or

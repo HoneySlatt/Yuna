@@ -486,7 +486,7 @@ impl Compositor {
         let mut state = State::new(
             display.handle(),
             config.clock,
-            config.device,
+            config.device.clone(),
             config.announce_owner_seat,
             config.animations,
         )?;
@@ -528,7 +528,7 @@ impl Compositor {
         let mut xwayland = config
             .xwayland
             .as_ref()
-            .and_then(|xwayland| Xwayland::new(xwayland, config.device));
+            .and_then(|xwayland| Xwayland::new(xwayland, &config.device));
         if let Some(xwayland) = &mut xwayland {
             // Beside the socket in XDG_RUNTIME_DIR, which the socket's creation required.
             let folder = match (&socket_name, config.xwayland.as_ref()) {

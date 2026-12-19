@@ -19,7 +19,8 @@ limits are in its code's documentation, linked from here; why each decision was 
   protocols, and for each seat [XWayland](#xwayland) with Yuna's own X11 window manager. Behind:
   the layout and the motion. Underneath: virtual [outputs](#outputs), refreshed by one
   [clock](#time-and-deadlines) and drawn by Smithay's GLES renderer, on Mesa's llvmpipe or, with
-  `--gpu`, on the GPU's render node.
+  `--gpu`, on a GPU's render node: the one `--gpu=NODE` names, else the primary GPU
+  ([ADR-0201](adr/0201-the-gpu-that-gpu-draws-on-the-one-named-else-the-primary.md)).
 - **[The MCP server](#the-mcp-server)** around the compositor, for agents: seats, programs,
   input, captures, events, the clipboard and each seat's [accessibility buses](#accessibility).
   **[The program](#the-program)**, `yuna`, runs `yuna --headless` or `yuna mcp`.

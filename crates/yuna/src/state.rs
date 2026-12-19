@@ -224,7 +224,7 @@ impl State {
         animations: Settings,
     ) -> Result<State, Error> {
         let dh = &display_handle;
-        let (renderer, max_output_side) = crate::render::open_renderer(device)?;
+        let (renderer, max_output_side) = crate::render::open_renderer(&device)?;
         let mut layout = Layout::new(yuna_layout::Options::default())
             .map_err(|e| Error::Layout(refusal(e).to_string()))?;
         layout
@@ -233,7 +233,7 @@ impl State {
         let mut seat_state = SeatState::new();
         let owner = SeatData::owner(&mut seat_state, dh, announce_owner_seat)?;
         let mut dmabuf_state = DmabufState::new();
-        let dmabuf_offer = crate::dmabuf::create_global(dh, &mut dmabuf_state, &renderer, device);
+        let dmabuf_offer = crate::dmabuf::create_global(dh, &mut dmabuf_state, &renderer, &device);
         let clock = Clock::new(clock_mode);
         let mut rest = crate::rest::RestAudit::new(clock.now());
         rest.add_seat(OWNER_SEAT);

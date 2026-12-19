@@ -1,9 +1,9 @@
 Yuna, a Wayland compositor for Linux.
 
-Usage: yuna --headless [--agent-seat [--floating]] [--gpu] [--animations | --reduced-motion]
-                       [--output MODE]... [--rest-audit]
-       yuna mcp [--gpu] [--animations | --reduced-motion] [--output MODE] [--manual-clock]
-                [--rest-audit]
+Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE]]
+                       [--animations | --reduced-motion] [--output MODE]... [--rest-audit]
+       yuna mcp [--gpu[=NODE]] [--animations | --reduced-motion] [--output MODE]
+                [--manual-clock] [--rest-audit]
        yuna msg [--json] VERB [ARGUMENTS]
        yuna -h | --help
        yuna -V | --version
@@ -52,7 +52,10 @@ Options:
       --floating     With --headless --agent-seat: open the seat's Wayland (xdg-shell)
                      windows floating, at the size their clients choose and follow, larger
                      than an output if they ask, rather than tiled. X11 windows still tile.
-      --gpu          Draw on the GPU's render node rather than on Mesa's llvmpipe.
+      --gpu[=NODE]   Draw on a GPU's render node rather than on Mesa's llvmpipe: NODE's,
+                     such as /dev/dri/renderD128 or a link to it in /dev/dri/by-path, or
+                     without NODE the primary GPU, the one the firmware showed the boot on,
+                     else the first. The log names the node drawn on.
       --animations   Move windows, the view and workspaces on springs, and fade the special
                      workspace, rather than show each change at once, as without it.
       --reduced-motion

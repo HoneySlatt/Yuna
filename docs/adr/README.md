@@ -221,3 +221,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0198](0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md) | Snapshots and previews: previews live, snapshots bounded in screens, images the renderer's | Accepted; supersedes in part 0082 and 0133 |
 | [0199](0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md) | Captures and the lock in the scene: marks, a filter, a copy and the root's own space | Accepted |
 | [0200](0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md) | The high tier moves to a Ryzen 7 7800X3D and an RX 9070 XT | Accepted; supersedes 0006 |
+| [0201](0201-the-gpu-that-gpu-draws-on-the-one-named-else-the-primary.md) | The GPU `--gpu` draws on: the one named, else the primary one | Accepted |

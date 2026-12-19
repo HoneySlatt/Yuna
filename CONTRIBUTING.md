@@ -240,8 +240,9 @@ An agent's first call is `seat create`; every other tool but `clock` takes the s
 and ends the programs it started then.
 
 `yuna --headless` prints `WAYLAND_DISPLAY=<socket>`; a client started with that variable connects
-to it. It draws on llvmpipe; `--gpu` draws on the GPU's render node instead, and is never used by
-the tests. SIGTERM or Ctrl-C stops it and removes its sockets. To run one of the tests'
+to it. It draws on llvmpipe; `--gpu` draws on the primary GPU's render node instead, and
+`--gpu=/dev/dri/renderD128` on that node's GPU; the log's `the renderer's GPU` line names the node.
+The tests never use `--gpu`. SIGTERM or Ctrl-C stops it and removes its sockets. To run one of the tests'
 applications in it by hand, without a screen of your own:
 `PATH=$YUNA_APPLICATIONS_PATH:$PATH WAYLAND_DISPLAY=<socket> vkcube --wsi wayland`. Its last line,
 `YUNA_SOCKET=<path>`, names its IPC socket, which `yuna msg` asks:

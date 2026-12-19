@@ -290,7 +290,7 @@ impl Driver {
         let compositor = Compositor::new(Config {
             outputs: vec![options.mode],
             device: if options.gpu {
-                Device::Gpu
+                Device::Gpu(None)
             } else {
                 Device::Software
             },

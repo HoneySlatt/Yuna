@@ -21,7 +21,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). The timed
   runs above run there. The rivals' figures for a frame's cost and memory (ADR-0077) are the former
   desktop's: they are measured again on the new one, on the owner's go, before those budgets are
-  judged.
+  judged. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
+  `--gpu=NODE` names another (ADR-0201).
 - **Next: M2.7c**, split from M2.7b (ADR-0198).
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.

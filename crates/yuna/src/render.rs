@@ -12,7 +12,7 @@
     reason = "EGL's display and context, the GLES renderer made on them, and one GL query"
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use drm_fourcc::DrmFourcc;
@@ -32,6 +32,7 @@ use yuna_types::Rect;
 use crate::Error;
 use crate::output::{VirtualOutput, to_i32};
 
+mod gpu;
 mod x11_surface;
 
 use x11_surface::X11SurfaceElement;
@@ -41,14 +42,16 @@ pub(crate) use x11_surface::{
 };
 
 /// The EGL device the renderer draws on.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Device {
     /// Mesa's software device, llvmpipe: the same result on every machine and in CI, and no time
     /// taken from the GPU's games.
     #[default]
     Software,
-    /// The first GPU that has a render node.
-    Gpu,
+    /// A GPU: the one whose render node is given, such as `/dev/dri/renderD128` or a link to it,
+    /// or with none the primary one, which the firmware showed the boot on, else the first EGL
+    /// lists (ADR-0201).
+    Gpu(Option<PathBuf>),
 }
 
 /// What an output shows where no window is: (20, 20, 26) in 8 bits, each channel a whole 8-bit
@@ -73,7 +76,7 @@ render_elements! {
 static OPENED_DISPLAYS: Mutex<Vec<EGLDisplay>> = Mutex::new(Vec::new());
 
 /// Opens the renderer on `device`, and reads the largest renderbuffer it allocates.
-pub(crate) fn open_renderer(device: Device) -> Result<(GlesRenderer, u32), Error> {
+pub(crate) fn open_renderer(device: &Device) -> Result<(GlesRenderer, u32), Error> {
     let egl_device = find_device(device)?;
     // SAFETY: Smithay keeps a registry of the EGL displays it opens, so that two `EGLDisplay`s
     // on one device share one handle, and the last one dropped terminates it; Yuna keeps one of
@@ -113,21 +116,43 @@ fn keep_display(display: &EGLDisplay) {
     }
 }
 
-fn find_device(device: Device) -> Result<EGLDevice, Error> {
-    let mut devices = EGLDevice::enumerate()
+fn find_device(device: &Device) -> Result<EGLDevice, Error> {
+    let devices = EGLDevice::enumerate()
         .map_err(|e| Error::Renderer(format!("cannot list the EGL devices: {e}")))?;
-    let found = match device {
-        Device::Software => devices.find(EGLDevice::is_software),
-        Device::Gpu => devices.find(|d| !d.is_software() && d.render_device_path().is_ok()),
-    };
-    found.ok_or_else(|| {
-        Error::Renderer(match device {
-            Device::Software => "no software EGL device: is Mesa's llvmpipe installed, and \
-                                 __EGL_VENDOR_LIBRARY_FILENAMES pointing at Mesa?"
-                .to_owned(),
-            Device::Gpu => "no EGL device with a render node".to_owned(),
+    match device {
+        Device::Software => devices
+            .into_iter()
+            .find(EGLDevice::is_software)
+            .ok_or_else(|| {
+                Error::Renderer(
+                    "no software EGL device: is Mesa's llvmpipe installed, and \
+                 __EGL_VENDOR_LIBRARY_FILENAMES pointing at Mesa?"
+                        .to_owned(),
+                )
+            }),
+        Device::Gpu(asked) => find_gpu(devices, asked.as_deref()),
+    }
+}
+
+/// The GPU among `devices` to draw on: the one whose render node is `asked`, or the primary one
+/// (ADR-0201). The node and how it was chosen go to the log.
+fn find_gpu(
+    devices: impl Iterator<Item = EGLDevice>,
+    asked: Option<&Path>,
+) -> Result<EGLDevice, Error> {
+    let mut gpus: Vec<(EGLDevice, PathBuf)> = devices
+        .filter(|device| !device.is_software())
+        .filter_map(|device| {
+            let node = device.render_device_path().ok()?;
+            Some((device, node))
         })
-    })
+        .collect();
+    let nodes: Vec<PathBuf> = gpus.iter().map(|(_, node)| node.clone()).collect();
+    let (index, chosen) =
+        gpu::choose(&nodes, asked, Path::new(gpu::SYS_CLASS_DRM)).map_err(Error::Renderer)?;
+    let (device, node) = gpus.swap_remove(index);
+    tracing::info!(node = %node.display(), ?chosen, "the renderer's GPU");
+    Ok(device)
 }
 
 /// The render node of the device `renderer` draws on, such as `/dev/dri/renderD128`; refused for
