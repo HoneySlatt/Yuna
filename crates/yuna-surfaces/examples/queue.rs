@@ -20,11 +20,35 @@
 //!   every surface commits from the bottom up, then the window, which applies all 65.
 //! - `flood`: a window whose first update never clears commits on: every commit merges at the
 //!   bound.
+//!
+//! `--time-bounds <repeats>` times instead the two worst cases at the bounds, which run on the
+//! state thread and may take more than a frame. Each repeat sets its case up afresh, untimed, then
+//! times the one call:
+//!
+//! - `client-gone`: a client with [`SURFACES_PER_CLIENT`] surfaces, each holding
+//!   [`QUEUE_PER_SURFACE`] updates that a fence never cleared holds, goes
+//!   (`Surfaces::client_gone`);
+//! - `window-destroyed`: a window with [`SUBSURFACES_PER_WINDOW`] less one synchronised
+//!   subsurfaces, each queue full, every update of theirs reached by the window's held updates, is
+//!   destroyed (`Surfaces::destroy`), its children's updates then applying on their own.
+//!
+//! It prints the median, the 99th percentile and the longest of each, in milliseconds, then what
+//! the machine's other programs used meanwhile, read each second by `yuna_bench::machine`. Build
+//! it for release, and run it alone among measurements, on an idle machine:
+//!
+//! ```sh
+//! nix develop -c cargo build --release -p yuna-surfaces --example queue
+//! nix develop -c target/release/examples/queue --time-bounds 20
+//! ```
 
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use yuna_surfaces::{Commit, Constraint, Effects, SUBSURFACE_DEPTH, SurfaceState, Surfaces, Token};
+use yuna_bench::{machine::MachineWatch, sandbox::RENDER_NODE};
+use yuna_surfaces::{
+    Commit, Constraint, Effects, QUEUE_PER_SURFACE, SUBSURFACE_DEPTH, SUBSURFACES_PER_WINDOW,
+    SURFACES_PER_CLIENT, SurfaceState, Surfaces, Token,
+};
 use yuna_types::{ClientId, SurfaceId};
 
 const CASES: [&str; 6] = ["plain", "game", "video", "column", "chain", "flood"];
@@ -211,9 +235,135 @@ fn frame(bench: &mut Bench, case: &str, frame: u64) {
     }
 }
 
+/// Commits `buffer` on `surface`, held by a fence that never clears.
+fn commit_held(bench: &mut Bench, surface: SurfaceId, buffer: u64) {
+    let fence = bench.token();
+    bench.commit(
+        surface,
+        buffer,
+        Commit {
+            constraints: &[Constraint::Content(fence)],
+            transaction: None,
+        },
+    );
+}
+
+/// `client-gone`: the client's surfaces, each queue full of held updates.
+fn set_up_client_gone() -> Bench {
+    let mut bench = Bench::new();
+    for surface in 1..=SURFACES_PER_CLIENT as u64 {
+        bench.create(SurfaceId(surface));
+        for update in 0..QUEUE_PER_SURFACE as u64 {
+            commit_held(&mut bench, SurfaceId(surface), update);
+        }
+    }
+    bench
+}
+
+/// `window-destroyed`: the window's children, synchronised, each queue full, every update of
+/// theirs taken by one of the window's held updates.
+fn set_up_window_destroyed() -> Bench {
+    let mut bench = Bench::new();
+    bench.create(WINDOW);
+    let children = (2..=SUBSURFACES_PER_WINDOW as u64).map(SurfaceId);
+    for child in children.clone() {
+        bench.create(child);
+        let _ = bench
+            .surfaces
+            .set_parent(child, Some(WINDOW), &mut bench.effects);
+    }
+    for update in 0..QUEUE_PER_SURFACE as u64 {
+        for child in children.clone() {
+            bench.commit(child, update, Commit::default());
+        }
+        commit_held(&mut bench, WINDOW, update);
+    }
+    bench
+}
+
+/// The median, the 99th percentile and the longest of `times`, in milliseconds; sorts `times`.
+fn spread(times: &mut [Duration]) -> String {
+    times.sort_unstable();
+    let at = |fraction: f64| {
+        let index = ((times.len() - 1) as f64 * fraction).round() as usize;
+        times[index].as_secs_f64() * 1_000.0
+    };
+    format!("{:.2} | {:.2} | {:.2}", at(0.5), at(0.99), at(1.0))
+}
+
+/// Times the two worst cases at the bounds `repeats` times each, alternating (`--time-bounds`).
+fn time_bounds(repeats: usize) {
+    let mut client_gone = Vec::with_capacity(repeats);
+    let mut window_destroyed = Vec::with_capacity(repeats);
+    let watch = MachineWatch::start(RENDER_NODE);
+    for _ in 0..repeats {
+        let mut bench = set_up_client_gone();
+        let start = Instant::now();
+        bench.surfaces.client_gone(CLIENT, &mut bench.effects);
+        bench.effects.drain_displaced().for_each(drop);
+        client_gone.push(start.elapsed());
+        assert!(
+            bench.surfaces.current(WINDOW).is_none(),
+            "the client's surfaces are gone"
+        );
+
+        let mut bench = set_up_window_destroyed();
+        let last = SurfaceId(SUBSURFACES_PER_WINDOW as u64);
+        let held = bench
+            .surfaces
+            .current(last)
+            .and_then(|record| record.buffer);
+        assert_eq!(held, None, "the window's held updates hold its children's");
+        let start = Instant::now();
+        assert!(bench.surfaces.destroy(WINDOW, &mut bench.effects));
+        bench.effects.drain_displaced().for_each(drop);
+        window_destroyed.push(start.elapsed());
+        // The children's updates applied on their own: the last one shows its last buffer.
+        let shown = bench
+            .surfaces
+            .current(last)
+            .and_then(|record| record.buffer);
+        assert_eq!(
+            shown,
+            Some(QUEUE_PER_SURFACE as u64 - 1),
+            "{last:?} shows {shown:?}"
+        );
+    }
+    let load = watch.finish();
+    println!("{repeats} repeats of each case, alternating");
+    println!();
+    println!("| Case | Median | 99th | Longest |");
+    println!("|---|---:|---:|---:|");
+    println!("| client-gone | {} |", spread(&mut client_gone));
+    println!("| window-destroyed | {} |", spread(&mut window_destroyed));
+    println!();
+    let cores = |cores: Option<f64>| cores.map_or("?".to_owned(), |c| format!("{c:.2}"));
+    println!(
+        "Other programs: {} cores on average, {} at most; this measure: {:.2} cores: {}",
+        cores(load.others_cpu_cores_mean),
+        cores(load.others_cpu_cores_max),
+        load.bench_cpu_cores_mean,
+        match load.disturbed {
+            Some(true) => "disturbed",
+            Some(false) => "quiet",
+            None => "unknown",
+        }
+    );
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [flag, repeats] if flag == "--time-bounds" => match repeats.parse::<usize>() {
+            Ok(repeats) if repeats > 0 => {
+                time_bounds(repeats);
+                ExitCode::SUCCESS
+            }
+            _ => {
+                eprintln!("repeats: a whole number above 0");
+                ExitCode::from(2)
+            }
+        },
         [list] if list == "--list" => {
             for case in CASES {
                 println!("{case}");
@@ -240,7 +390,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: queue --list | queue <case> <repeats>");
+            eprintln!(
+                "usage: queue --list | queue <case> <repeats> | queue --time-bounds <repeats>"
+            );
             ExitCode::from(2)
         }
     }

@@ -1007,6 +1007,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "rustc-hash",
+ "yuna-bench",
  "yuna-colour",
  "yuna-types",
 ]
@@ -1017,6 +1018,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "rustc-hash",
+ "yuna-bench",
  "yuna-types",
 ]
 

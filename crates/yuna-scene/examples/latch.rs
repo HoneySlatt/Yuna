@@ -8,6 +8,7 @@
 //! ```sh
 //! latch --list               # the cases, one a line: <scene>/<case>
 //! latch <case> <repeats>     # sets the scene up, warms it, runs the case <repeats> times
+//! latch --time <rounds>      # times every case, interleaved, on the owner's go (below)
 //! ```
 //!
 //! The scenes, on a 4K view at scale 1.5 with two frames in flight, each window a group that
@@ -43,6 +44,21 @@
 //! whose digests differ did not do the same work, and their counts are not compared. Nothing
 //! timed is printed. Its output, its arguments and the names `uncounted` and
 //! `allocations_uncounted` are the parity script's contract with this program.
+//!
+//! `--time <rounds>` is ADR-0189's timed run, which the parity script never runs: it sets every
+//! case up and warms it, then runs `<rounds>` rounds, each a repeat of every case, one case after
+//! another, each round starting one case further on, so that a burst of load falls on every case
+//! alike. It times each repeat's latch alone, the figure ADR-0133's 417 µs at 1,500 drawn windows
+//! bounds, and the whole repeat, its batch written and applied and its list returned. It prints,
+//! for each case, the median, the 99th percentile and the longest of both, in microseconds, then
+//! what the machine's other programs used meanwhile, read each second by `yuna_bench::machine`,
+//! and whether that disturbed the run. Build it for release, and run it alone among measurements,
+//! on an idle machine:
+//!
+//! ```sh
+//! nix develop -c cargo build --release -p yuna-scene --example latch
+//! nix develop -c target/release/examples/latch --time 2000
+//! ```
 
 #[cfg(not(test))]
 use std::process::ExitCode;
@@ -545,6 +561,99 @@ fn allocations_uncounted(bench: &mut Bench, case: &str) {
     std::hint::black_box(());
 }
 
+/// The times of one case's repeats, in nanoseconds: its latch alone, and the whole repeat.
+#[cfg(not(test))]
+#[derive(Default)]
+struct Times {
+    latch: Vec<u64>,
+    whole: Vec<u64>,
+}
+
+/// The median, the 99th percentile and the longest of `times`, in microseconds, as a table's
+/// cells; sorts `times`.
+#[cfg(not(test))]
+fn spread(times: &mut [u64]) -> String {
+    times.sort_unstable();
+    let at = |fraction: f64| {
+        let index = ((times.len() - 1) as f64 * fraction).round() as usize;
+        times[index] as f64 / 1_000.0
+    };
+    format!("{:.1} | {:.1} | {:.1}", at(0.5), at(0.99), at(1.0))
+}
+
+/// Times every case `rounds` times, interleaved, and prints each one's spread and the machine's
+/// load meanwhile (`--time`).
+#[cfg(not(test))]
+fn time(rounds: usize) {
+    use std::time::Instant;
+    use yuna_bench::{machine::MachineWatch, sandbox::RENDER_NODE};
+
+    let names: Vec<String> = cases().collect();
+    let mut benches: Vec<(Bench, &str)> = names
+        .iter()
+        .map(|name| {
+            let (scene, case) = name.split_once('/').expect("a case's name holds its scene");
+            let mut bench = Bench::new(scene, FRAMES_IN_FLIGHT).expect("every scene is known");
+            for _ in 0..warm_latches() {
+                bench.run_once(case);
+            }
+            (bench, case)
+        })
+        .collect();
+    let mut times: Vec<Times> = names.iter().map(|_| Times::default()).collect();
+    let watch = MachineWatch::start(RENDER_NODE);
+    let started = Instant::now();
+    for round in 0..rounds {
+        for offset in 0..benches.len() {
+            let index = (round + offset) % benches.len();
+            let (bench, case) = &mut benches[index];
+            let start = Instant::now();
+            bench.change(case);
+            let latch_start = Instant::now();
+            bench.latch();
+            let latch_end = Instant::now();
+            bench.give_back();
+            let end = Instant::now();
+            let nanoseconds =
+                |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+            times[index]
+                .latch
+                .push(nanoseconds(latch_end - latch_start));
+            times[index].whole.push(nanoseconds(end - start));
+        }
+    }
+    let took = started.elapsed();
+    let load = watch.finish();
+    println!(
+        "{rounds} rounds of {} cases in {:.1} s, interleaved",
+        names.len(),
+        took.as_secs_f64()
+    );
+    println!();
+    println!("| Case | Latch: median | 99th | longest | Whole: median | 99th | longest |");
+    println!("|---|---:|---:|---:|---:|---:|---:|");
+    for (name, times) in names.iter().zip(&mut times) {
+        println!(
+            "| {name} | {} | {} |",
+            spread(&mut times.latch),
+            spread(&mut times.whole)
+        );
+    }
+    println!();
+    let cores = |cores: Option<f64>| cores.map_or("?".to_owned(), |c| format!("{c:.2}"));
+    println!(
+        "Other programs: {} cores on average, {} at most; this measure: {:.2} cores: {}",
+        cores(load.others_cpu_cores_mean),
+        cores(load.others_cpu_cores_max),
+        load.bench_cpu_cores_mean,
+        match load.disturbed {
+            Some(true) => "disturbed",
+            Some(false) => "quiet",
+            None => "unknown",
+        }
+    );
+}
+
 /// Runs the case named `name`, `<scene>/<case>`, `repeats` times on its warm scene; its digest,
 /// or none for no such case.
 #[cfg(not(test))]
@@ -572,6 +681,16 @@ fn run(name: &str, repeats: u64) -> Option<u64> {
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match &arguments[..] {
+        [flag, rounds] if flag == "--time" => match rounds.parse::<usize>() {
+            Ok(rounds) if rounds > 0 => {
+                time(rounds);
+                ExitCode::SUCCESS
+            }
+            _ => {
+                eprintln!("latch: <rounds> is a whole number above 0");
+                ExitCode::from(2)
+            }
+        },
         [list] if list == "--list" => {
             for case in cases() {
                 println!("{case}");
@@ -595,7 +714,7 @@ fn main() -> ExitCode {
             }
         },
         _ => {
-            eprintln!("usage: latch --list | latch <case> <repeats>");
+            eprintln!("usage: latch --list | latch <case> <repeats> | latch --time <rounds>");
             ExitCode::from(2)
         }
     }

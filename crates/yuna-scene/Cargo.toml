@@ -14,6 +14,9 @@ yuna-types = { path = "../yuna-types" }
 
 [dev-dependencies]
 proptest.workspace = true
+# The machine's load that `examples/latch.rs --time` reads beside its timings (ADR-0189): the
+# repository reads it one way.
+yuna-bench = { path = "../yuna-bench" }
 
 # Counted allocations: a binary of its own with no test harness, so that no other thread (the
 # harness's own) allocates while it counts.

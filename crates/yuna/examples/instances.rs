@@ -34,8 +34,12 @@
 //! 3. **A soak** (`--phase soak`): 10 `yuna mcp`, a seat and a client each, held `--soak`
 //!    seconds at rest, 300 by default, their memory read every [`SOAK_READING`]: none may grow
 //!    (ADR-0082, item 25).
+//! 4. **A seat's first spawn** (`--phase spawn`): `--starts` times, a `yuna mcp` and its seat,
+//!    then two `spawn start` of `sleep infinity` on it, each timed from its call written to its
+//!    reply read. The first makes the seat's namespaces and starts its init (ADR-0174); the second
+//!    finds them made. Their medians and longest, and the containment the seat got.
 //!
-//! Without `--phase`, all three run in turn. Beside each phase it reads what the machine's other
+//! Without `--phase`, all four run in turn. Beside each phase it reads what the machine's other
 //! programs used, and marks a phase they disturb (`common/load.rs`). It ends with the phase's
 //! figures as Markdown tables, for `docs/measurements.md`.
 //!
@@ -120,6 +124,7 @@ enum Phase {
     Start,
     Together,
     Soak,
+    Spawn,
 }
 
 /// How N seats are served.
@@ -196,8 +201,11 @@ fn read_options(arguments: impl Iterator<Item = String>) -> Result<Options, Stri
                     "start" => Phase::Start,
                     "together" => Phase::Together,
                     "soak" => Phase::Soak,
+                    "spawn" => Phase::Spawn,
                     other => {
-                        return Err(format!("--phase is start, together or soak, not {other:?}"));
+                        return Err(format!(
+                            "--phase is start, together, soak or spawn, not {other:?}"
+                        ));
                     }
                 });
             }
@@ -214,13 +222,14 @@ fn measure(run: &Run, options: &Options) -> Result<(), String> {
     print_machine(options)?;
     let phases = match options.phase {
         Some(phase) => vec![phase],
-        None => vec![Phase::Start, Phase::Together, Phase::Soak],
+        None => vec![Phase::Start, Phase::Together, Phase::Soak, Phase::Spawn],
     };
     for phase in phases {
         match phase {
             Phase::Start => starts(run, options)?,
             Phase::Together => together(run, options)?,
             Phase::Soak => soak(run, options)?,
+            Phase::Spawn => spawns(run, options)?,
         }
     }
     Ok(())
@@ -384,6 +393,68 @@ fn one_start(run: &Run, options: &Options, name: &str, home: &str) -> Result<Sta
         memory,
         others_on_mesa,
     })
+}
+
+/// Phase 4: a seat's first `spawn`, which makes its namespaces and starts its init, against its
+/// second, `--starts` seats each in a `yuna mcp` of its own.
+fn spawns(run: &Run, options: &Options) -> Result<(), String> {
+    println!(
+        "\nA seat's first spawn against its second, {} seats:",
+        options.starts
+    );
+    let sleep = program_on_path("sleep")?;
+    let command = json!([sleep, "infinity"]);
+    let watch = LoadWatch::start();
+    let (mut first, mut second) = (Vec::new(), Vec::new());
+    let mut containments = BTreeSet::new();
+    for n in 0..options.starts {
+        let name = format!("spawn-{n}");
+        let mut yuna = Yuna::start(run, options, &name, &name)?;
+        let asked = yuna.send("seat", json!({"action": "create"}))?;
+        let reply = yuna.wait(asked)?;
+        let seat = tool_result::result_json(&reply.result)?["seat"]
+            .as_u64()
+            .ok_or_else(|| format!("seat create gave no seat: {}", reply.result))?;
+        for times in [&mut first, &mut second] {
+            let sent = Instant::now();
+            let id = yuna.send(
+                "spawn",
+                json!({"action": "start", "seat": seat, "command": command}),
+            )?;
+            let reply = yuna.wait(id)?;
+            times.push((reply.at - sent).as_micros() as u64);
+            let program = tool_result::result_json(&reply.result)?;
+            containments.insert(program["program"]["containment"].to_string());
+        }
+        stop_all(vec![yuna])?;
+    }
+    let load = watch.finish();
+    let (first, second) = (sorted(first.into_iter()), sorted(second.into_iter()));
+    println!("  the first spawn: {}", spread_ms(&first));
+    println!("  the second: {}", spread_ms(&second));
+    println!(
+        "  containment: {}",
+        containments.into_iter().collect::<Vec<_>>().join(", ")
+    );
+    println!("  {load}");
+    println!(
+        "\n| Spawn | Median | Longest |\n|---|---|---|\n| first | {} | {} |\n| second | {} | {} |",
+        ms_text(percentile(&first, 50.0)),
+        ms_text(first[first.len() - 1]),
+        ms_text(percentile(&second, 50.0)),
+        ms_text(second[second.len() - 1]),
+    );
+    Ok(())
+}
+
+/// The path of `name` in this program's `PATH`, which Yuna's programs are not given.
+fn program_on_path(name: &str) -> Result<String, String> {
+    let path = std::env::var_os("PATH").ok_or("no PATH to find the programs in")?;
+    std::env::split_paths(&path)
+        .map(|folder| folder.join(name))
+        .find(|candidate| candidate.is_file())
+        .map(|found| found.display().to_string())
+        .ok_or_else(|| format!("no {name} on PATH"))
 }
 
 /// A seat of the seats started together: its Yuna and output, and when its first frames came.
@@ -1265,6 +1336,10 @@ mod tests {
                 rest: Duration::from_secs(5),
                 soak: Duration::from_secs(60),
             })
+        );
+        assert_eq!(
+            read(&["--phase", "spawn"]).map(|options| options.phase),
+            Ok(Some(Phase::Spawn))
         );
         assert!(read(&["--phase", "all"]).is_err());
         assert!(read(&["--phase"]).is_err());

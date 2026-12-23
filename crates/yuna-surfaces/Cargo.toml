@@ -13,6 +13,9 @@ yuna-types = { path = "../yuna-types" }
 
 [dev-dependencies]
 proptest.workspace = true
+# The machine's load that `examples/queue.rs --time-bounds` reads beside its timings: the
+# repository reads it one way.
+yuna-bench = { path = "../yuna-bench" }
 
 [lints]
 workspace = true

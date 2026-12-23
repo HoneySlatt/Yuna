@@ -160,8 +160,8 @@ nix develop -c cargo run --release -p yuna --example layout_time
 What agents' Yunas cost is measured with `crates/yuna/examples/instances.rs`
 ([ADR-0138](docs/adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)): one `yuna
 mcp`'s start to its seat's first frame and its memory at rest; N `yuna mcp` with a seat each
-against one with N seats, up to 10, each seat with Alacritty; and ten held at rest for 5 minutes,
-which must grow nothing. It reads the other programs' load beside each phase, as `xwayland_time`
+against one with N seats, up to 10, each seat with Alacritty; ten held at rest for 5 minutes,
+which must grow nothing; and a seat's first `spawn`, which makes its namespaces, against its second. It reads the other programs' load beside each phase, as `xwayland_time`
 does. Its documentation gives its options, `--gpu` and `--phase` among them:
 
 ```sh
