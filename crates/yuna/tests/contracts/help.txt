@@ -1,9 +1,9 @@
 Yuna, a Wayland compositor for Linux.
 
-Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE]]
+Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE] | --renderer=vulkan]
                        [--animations | --reduced-motion] [--output MODE]... [--rest-audit]
-       yuna mcp [--gpu[=NODE]] [--animations | --reduced-motion] [--output MODE]
-                [--manual-clock] [--rest-audit]
+       yuna mcp [--gpu[=NODE] | --renderer=vulkan] [--animations | --reduced-motion]
+                [--output MODE] [--manual-clock] [--rest-audit]
        yuna msg [--json] VERB [ARGUMENTS]
        yuna -h | --help
        yuna -V | --version
@@ -56,6 +56,11 @@ Options:
                      such as /dev/dri/renderD128 or a link to it in /dev/dri/by-path, or
                      without NODE the primary GPU, the one the firmware showed the boot on,
                      else the first. The log names the node drawn on.
+      --renderer=NAME
+                     What draws: gles, the default, or vulkan, Yuna's own renderer, which
+                     is to replace it. For now vulkan draws on the processor alone, through
+                     Mesa's lavapipe, so not with --gpu, and its clients share no GPU
+                     buffer (linux-dmabuf).
       --animations   Move windows, the view and workspaces on springs, and fade the special
                      workspace, rather than show each change at once, as without it.
       --reduced-motion

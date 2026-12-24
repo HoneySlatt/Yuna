@@ -60,7 +60,8 @@
 //! - `yuna-wlcs-server`, the thread of WLCS's module (`crates/yuna-wlcs/src/server.rs`), a test
 //!   harness on the real clock: 16 bytes, of which Linux keeps `yuna-wlcs-serve`, which the
 //!   `yuna-…` prefix still matches. Its one spawn expects clippy's lint.
-//! - The threads that Mesa starts inside Yuna's process for EGL: on llvmpipe, `llvmpipe-<n>`,
+//! - The threads that Mesa starts inside Yuna's process, for EGL or Vulkan: on the processor,
+//!   `llvmpipe-<n>` with both,
 //!   `yuna:disk$0` for its shader cache, and its compute pool, which names its threads not at
 //!   all, so that they show the process's name, `yuna`; on a GPU, its driver's queues. Clippy
 //!   sees Yuna's sources alone, never a library's threads; the parity script counts each

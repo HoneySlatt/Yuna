@@ -91,7 +91,7 @@ pub use input::{
 pub use keymap::{KeyboardLayout, MAX_LAYOUT_NAME};
 pub use output::{InvalidOutput, MAX_OUTPUTS, OutputMode, RETIRED_GLOBAL_LIFETIME, RefreshAt};
 pub use popups::{MAX_POPUP_DEPTH, MAX_POPUPS_PER_WINDOW};
-pub use render::Device;
+pub use render::{Device, RendererKind};
 pub use screencopy::{MAX_CAPTURE_SESSIONS, MAX_CAPTURE_SESSIONS_PER_CLIENT};
 pub use seats::{AGENT_KEYBOARD_LAYOUT, MAX_CLIENTS_PER_SEAT};
 pub use selection::{CLIPBOARD_TIMEOUT, MAX_CLIPBOARD_WRITES};

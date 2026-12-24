@@ -34,7 +34,7 @@ use crate::frame_record::{FramePage, PageLimits};
 use crate::input::PointerDescription;
 use crate::keymap::KeyboardLayout;
 use crate::output::{OutputMode, output_error};
-use crate::render::Device;
+use crate::render::{Device, RendererKind};
 use crate::rest::{RestCounts, Source, Wake, insert_source};
 use crate::scene::SceneFeed;
 use crate::selection::SelectionRead;
@@ -62,7 +62,10 @@ pub struct Config {
     /// Its virtual outputs, on the owner's seat, laid out left to right; their ids are 1, 2, …
     /// in this order. None for `yuna mcp`, whose outputs are agents'.
     pub outputs: Vec<OutputMode>,
-    /// The EGL device it draws on.
+    /// What draws: GLES, or Yuna's own Vulkan renderer
+    /// ([ADR-0208](../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)).
+    pub renderer: RendererKind,
+    /// The device it draws on.
     pub device: Device,
     /// How its time moves.
     pub clock: ClockMode,
@@ -81,7 +84,7 @@ pub struct Config {
     /// Xwayland for it ([ADR-0067](../../../docs/adr/0067-one-xwayland-per-seat-on-demand-behind-a-cookie.md)).
     /// Off with none, as in tests; `yuna --headless` and `yuna mcp` turn it on.
     pub xwayland: Option<XwaylandConfig>,
-    /// Whether each frame also feeds Yuna's scene, and is checked against its render list: a
+    /// Whether each frame of the GLES renderer also feeds Yuna's scene, and is checked against its render list: a
     /// difference panics, saying what differs. For tests: it reads each frame back whole. Off by
     /// default ([ADR-0205](../../../docs/adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)).
     pub check_scene: bool,
@@ -93,6 +96,7 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             outputs: vec![OutputMode::default()],
+            renderer: RendererKind::Gles,
             device: Device::Software,
             clock: ClockMode::Real,
             listen: true,
@@ -492,11 +496,12 @@ impl Compositor {
         let mut state = State::new(
             display.handle(),
             config.clock,
-            config.device.clone(),
+            (config.renderer, &config.device),
             config.announce_owner_seat,
             config.animations,
         )?;
-        if config.check_scene {
+        // The Vulkan renderer draws the scene; beside GLES, it is only checked.
+        if config.renderer == RendererKind::Vulkan || config.check_scene {
             state.scene_feed = Some(SceneFeed::new()?);
         }
         for mode in config.outputs {
@@ -1659,7 +1664,7 @@ impl Compositor {
             (edge(region.x)?, edge(region.y)?).into(),
             (edge(region.width)?, edge(region.height)?).into(),
         );
-        crate::render::read_pixels(&mut self.state.renderer, virtual_output, region)
+        self.state.renderer.read_pixels(virtual_output, region)
     }
 
     /// Asks a capture of `target` on agent seat `seat`, at `size`

@@ -20,7 +20,9 @@ limits are in its code's documentation, linked from here; why each decision was 
   the layout and the motion. Underneath: virtual [outputs](#outputs), refreshed by one
   [clock](#time-and-deadlines) and drawn by Smithay's GLES renderer, on Mesa's llvmpipe or, with
   `--gpu`, on a GPU's render node: the one `--gpu=NODE` names, else the primary GPU
-  ([ADR-0201](adr/0201-the-gpu-that-gpu-draws-on-the-one-named-else-the-primary.md)).
+  ([ADR-0201](adr/0201-the-gpu-that-gpu-draws-on-the-one-named-else-the-primary.md)). With
+  `--renderer=vulkan`, Yuna's own renderer draws, on the processor alone for now
+  ([Drawn through Vulkan](#drawn-through-vulkan)).
 - **[The MCP server](#the-mcp-server)** around the compositor, for agents: seats, programs,
   input, captures, events, the clipboard and each seat's [accessibility buses](#accessibility).
   **[The program](#the-program)**, `yuna`, runs `yuna --headless` or `yuna mcp`.
@@ -96,11 +98,11 @@ One Cargo workspace; its crates live in `crates/`.
 | `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
 | `yuna-colour` | the colour vocabulary: image descriptions as `color-management-v1` carries them, with no Wayland object; a view's final steps and its blend target, as data ([ADR-0186](adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md)) | nothing |
-| `yuna-scene` | the retained scene, fed in the tests alone for now ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)): nodes changed by batches, refused whole; views that latch recycled render lists and find their damage per entry and per buffer age; occlusion, ordered groups and the release of buffers in two steps; the lock, captures' filters, a capture's copy of its output and views rooted at a window; snapshots of windows, within bounds, and live previews ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md), [ADR-0188](adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md), [ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md), [ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md), [ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)) | `yuna-types`, `yuna-colour`, rustc-hash |
-| `yuna-render` | the Vulkan renderer, alone: draws the scene's render lists into images, copies the clients' pixels it is handed, and reads frames back; nothing in Yuna draws with it yet ([ADR-0206](adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)); level 2 of the map, with `unsafe` code | `ash`, `yuna-colour`, `yuna-scene`, `yuna-types`, drm-fourcc, rustc-hash; `glslangValidator` to build |
+| `yuna-scene` | the retained scene, fed when Vulkan draws and in the tests ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)): nodes changed by batches, refused whole; views that latch recycled render lists and find their damage per entry and per buffer age; occlusion, ordered groups and the release of buffers in two steps; the lock, captures' filters, a capture's copy of its output and views rooted at a window; snapshots of windows, within bounds, and live previews ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md), [ADR-0188](adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md), [ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md), [ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md), [ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)) | `yuna-types`, `yuna-colour`, rustc-hash |
+| `yuna-render` | the Vulkan renderer, which Yuna draws with when asked ([ADR-0208](adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)): draws the scene's render lists into images, copies the clients' pixels it is handed, and reads frames back ([ADR-0206](adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)); level 2 of the map, with `unsafe` code | `ash`, `yuna-colour`, `yuna-scene`, `yuna-types`, drm-fourcc, rustc-hash; `glslangValidator` to build |
 | `yuna-surfaces` | the queue of commits and the surfaces' store, not yet wired ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) to [ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)) | `yuna-types`, rustc-hash |
 | `yuna-process` | what every program Yuna starts shares, a seat's programs under their init, `yuna-init`, its second executable ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)), what Yuna reads of a process in `/proc`, its limit of open files, the bounded reap of a process it killed, the signal handlers' pipes, the variables everything Yuna starts keeps, and random bytes ([ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)); level 2 of the map, with `unsafe` code | rustix, tracing |
-| `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-scene`, `yuna-types`, and the crates below |
+| `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-render`, `yuna-scene`, `yuna-types`, and the crates below |
 | `yuna-wlcs` | [WLCS](#wlcs)'s integration module, a shared library WLCS loads, on the `yuna` library's interface | `yuna`, `yuna-types` |
 | `yuna-bench` | the rivals' bench, the parity script and WLCS's runner | nothing of Yuna's |
 
@@ -116,12 +118,11 @@ One Cargo workspace; its crates live in `crates/`.
   for the system calls; x11rb for the X11 window manager; zbus's wire format for D-Bus; `serde` and `serde_json` for
   MCP; `png` for captures; `tracing` for the logs. Its tests and measuring examples add proptest,
   the Wayland client crates, and `yuna-bench`'s readers of `/proc` and the DRM statistics.
-- At run time Yuna needs libxkbcommon, linked; libglvnd's EGL and Mesa, loaded; Xwayland, found
+- At run time Yuna needs libxkbcommon, linked; libglvnd's EGL and Mesa, loaded, or with
+  `--renderer=vulkan` Vulkan's loader, `libvulkan.so.1`, and Mesa's lavapipe; Xwayland, found
   on `PATH`; and `dbus-daemon` for the seats' accessibility and session buses, named by
-  `YUNA_DBUS_DAEMON`, else found on `PATH`. The development shell and Yuna's package give all
-  four (`flake.nix`).
-- `yuna-render` loads Vulkan's loader, `libvulkan.so.1`, at run time; only its tests and its example run
-  it for now, in the development shell.
+  `YUNA_DBUS_DAEMON`, else found on `PATH`. The development shell and Yuna's package give them
+  all (`flake.nix`).
 - The rules: `yuna-types`, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-scene` and `yuna-surfaces` hold no
   Wayland or Smithay object;
   `yuna-types` depends on nothing; no crate re-exports another's types: each names the crate
@@ -249,8 +250,8 @@ wires the crate behind a switch.
 | [`frames.rs`](../crates/yuna/src/frames.rs) | the frame loop |
 | [`frame_record.rs`](../crates/yuna/src/frame_record.rs) | each seat's record of its frames, inputs and commits: three rings, written in place |
 | [`surfaces.rs`](../crates/yuna/src/surfaces.rs) | the boundary: each protocol module's surface state, double-buffered and applied as Smithay applies the surface's |
-| [`render.rs`](../crates/yuna/src/render.rs), `render/` | drawing: the one GLES renderer, and Yuna's element for X11 surfaces (`render/x11_surface.rs`) |
-| [`scene/`](../crates/yuna/src/scene/mod.rs) | in the tests alone: feeds `yuna-scene` what each frame shows, and checks its render list against that frame ([The scene, fed and checked](#the-scene-fed-and-checked)) |
+| [`render.rs`](../crates/yuna/src/render.rs), `render/` | the session's renderer and what each output is drawn into: Smithay's GLES (`render/gles.rs`), with Yuna's element for X11 surfaces (`render/x11_surface.rs`), or `yuna-render` (`render/vulkan.rs`) |
+| [`scene/`](../crates/yuna/src/scene/mod.rs) | feeds `yuna-scene` what each frame shows, then draws its render list through Vulkan ([Drawn through Vulkan](#drawn-through-vulkan)) or, in the tests, checks it against GLES's frame ([The scene, fed and checked](#the-scene-fed-and-checked)) |
 | [`scale.rs`](../crates/yuna/src/scale.rs) | the scale each surface is told |
 | [`dmabuf.rs`](../crates/yuna/src/dmabuf.rs) | `linux-dmabuf`: clients' dmabufs, checked and imported |
 | [`shell.rs`](../crates/yuna/src/shell.rs) | `xdg-shell` and `xdg-decoration` in front of the layout; `Toplevel`, the record both shells' windows share |
@@ -390,23 +391,40 @@ step; in short:
 
 ### The scene, fed and checked
 
-GLES draws every frame. Yuna's Vulkan renderer (`yuna-render`) will draw them from `yuna-scene`'s
-lists once it is wired, at M2.8c; until then the tests feed it beside GLES and compare the two
-([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)). With
-`Config::check_scene`, at each refresh of an output, once its frame is drawn
-([`scene/`](../crates/yuna/src/scene/mod.rs)):
+The scene is fed at each refresh of an output
+([`scene/`](../crates/yuna/src/scene/mod.rs),
+[ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)) when Vulkan
+draws, from its lists, and when GLES draws with `Config::check_scene`, which the tests turn on to
+compare the two:
 
 1. `read.rs` writes the frame as a *picture*, plain values (`picture.rs`): a group for each window,
    popup and X11 menu, back to front, and their surfaces, each with its place, its buffer and what
-   changed in it. A client's buffer keeps its name while it lives.
+   changed in it. A dmabuf keeps its name while it lives; a surface that shows shared memory has
+   one name of its own, whichever buffer it holds, while their size and format stay.
 2. `tree.rs` compares the picture with the output's last one and gives the scene one batch of what
    changed. A batch refused costs this output its nodes, and the picture is fed again whole.
-3. The output's view latches, and `check.rs` compares its render list with Smithay's elements, one
-   by one, their buffers included, and its damage with the pixels that changed since the output's
-   last frame. A difference panics: the test fails.
+3. The output's view latches a render list. Vulkan draws it. With GLES, `check.rs` compares it
+   with Smithay's elements, one by one, their buffers included, and its damage with the pixels that
+   changed since the output's last frame. A difference panics: the test fails.
 
-Only `read.rs` and `check.rs` name Smithay. The program leaves `check_scene` off: it makes no scene
-and pays nothing.
+Only `read.rs`, `copies.rs` and `check.rs` name Smithay. The program drawing with GLES leaves
+`check_scene` off: it makes no scene and pays nothing.
+
+### Drawn through Vulkan
+
+`--renderer=vulkan` ([ADR-0208](adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md))
+has `yuna-render` draw, on Mesa's lavapipe. GLES is the default until M2.9. At a refresh,
+`SceneFeed::draw_frame`:
+
+1. feeds the scene and latches the output's view. Nothing changed, nothing is drawn;
+2. has the renderer draw the list into the output's one image: only the damaged parts. `copies.rs`
+   copies out of the clients' pools what changed of what shows, into one texture a surface;
+3. waits for the drawing, 5 seconds at most (`FRAME_BOUND`), then gives the list back. A list whose
+   frame is late is kept, and the output draws nothing until the renderer has done with it;
+4. forgets the textures of what nothing shows any more.
+
+A frame that failed, or lacked a client's pixels, has the next one drawn whole. Captures read the
+output's image back, as with GLES (`SessionRenderer::read_pixels`). No `linux-dmabuf` is offered yet.
 
 ### A window's life
 
@@ -618,7 +636,7 @@ above S. The pointer on an X11 window is measured from where this element draws 
 Clients' buffers come through `wl_shm` or `linux-dmabuf`
 ([`dmabuf.rs`](../crates/yuna/src/dmabuf.rs),
 [ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)).
-`linux-dmabuf` is offered only when the renderer imports a format, with feedback that names one
+`linux-dmabuf` is offered only when the renderer imports a format, which the Vulkan one does not yet, with feedback that names one
 main device: the render node with `--gpu`; on llvmpipe, no device (`dev_t` 0), since llvmpipe
 reads a buffer with the processor, through a mapping of its file. Mesa's clients on the processor
 then draw through `wl_shm`, and a GPU client shares buffers llvmpipe can map, or has its buffer
@@ -850,7 +868,7 @@ before the request returns.
 A capture copies an output's *newest frame*
 ([ADR-0121](adr/0121-captures-what-is-seen-at-the-logical-size.md)): the frame its armed refresh
 draws, if one is armed, else the frame its buffer holds. Nothing is drawn for a capture.
-[`capture.rs`](../crates/yuna/src/capture.rs) holds the rules; `render::read_pixels` is the only
+[`capture.rs`](../crates/yuna/src/capture.rs) holds the rules; `SessionRenderer::read_pixels` is the only
 place pixels are read back, on the state thread ([debt](debt.md#captures)).
 
 - **An agent's capture**, MCP's `capture`: the pixels of the whole output, a region in logical
@@ -1197,7 +1215,9 @@ and each test file's documentation says what the file covers.
   holds the others. Each test is a short story with exact figures, most on the default output,
   3840 × 2160 at 240 Hz and scale 1.5. Each starts from `checked()`, the default configuration with
   the scene fed and checked at every frame
-  ([above](#the-scene-fed-and-checked)); WLCS's compositor does too.
+  ([above](#the-scene-fed-and-checked)); WLCS's compositor does too. With
+  `YUNA_TEST_RENDERER=vulkan`, Vulkan draws these stories and those of the program instead of GLES,
+  the scene then drawn, not checked: `scripts/check.sh` runs both.
 - **Robustness**: `misbehaving.rs` and `x11_misbehaving.rs` run hostile clients beside a
   well-behaved *sentinel*. Each story checks that Yuna's state stays sound
   (`Compositor::check_windows`, `Compositor::check_popups_and_keyboard`), that the sentinel is
@@ -1254,7 +1274,8 @@ and each test file's documentation says what the file covers.
   channel. A failure says how far each class moved, so that a change made on purpose, such as a
   new blending, can be told from a regression. Yuna draws no cursor and no border. An X11 window
   is captured below XWayland's scale (the area filter) and at it (copied); not above it, and not
-  its menus.
+  its menus. Vulkan is held to the same images but for two, in `tests/captures/vulkan/`: it
+  averages every window drawn smaller, GLES X11's alone.
 
 To add a test:
 
@@ -1273,8 +1294,8 @@ To add a test:
 
 - `flake.nix`: the development shell, and Yuna's package. The package wraps `bin/yuna` so that
   Yuna draws with the package's own Mesa and finds Xwayland and `dbus-daemon`, for Yuna alone:
-  the caller's own `PATH`, `LD_LIBRARY_PATH` and `__EGL_VENDOR_LIBRARY_FILENAMES` are kept in
-  `YUNA_CALLER_*`, which `yuna mcp`'s programs get back (`mcp/programs/environment.rs`). Its
+  the caller's own `PATH`, `LD_LIBRARY_PATH`, `__EGL_VENDOR_LIBRARY_FILENAMES` and
+  `VK_DRIVER_FILES` are kept in `YUNA_CALLER_*`, which `yuna mcp`'s programs get back (`mcp/programs/environment.rs`). Its
   `bench` shell holds what the rivals' bench runs. `rust-toolchain.toml` pins the toolchain
   ([ADR-0125](adr/0125-the-rust-toolchain-an-exact-stable-version-a-nightly-for-fuzzing.md)).
 - `scripts/check.sh`: every automated check, which CI runs (`.github/workflows/ci.yml`);

@@ -55,7 +55,7 @@ use smithay::wayland::dmabuf::{
 use wayland_server::DisplayHandle;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
-use crate::render::Device;
+use crate::render::{Device, SessionRenderer};
 use crate::state::State;
 
 /// What the `linux-dmabuf` global offers, and how the renderer reads the buffers it takes.
@@ -120,10 +120,17 @@ pub(crate) fn plane_bytes(buffer: &WlBuffer) -> Option<u64> {
 pub(crate) fn create_global(
     display: &DisplayHandle,
     dmabuf_state: &mut DmabufState,
-    renderer: &GlesRenderer,
+    renderer: &SessionRenderer,
     device: &Device,
 ) -> Offer {
     let planes_mapped = *device == Device::Software;
+    let SessionRenderer::Gles(renderer) = renderer else {
+        tracing::info!("the Vulkan renderer imports no dmabuf yet: clients use wl_shm");
+        return Offer {
+            formats: 0,
+            planes_mapped,
+        };
+    };
     let imported = renderer.dmabuf_formats();
     let formats = formats_to_offer(imported.iter().copied(), planes_mapped);
     let count = formats.len();
@@ -199,7 +206,7 @@ fn default_feedback(
 
 /// The device number of the render node `renderer` draws on, read without opening it.
 fn render_node_number(renderer: &GlesRenderer) -> Result<u64, String> {
-    let node = crate::render::render_node(renderer).map_err(|error| error.to_string())?;
+    let node = crate::render::gles::render_node(renderer).map_err(|error| error.to_string())?;
     std::fs::metadata(&node)
         .map(|metadata| metadata.rdev())
         .map_err(|error| format!("cannot read {}: {error}", node.display()))
@@ -378,6 +385,11 @@ impl DmabufHandler for State {
         dmabuf: Dmabuf,
         notifier: ImportNotifier,
     ) {
+        let SessionRenderer::Gles(renderer) = &mut self.renderer else {
+            // No global is offered: no client asks.
+            notifier.failed();
+            return;
+        };
         let planes_mapped = self.dmabuf_offer.planes_mapped;
         if !planes_are_safe_to_read(&dmabuf, planes_mapped) {
             tracing::debug!("a client's dmabuf lies in a file the renderer cannot always read");
@@ -388,7 +400,7 @@ impl DmabufHandler for State {
         if let Some(hook) = &mut self.dmabuf_import_hook {
             hook();
         }
-        match self.renderer.import_dmabuf(&dmabuf, None) {
+        match renderer.import_dmabuf(&dmabuf, None) {
             // Its client may have sealed a plane's file against writing while Mesa imported it,
             // which sends Mesa down the path that reads address zero at drawing. A seal is never
             // taken off, nor a descriptor's mode changed, and the file never shrinks: whatever

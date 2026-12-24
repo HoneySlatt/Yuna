@@ -1,20 +1,26 @@
-//! Yuna's scene ([`yuna_scene`]) fed beside the GLES renderer, and checked against it
-//! ([ADR-0205](../../../../docs/adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)).
+//! Yuna's scene ([`yuna_scene`]), fed at each refresh of an output what it shows
+//! ([ADR-0205](../../../../docs/adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md),
+//! [ADR-0208](../../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)):
 //!
-//! The GLES path draws every frame; the scene draws nothing yet. With
-//! [`Config::check_scene`](crate::Config::check_scene), which the tests turn on, each output's
-//! refresh also feeds the scene what the output shows, latches it, and checks the render list
-//! against the frame GLES drew. Off, as in the program, no scene is made.
+//! - with the Vulkan renderer, its render list is the frame: [`SceneFeed::draw_frame`] latches it,
+//!   draws it and waits for it;
+//! - with the GLES renderer, GLES draws, and the scene is fed only to be checked against the frame
+//!   GLES drew, in the tests ([`Config::check_scene`](crate::Config::check_scene)); in the program
+//!   no scene is made.
+//!
+//! The parts:
 //!
 //! - `picture.rs`: what one output shows, in plain values;
-//! - `read.rs`: writes that picture from Yuna's state and Smithay's;
+//! - `read.rs`: writes that picture from Yuna's state and Smithay's, and names the buffers;
 //! - `tree.rs`: changes the scene from one picture to the next, by one batch of what changed;
+//! - `copies.rs`: what the Vulkan renderer copies of the clients' shared memory;
 //! - `check.rs`: compares the render list with Smithay's elements and with the pixels drawn.
 //!
 //! Each output has a root of its own in the one scene, and a view of it: a window that goes from
 //! one output to another gets new nodes there. Only what an output shows has nodes.
 
 mod check;
+mod copies;
 mod picture;
 mod read;
 mod tree;
@@ -26,12 +32,18 @@ use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget};
 use yuna_motion::Drawn;
-use yuna_scene::{Batch, Effects, Inert, Latch, NodeState, Scene, SceneId};
+use yuna_render::{Frame, RenderError, Renderer};
+use yuna_scene::{
+    Batch, Damage, Effects, Inert, Latch, NodeState, RenderList, Scene, SceneId, ViewId,
+    ViewRefusal,
+};
 use yuna_types::OutputId;
 
 use crate::Error;
 use crate::frames::FailedDrawings;
-use crate::render::{self, WindowElement};
+use crate::render::gles::{self, WindowElement};
+use crate::render::vulkan::FRAME_BOUND;
+use crate::render::{self, SessionRenderer, Target};
 use crate::state::State;
 use crate::xwayland::ShownMenus;
 
@@ -39,7 +51,7 @@ use check::{Checked, FrameCheck};
 use read::Reader;
 use tree::{Fed, OutputTree, Shape};
 
-/// The scene, what feeds it and what checks it.
+/// The scene, what feeds it, and what draws or checks its lists.
 #[derive(Debug)]
 pub(crate) struct SceneFeed {
     scene: Scene,
@@ -55,6 +67,11 @@ pub(crate) struct SceneFeed {
     surfaces: Vec<WlSurface>,
     /// The nodes past a bound, so that a client that keeps making some logs a few lines.
     past_bounds: FailedDrawings,
+    /// The batches the scene refused, so that a bug met at each frame logs a few lines.
+    refused: FailedDrawings,
+    /// The list and the frame of each output whose drawing passed [`FRAME_BOUND`]: the renderer may
+    /// still read what the list draws.
+    late: HashMap<OutputId, (RenderList, Frame)>,
 }
 
 impl SceneFeed {
@@ -73,12 +90,19 @@ impl SceneFeed {
             target,
             surfaces: Vec::new(),
             past_bounds: FailedDrawings::default(),
+            refused: FailedDrawings::default(),
+            late: HashMap::new(),
         })
     }
 
     /// Forgets `surface`, which its client destroyed.
     pub(crate) fn surface_destroyed(&mut self, surface: &WlSurface) {
         self.reader.surface_destroyed(surface);
+    }
+
+    /// Forgets the content of `surface`, whose client took its buffer away.
+    pub(crate) fn surface_emptied(&mut self, surface: &WlSurface) {
+        self.reader.surface_emptied(surface);
     }
 
     /// Forgets the name of `buffer`, which its client destroyed.
@@ -92,6 +116,154 @@ impl SceneFeed {
         if let Some(tree) = self.trees.remove(&output) {
             tree.remove(&mut self.scene, &mut self.batch, &mut self.effects);
         }
+        if let Some((list, _)) = self.late.remove(&output) {
+            // The renderer keeps the textures it may still read until it is done with them.
+            self.scene.return_list(list, &mut self.effects);
+        }
+    }
+
+    /// Lets go the renderer's copies of the contents nothing shows any more.
+    pub(crate) fn release_textures(&mut self, renderer: &mut Renderer) {
+        let scene = &self.scene;
+        self.reader.forget_ended(
+            |name| scene.buffer_uses(name) > 0,
+            |name| renderer.forget(name),
+        );
+    }
+
+    /// Feeds the scene what output `index` of `state` shows at this refresh, `shown` and `menus`.
+    fn feed(
+        &mut self,
+        state: &State,
+        index: usize,
+        shown: (&[Drawn], &ShownMenus),
+    ) -> Result<Fed, ViewRefusal> {
+        let output = &state.outputs[index];
+        let shape = Shape {
+            width: output.mode.width(),
+            height: output.mode.height(),
+            scale: output.mode.scale(),
+        };
+        let tree = self
+            .trees
+            .entry(output.id)
+            .or_insert_with(|| OutputTree::new(shape, render::background(), self.target));
+        self.surfaces.clear();
+        let picture = tree.next_picture();
+        self.reader
+            .read(state, output, shown, picture, &mut self.surfaces);
+        let fed = tree.feed(shape, &mut self.scene, &mut self.batch, &mut self.effects);
+        self.log_past_bounds(state);
+        fed
+    }
+
+    /// Draws what changed of output `index` of `state`, which shows `shown` and `menus`, through
+    /// the Vulkan `renderer`, and waits until the drawing is done, [`FRAME_BOUND`] at most. Returns
+    /// how many rectangles were damaged, or `None` when nothing was.
+    fn draw_frame(
+        &mut self,
+        state: &mut State,
+        index: usize,
+        shown: (&[Drawn], &ShownMenus),
+    ) -> Result<Option<usize>, Error> {
+        let id = state.outputs[index].id;
+        let failed = |e: RenderError| Error::Renderer(format!("cannot draw output {}: {e}", id.0));
+        let refused = |why: String| {
+            Error::Renderer(format!("the scene has no frame of output {}: {why}", id.0))
+        };
+        if let SessionRenderer::Vulkan(renderer) = &state.renderer
+            && let Some((_, frame)) = self.late.get(&id)
+        {
+            let done = renderer.is_done(frame);
+            if done == Ok(false) {
+                return Err(failed(RenderError::TimedOut));
+            }
+            if let Some((list, _)) = self.late.remove(&id) {
+                self.scene.return_list(list, &mut self.effects);
+            }
+            done.map_err(failed)?;
+        }
+        match self.feed(state, index, shown) {
+            Ok(Fed::Applied) => {}
+            Ok(Fed::Rebuilt {
+                refusal,
+                again: None,
+            }) => {
+                // Drawn whole all the same: the frame is right.
+                if let Some(not_logged) = self.refused.failed(state.clock.now()) {
+                    tracing::error!(
+                        ?refusal,
+                        output = id.0,
+                        since_last_line = not_logged,
+                        "the scene refused a frame's changes, and was fed it whole"
+                    );
+                }
+            }
+            Ok(Fed::Rebuilt {
+                again: Some(refusal),
+                ..
+            }) => return Err(refused(format!("{refusal:?}"))),
+            Err(refusal) => return Err(refused(format!("{refusal:?}"))),
+        }
+        let view = self
+            .view_of(id)
+            .ok_or_else(|| refused("no view".to_owned()))?;
+        let output = &mut state.outputs[index];
+        let (SessionRenderer::Vulkan(renderer), Target::Vulkan(target)) =
+            (&mut state.renderer, &mut output.target)
+        else {
+            return Err(render::foreign_target(id.0));
+        };
+        if target.whole_next {
+            self.scene
+                .draw_whole(view)
+                .map_err(|e| refused(format!("{e:?}")))?;
+        }
+        let list = match self.scene.latch(view, output.frame, &mut self.effects) {
+            Ok(Latch::List(list)) => list,
+            Ok(Latch::Unchanged) => {
+                self.release_textures(renderer);
+                return Ok(None);
+            }
+            Ok(Latch::Busy) => return Err(refused("its last list is still out".to_owned())),
+            Err(e) => return Err(refused(format!("{e:?}"))),
+        };
+        let damaged = match list.damage(1) {
+            Damage::Whole => 1,
+            Damage::Rects(rects) => rects.len(),
+        };
+        let drawn = if damaged == 0 {
+            Ok(None)
+        } else {
+            let drawn = renderer.draw(&list, &mut target.canvas, self.reader.copies());
+            drawn.map(Some)
+        };
+        // Until this frame is known to be there, the image holds none.
+        if damaged > 0 {
+            target.draw_whole();
+        }
+        let waited = match &drawn {
+            Ok(Some(frame)) => renderer.wait(frame, FRAME_BOUND),
+            _ => Ok(()),
+        };
+        if let (Ok(Some(frame)), Err(RenderError::TimedOut)) = (&drawn, &waited) {
+            self.late.insert(id, (list, *frame));
+            return Err(failed(RenderError::TimedOut));
+        }
+        self.scene.return_list(list, &mut self.effects);
+        self.release_textures(renderer);
+        waited.map_err(failed)?;
+        let Some(frame) = drawn.map_err(failed)? else {
+            return Ok(None);
+        };
+        target.frame = Some(frame);
+        // One that lacked a client's pixels is shown, and the next is drawn whole.
+        target.whole_next = frame.missing > 0;
+        Ok(Some(damaged))
+    }
+
+    fn view_of(&self, output: OutputId) -> Option<ViewId> {
+        self.trees.get(&output).and_then(OutputTree::view)
     }
 
     /// Feeds the scene what output `index` of `state` shows at this refresh, latches its view, and
@@ -100,26 +272,12 @@ impl SceneFeed {
         &mut self,
         state: &mut State,
         index: usize,
-        (shown, menus): (&[Drawn], &ShownMenus),
+        shown: (&[Drawn], &ShownMenus),
         elements: &[WindowElement],
         drawing: &Result<Option<usize>, Error>,
     ) {
-        let output = &state.outputs[index];
-        let (id, frame) = (output.id, output.frame);
-        let shape = Shape {
-            width: output.mode.width(),
-            height: output.mode.height(),
-            scale: output.mode.scale(),
-        };
-        let tree = self
-            .trees
-            .entry(id)
-            .or_insert_with(|| OutputTree::new(shape, render::background(), self.target));
-        self.surfaces.clear();
-        let picture = tree.next_picture();
-        self.reader
-            .read(state, output, (shown, menus), picture, &mut self.surfaces);
-        let fed = tree.feed(shape, &mut self.scene, &mut self.batch, &mut self.effects);
+        let (id, frame) = (state.outputs[index].id, state.outputs[index].frame);
+        let fed = self.feed(state, index, shown);
         // What the scene refuses is a bug of this feed, and every other end of a feed is checked
         // below: in the tests, the one place it runs, it fails the test.
         assert!(
@@ -127,11 +285,10 @@ impl SceneFeed {
             "the scene refused output {}'s frame: {fed:?}",
             id.0
         );
-        self.log_past_bounds(state);
         assert!(
             self.reader
                 .names_only_live(|object| state.display_handle.object_info(object.clone()).is_ok()),
-            "a surface or a buffer kept its name past its life"
+            "a surface or a dmabuf kept its name past its life"
         );
         let Some(tree) = self.trees.get(&id) else {
             panic!(
@@ -170,6 +327,9 @@ impl SceneFeed {
         if let Latch::List(list) = latch {
             self.scene.return_list(list, &mut self.effects);
         }
+        let scene = &self.scene;
+        self.reader
+            .forget_ended(|name| scene.buffer_uses(name) > 0, |_| {});
     }
 
     /// Logs the nodes the last batch made inert, past a bound: they are not drawn.
@@ -189,21 +349,40 @@ impl SceneFeed {
 }
 
 impl State {
-    /// Feeds the scene and checks it, if Yuna was started to
-    /// ([`Config::check_scene`](crate::Config::check_scene)): after output `index`'s frame,
-    /// which shows `shown` and `menus`, was drawn from `elements` with `drawing` as its end.
-    pub(crate) fn check_scene(
+    /// Draws what changed of output `index`, which shows `shown` and the X11 menus `menus`, and
+    /// waits until the drawing is done. Returns how many rectangles were damaged, or `None` when
+    /// nothing was.
+    pub(crate) fn draw_output(
         &mut self,
         index: usize,
         shown: (&[Drawn], &ShownMenus),
-        elements: &[WindowElement],
-        drawing: &Result<Option<usize>, Error>,
-    ) {
+    ) -> Result<Option<usize>, Error> {
         // Taken out while it reads the state.
-        let Some(mut feed) = self.scene_feed.take() else {
-            return;
+        let mut feed = self.scene_feed.take();
+        let drawing = match (&mut self.renderer, &mut feed) {
+            (SessionRenderer::Vulkan(_), Some(feed)) => feed.draw_frame(self, index, shown),
+            (SessionRenderer::Vulkan(_), None) => Err(Error::Renderer(
+                "the Vulkan renderer has no scene".to_owned(),
+            )),
+            (SessionRenderer::Gles(renderer), feed) => {
+                let windows = gles::Windows {
+                    windows: &self.windows,
+                    toplevels: &self.toplevels,
+                    x11: &self.x11,
+                };
+                let output = &mut self.outputs[index];
+                let elements = gles::frame_elements(renderer, windows, output, shown);
+                let drawing = match &mut output.target {
+                    Target::Gles(target) => gles::draw(renderer, output.id.0, target, &elements),
+                    Target::Vulkan(_) => Err(render::foreign_target(output.id.0)),
+                };
+                if let Some(feed) = feed {
+                    feed.check_frame(self, index, shown, &elements, &drawing);
+                }
+                drawing
+            }
         };
-        feed.check_frame(self, index, shown, elements, drawing);
-        self.scene_feed = Some(feed);
+        self.scene_feed = feed;
+        drawing
     }
 }

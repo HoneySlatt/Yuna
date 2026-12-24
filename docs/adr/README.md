@@ -225,6 +225,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0202](0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md) | Snapshots and previews as built: a frozen copy walked as its window, Yuna's own bounds | Accepted |
 | [0203](0203-the-vulkan-binding-ash.md) | The Vulkan binding: `ash` | Accepted |
 | [0204](0204-the-shaders-in-glsl-compiled-by-glslang.md) | The shaders in GLSL, compiled by glslang | Accepted |
-| [0205](0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md) | The scene fed from each frame, and checked against Smithay's | Accepted; supersedes in part 0188 and 0193 |
-| [0206](0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md) | The Vulkan renderer as built: opaque pieces, an area filter and a closed set of pipelines | Accepted |
+| [0205](0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md) | The scene fed from each frame, and checked against Smithay's | Accepted; supersedes in part 0188 and 0193; superseded in part by 0208 |
+| [0206](0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md) | The Vulkan renderer as built: opaque pieces, an area filter and a closed set of pipelines | Accepted; superseded in part by 0208 |
 | [0207](0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md) | Intel and NVIDIA supported by design, said unverified until they run | Accepted; supersedes in part 0200 |
+| [0208](0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md) | Vulkan in Yuna behind a switch: one copy a surface, the loop waiting for each frame | Accepted; supersedes in part 0205 and 0206 |

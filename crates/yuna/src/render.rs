@@ -1,50 +1,51 @@
-//! Drawing: the session's one renderer, Smithay's GLES on an EGL device, and what each output
-//! draws ([ADR-0012](../../../docs/adr/0012-opengl-first.md),
-//! [ADR-0022](../../../docs/adr/0022-the-headless-backend-in-yuna.md)).
+//! Drawing: the session's one renderer, GLES or Vulkan, chosen when Yuna starts
+//! ([`RendererKind`], [ADR-0208](../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)),
+//! what each output is drawn into, and where each surface lies on an output, which both share.
 //!
-//! This module draws. GLES reaches three others: `state.rs` holds the renderer, `output.rs` each
-//! output's buffer and damage tracker, `dmabuf.rs` imports clients' dmabufs into it; the frame
-//! loop builds this module's elements without naming GLES, and the layout knows none of it. X11
-//! windows' surfaces have an element of Yuna's own, in `render/x11_surface.rs`.
+//! - `render/gles.rs`: Smithay's GLES on EGL, the default until M2.9, and its elements; an X11
+//!   window's is Yuna's own, in `render/x11_surface.rs`;
+//! - `render/vulkan.rs`: `yuna-render`, which draws the render lists of Yuna's scene, fed by
+//!   `scene/`.
+//!
+//! The rest of Yuna holds a [`SessionRenderer`] and each output's [`Target`], and names neither
+//! but in `dmabuf.rs`, which imports clients' dmabufs into GLES, and `scene/`.
 
-#![expect(
-    unsafe_code,
-    reason = "EGL's display and context, the GLES renderer made on them, and one GL query"
-)]
+use std::path::PathBuf;
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-
-use drm_fourcc::DrmFourcc;
-use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
-use smithay::backend::renderer::element::surface::{
-    WaylandSurfaceRenderElement, render_elements_from_surface_tree,
-};
-use smithay::backend::renderer::element::utils::CropRenderElement;
-use smithay::backend::renderer::element::{Kind, render_elements};
-use smithay::backend::renderer::gles::{GlesError, GlesRenderbuffer, GlesRenderer, ffi};
-use smithay::backend::renderer::{Bind, Color32F, ExportMem, Offscreen};
-use smithay::desktop::PopupManager;
-use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size};
-use wayland_server::protocol::wl_surface::WlSurface;
+use smithay::backend::renderer::Color32F;
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::utils::{Logical, Physical, Point, Rectangle};
 use yuna_types::Rect;
 
 use crate::Error;
-use crate::output::{VirtualOutput, to_i32};
+use crate::output::{OutputMode, VirtualOutput};
 
+pub(crate) mod gles;
 mod gpu;
+pub(crate) mod vulkan;
 mod x11_surface;
 
-use x11_surface::X11SurfaceElement;
+use x11_surface::{x11_menu_element, x11_window_element};
 pub(crate) use x11_surface::{
-    x11_menu_element, x11_menu_origin, x11_menu_rect, x11_offset_on, x11_surface_corner,
-    x11_surface_origin, x11_surface_size, x11_view, x11_window_element,
+    x11_menu_origin, x11_menu_rect, x11_offset_on, x11_surface_corner, x11_surface_origin,
+    x11_surface_size, x11_view,
 };
 
-/// The EGL device the renderer draws on.
+/// What draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RendererKind {
+    /// Smithay's GLES, on EGL.
+    #[default]
+    Gles,
+    /// Yuna's own, on Vulkan. Not on a GPU yet, and clients draw in shared memory alone: no
+    /// `linux-dmabuf` is offered.
+    Vulkan,
+}
+
+/// The device the renderer draws on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Device {
-    /// Mesa's software device, llvmpipe: the same result on every machine and in CI, and no time
+    /// Mesa's software device, llvmpipe, or lavapipe for Vulkan: the same result on every machine and in CI, and no time
     /// taken from the GPU's games.
     #[default]
     Software,
@@ -70,180 +71,6 @@ pub(crate) fn background() -> yuna_scene::Colour {
     }
 }
 
-render_elements! {
-    /// An element of a frame: part of a Wayland client's surface, cut to its window's rectangle,
-    /// or to the output for a popup; or an X11 window's surface (`render/x11_surface.rs`).
-    pub(crate) WindowElement<=GlesRenderer>;
-    Wayland=CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
-    X11=X11SurfaceElement,
-}
-
-/// Every EGL display Yuna opened, one per device, kept until the process ends. Smithay shares one
-/// display handle among the `EGLDisplay`s of a device and terminates it when the last one is
-/// dropped, without a lock against another thread that is initialising the same handle for a new
-/// renderer: that renderer then fails to start, or Smithay panics. Tests start and drop
-/// compositors on several threads at once; the program has one, and loses nothing by keeping its
-/// display.
-static OPENED_DISPLAYS: Mutex<Vec<EGLDisplay>> = Mutex::new(Vec::new());
-
-/// Opens the renderer on `device`, and reads the largest renderbuffer it allocates.
-pub(crate) fn open_renderer(device: &Device) -> Result<(GlesRenderer, u32), Error> {
-    let egl_device = find_device(device)?;
-    // SAFETY: Smithay keeps a registry of the EGL displays it opens, so that two `EGLDisplay`s
-    // on one device share one handle, and the last one dropped terminates it; Yuna keeps one of
-    // them for ever (`OPENED_DISPLAYS`). That holds as long as no code outside Smithay opens EGL
-    // displays in this process, and Yuna has no other EGL user.
-    let display = unsafe { EGLDisplay::new(egl_device) }
-        .map_err(|e| Error::Renderer(format!("cannot open the EGL display: {e}")))?;
-    keep_display(&display);
-    let context = EGLContext::new(&display)
-        .map_err(|e| Error::Renderer(format!("cannot create an EGL context: {e}")))?;
-    // SAFETY: the context was created just above on this thread and is current on no other. The
-    // renderer never leaves this thread: the `Compositor` that owns it holds calloop's event loop,
-    // which is not `Send`.
-    let mut renderer = unsafe { GlesRenderer::new(context) }
-        .map_err(|e| Error::Renderer(format!("cannot start the GLES renderer: {e}")))?;
-    // Yuna asks for none: the driver's default, read so that a frame's log can be weighed
-    // against a game's (ADR-0135, ADR-0155). None when EGL cannot tell.
-    let priority = renderer.egl_context().get_context_priority();
-    tracing::info!(?priority, "the renderer's GPU priority");
-    let max_size = max_renderbuffer_size(&mut renderer)?;
-    Ok((renderer, max_size))
-}
-
-/// Keeps `display` until the process ends, unless a display kept already shares its handle: a
-/// device's later displays get the kept one's handle from Smithay, so the list holds one per
-/// device.
-fn keep_display(display: &EGLDisplay) {
-    let mut kept = OPENED_DISPLAYS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let handle = display.get_display_handle();
-    if !kept
-        .iter()
-        .any(|other| Arc::ptr_eq(&other.get_display_handle(), &handle))
-    {
-        kept.push(display.clone());
-    }
-}
-
-fn find_device(device: &Device) -> Result<EGLDevice, Error> {
-    let devices = EGLDevice::enumerate()
-        .map_err(|e| Error::Renderer(format!("cannot list the EGL devices: {e}")))?;
-    match device {
-        Device::Software => devices
-            .into_iter()
-            .find(EGLDevice::is_software)
-            .ok_or_else(|| {
-                Error::Renderer(
-                    "no software EGL device: is Mesa's llvmpipe installed, and \
-                 __EGL_VENDOR_LIBRARY_FILENAMES pointing at Mesa?"
-                        .to_owned(),
-                )
-            }),
-        Device::Gpu(asked) => find_gpu(devices, asked.as_deref()),
-    }
-}
-
-/// The GPU among `devices` to draw on: the one whose render node is `asked`, or the primary one
-/// (ADR-0201). The node and how it was chosen go to the log.
-fn find_gpu(
-    devices: impl Iterator<Item = EGLDevice>,
-    asked: Option<&Path>,
-) -> Result<EGLDevice, Error> {
-    let mut gpus: Vec<(EGLDevice, PathBuf)> = devices
-        .filter(|device| !device.is_software())
-        .filter_map(|device| {
-            let node = device.render_device_path().ok()?;
-            Some((device, node))
-        })
-        .collect();
-    let nodes: Vec<PathBuf> = gpus.iter().map(|(_, node)| node.clone()).collect();
-    let (index, chosen) =
-        gpu::choose(&nodes, asked, Path::new(gpu::SYS_CLASS_DRM)).map_err(Error::Renderer)?;
-    let (device, node) = gpus.swap_remove(index);
-    tracing::info!(node = %node.display(), ?chosen, "the renderer's GPU");
-    Ok(device)
-}
-
-/// The render node of the device `renderer` draws on, such as `/dev/dri/renderD128`; refused for
-/// the software device, which has none.
-pub(crate) fn render_node(renderer: &GlesRenderer) -> Result<PathBuf, Error> {
-    EGLDevice::device_for_display(renderer.egl_context().display())
-        .and_then(|device| device.render_device_path())
-        .map_err(|e| Error::Renderer(format!("no render node: {e}")))
-}
-
-/// `GL_MAX_RENDERBUFFER_SIZE`: the widest and tallest output the renderer can draw.
-fn max_renderbuffer_size(renderer: &mut GlesRenderer) -> Result<u32, Error> {
-    let size = renderer
-        .with_context(|gl| {
-            let mut size: ffi::types::GLint = 0;
-            // SAFETY: `with_context` made the renderer's context current; `GetIntegerv` with this
-            // name writes one integer to the pointer, which points at `size`, alive for the call.
-            unsafe { gl.GetIntegerv(ffi::MAX_RENDERBUFFER_SIZE, &mut size) };
-            size
-        })
-        .map_err(|e| Error::Renderer(format!("cannot query the renderer: {e}")))?;
-    u32::try_from(size)
-        .ok()
-        .filter(|&size| size > 0)
-        .ok_or_else(|| Error::Renderer(format!("the renderer reports a size limit of {size}")))
-}
-
-/// Allocates an output's buffer: `Abgr8888` at its physical size.
-pub(crate) fn create_buffer(
-    renderer: &mut GlesRenderer,
-    width: u32,
-    height: u32,
-) -> Result<GlesRenderbuffer, Error> {
-    let size: Size<i32, Buffer> = (to_i32(width), to_i32(height)).into();
-    renderer
-        .create_buffer(DrmFourcc::Abgr8888, size)
-        .map_err(|e| Error::Renderer(format!("cannot allocate an output's buffer: {e}")))
-}
-
-/// A window's elements on an output, front to back: its surface tree with the window
-/// geometry's top-left corner at `rect`'s, cut to `rect`, drawn at opacity `alpha`, from 0 to 1.
-///
-/// The surface is placed on whole pixels. Where the geometry's offset in its surface is not a
-/// whole number of pixels (13 logical units at scale 1.5 are 19.5 pixels), the offset is rounded
-/// up: the geometry's corner lands on the rectangle's corner or up to a pixel before it, so that
-/// the crop takes a sliver of content rather than show the margin, a toolkit's shadow. The far
-/// edges may then show up to a pixel of margin, cut by the crop at the rectangle.
-///
-/// A surface whose buffer, through its viewport, maps one buffer pixel to one physical pixel, as
-/// a client following its fractional scale draws it (`scale.rs`), is then copied pixel for pixel:
-/// no edge blends.
-pub(crate) fn window_elements(
-    renderer: &mut GlesRenderer,
-    surface: &WlSurface,
-    geometry: Rectangle<i32, Logical>,
-    rect: Rect,
-    alpha: f32,
-    output: &VirtualOutput,
-) -> Vec<WindowElement> {
-    let scale = output.mode.scale().get();
-    let crop = window_pixels(rect, output);
-    let offset: Point<i32, Physical> = (
-        (f64::from(geometry.loc.x) * scale).ceil() as i32,
-        (f64::from(geometry.loc.y) * scale).ceil() as i32,
-    )
-        .into();
-    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-        renderer,
-        surface,
-        crop.loc - offset,
-        scale,
-        alpha,
-        Kind::Unspecified,
-    )
-    .into_iter()
-    .filter_map(|element| CropRenderElement::from_element(element, scale, crop))
-    .map(WindowElement::Wayland)
-    .collect()
-}
-
 /// A window's rectangle `rect`, in the layout's logical coordinates, in `output`'s physical
 /// pixels, each edge rounded to the nearest: a window's rectangle lies on its output's pixel
 /// grid, its edges whole pixels up to rounding. Wayland and X11 windows are cut to it.
@@ -262,43 +89,9 @@ fn window_pixels(rect: Rect, output: &VirtualOutput) -> Rectangle<i32, Physical>
     )
 }
 
-/// The elements of the popups of the window whose toplevel surface is `toplevel` and whose
-/// rectangle is `rect`, front to back, at the window's opacity `alpha`. Each popup's window
-/// geometry has its top-left corner at its place relative to the window's, rounded to the nearest
-/// pixel; its offset in its surface is rounded up, as a window's is. Popups are cut to the output,
-/// not to the window: a menu may overflow its window.
-pub(crate) fn popup_elements(
-    renderer: &mut GlesRenderer,
-    toplevel: &WlSurface,
-    rect: Rect,
-    alpha: f32,
-    output: &VirtualOutput,
-) -> Vec<WindowElement> {
-    let scale = output.mode.scale().get();
-    let crop =
-        Rectangle::from_size((to_i32(output.mode.width()), to_i32(output.mode.height())).into());
-    let mut elements = Vec::new();
-    for (popup, at) in PopupManager::popups_for_surface(toplevel) {
-        elements.extend(
-            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                renderer,
-                popup.wl_surface(),
-                popup_surface_corner(rect, at, popup.geometry(), output),
-                scale,
-                alpha,
-                Kind::Unspecified,
-            )
-            .into_iter()
-            .filter_map(|element| CropRenderElement::from_element(element, scale, crop))
-            .map(WindowElement::Wayland),
-        );
-    }
-    elements
-}
-
 /// Where on `output`, in its pixels, a popup's surface has its corner: the popup's window geometry,
 /// `geometry` in its surface, is `at` from the corner of its window, whose rectangle is `rect`
-/// ([`popup_elements`]).
+/// (`popup_elements` in `gles.rs`).
 pub(crate) fn popup_surface_corner(
     rect: Rect,
     at: Point<i32, Logical>,
@@ -319,50 +112,89 @@ pub(crate) fn popup_surface_corner(
     corner - offset
 }
 
-/// Draws what changed of `output`'s elements, given front to back, and waits until the drawing
-/// is done. Returns how many rectangles were damaged, or `None` when nothing was.
-pub(crate) fn draw(
-    renderer: &mut GlesRenderer,
-    output: &mut VirtualOutput,
-    elements: &[WindowElement],
-) -> Result<Option<usize>, Error> {
-    let id = output.id.0;
-    let mut target = renderer
-        .bind(&mut output.buffer)
-        .map_err(|e| Error::Renderer(format!("cannot bind output {id}'s buffer: {e}")))?;
-    // One buffer, drawn again each frame: it holds the last frame, one frame old.
-    let age = usize::from(output.drawn_once);
-    let result = output
-        .damage
-        .render_output(renderer, &mut target, age, elements, BACKGROUND)
-        .map_err(|e| Error::Renderer(format!("cannot draw output {id}: {e}")))?;
-    let Some(damage) = result.damage else {
-        return Ok(None);
-    };
-    let damaged = damage.len();
-    // The presentation time depends on when the drawing ends, not when it was sent.
-    if result.sync.wait().is_err() {
-        tracing::warn!(output = id, "waiting for a frame's drawing was interrupted");
-    }
-    output.drawn_once = true;
-    Ok(Some(damaged))
+/// The session's renderer.
+pub(crate) enum SessionRenderer {
+    Gles(Box<GlesRenderer>),
+    Vulkan(Box<yuna_render::Renderer>),
 }
 
-/// The pixels of `region` of `output`'s last frame, as bytes R, G, B, A, row by row from the top.
-pub(crate) fn read_pixels(
-    renderer: &mut GlesRenderer,
-    output: &mut VirtualOutput,
-    region: Rectangle<i32, Physical>,
-) -> Result<Vec<u8>, Error> {
-    let read = |e: GlesError| Error::Renderer(format!("cannot read output {}: {e}", output.id.0));
-    let target = renderer.bind(&mut output.buffer).map_err(read)?;
-    let region: Rectangle<i32, Buffer> = Rectangle::new(
-        (region.loc.x, region.loc.y).into(),
-        (region.size.w, region.size.h).into(),
-    );
-    let mapping = renderer
-        .copy_framebuffer(&target, region, DrmFourcc::Abgr8888)
-        .map_err(read)?;
-    let pixels = renderer.map_texture(&mapping).map_err(read)?.to_vec();
-    Ok(pixels)
+/// What an output is drawn into, by the session's renderer.
+#[derive(Debug)]
+pub(crate) enum Target {
+    Gles(Box<gles::GlesTarget>),
+    Vulkan(Box<vulkan::VulkanTarget>),
+}
+
+impl SessionRenderer {
+    /// Opens the renderer `kind` on `device`, and reads the longest side of an output it draws.
+    pub(crate) fn open(
+        kind: RendererKind,
+        device: &Device,
+    ) -> Result<(SessionRenderer, u32), Error> {
+        match kind {
+            RendererKind::Gles => {
+                let (renderer, longest_side) = gles::open(device)?;
+                Ok((SessionRenderer::Gles(Box::new(renderer)), longest_side))
+            }
+            RendererKind::Vulkan => {
+                let renderer = vulkan::open(device)?;
+                let longest_side = renderer.longest_side();
+                Ok((SessionRenderer::Vulkan(Box::new(renderer)), longest_side))
+            }
+        }
+    }
+
+    /// Makes what an output of `mode` is drawn into. Its first frame is drawn whole.
+    pub(crate) fn target(&mut self, mode: OutputMode) -> Result<Target, Error> {
+        match self {
+            SessionRenderer::Gles(renderer) => {
+                gles::GlesTarget::new(renderer, mode).map(|target| Target::Gles(Box::new(target)))
+            }
+            SessionRenderer::Vulkan(renderer) => vulkan::VulkanTarget::new(renderer, mode)
+                .map(|target| Target::Vulkan(Box::new(target))),
+        }
+    }
+
+    /// The pixels of `region` of `output`'s last frame, as bytes R, G, B, A, row by row from the
+    /// top.
+    pub(crate) fn read_pixels(
+        &mut self,
+        output: &mut VirtualOutput,
+        region: Rectangle<i32, Physical>,
+    ) -> Result<Vec<u8>, Error> {
+        let id = output.id.0;
+        match (self, &mut output.target) {
+            (SessionRenderer::Gles(renderer), Target::Gles(target)) => {
+                gles::read_pixels(renderer, id, target, region)
+            }
+            (SessionRenderer::Vulkan(renderer), Target::Vulkan(target)) => {
+                target.read_pixels(renderer, id, region)
+            }
+            _ => Err(foreign_target(id)),
+        }
+    }
+}
+
+impl Target {
+    /// Whether it holds its output's last frame: `false` before its first, and once it is to be
+    /// drawn whole.
+    pub(crate) fn holds_a_frame(&self) -> bool {
+        match self {
+            Target::Gles(target) => target.holds_a_frame(),
+            Target::Vulkan(target) => target.holds_a_frame(),
+        }
+    }
+
+    /// Has the next frame of its output, now of `mode` and of the same size, drawn whole.
+    pub(crate) fn draw_whole(&mut self, mode: OutputMode) {
+        match self {
+            Target::Gles(target) => target.draw_whole(mode),
+            Target::Vulkan(target) => target.draw_whole(),
+        }
+    }
+}
+
+/// Output `id`'s target was made by another renderer than the session's: a bug of Yuna's.
+pub(crate) fn foreign_target(id: u64) -> Error {
+    Error::Renderer(format!("output {id}'s target is another renderer's"))
 }

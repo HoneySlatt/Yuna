@@ -47,8 +47,8 @@ pub const FRAMES_IN_FLIGHT: u8 = 2;
 
 /// The render lists of one view's pool at most: its frames in flight plus one, ADR-0188's figure.
 /// Since [`Scene::return_list`](crate::Scene::return_list) puts a list home within the call, the
-/// last is never filled today and costs one empty list; it is kept until M2.8c's renderer returns
-/// lists from its own task (ADR-0193).
+/// last is never filled today and costs one empty list; it is kept until a renderer returns lists
+/// from a task of its own (ADR-0193), weighed at M2.8e.
 pub const LISTS_PER_VIEW: usize = FRAMES_IN_FLIGHT as usize + 1;
 
 /// The views of one scene at most. A view past it is refused

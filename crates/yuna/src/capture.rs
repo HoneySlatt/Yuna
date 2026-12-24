@@ -14,7 +14,7 @@
 //! made from them by [`CapturedFrame::image`], which an encoder runs on a thread of its own, so
 //! that no frame waits for it.
 //!
-//! The only part that reads pixels from the renderer is `render::read_pixels`.
+//! The only part that reads pixels from the renderer is `SessionRenderer::read_pixels`.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -610,7 +610,7 @@ impl State {
     fn copy(&mut self, index: usize, destinations: Vec<Destination>, presented: RefreshAt) {
         let output = &self.outputs[index];
         let presented_at = presented.at;
-        if !output.drawn_once {
+        if !output.target.holds_a_frame() {
             for destination in destinations {
                 fail(
                     &mut self.captured,
@@ -637,12 +637,10 @@ impl State {
                         .agent_area(index, target, size)
                         .and_then(|(area, window)| {
                             let began = Instant::now();
-                            let pixels = crate::render::read_pixels(
-                                &mut self.renderer,
-                                &mut self.outputs[index],
-                                area.read,
-                            )
-                            .map_err(|e| e.to_string())?;
+                            let pixels = self
+                                .renderer
+                                .read_pixels(&mut self.outputs[index], area.read)
+                                .map_err(|e| e.to_string())?;
                             log_copy(id, area.read, began);
                             Ok(CapturedFrame {
                                 mapping: area.mapping,
@@ -716,7 +714,9 @@ impl State {
             return found;
         }
         let began = Instant::now();
-        let read = crate::render::read_pixels(&mut self.renderer, &mut self.outputs[index], area)
+        let read = self
+            .renderer
+            .read_pixels(&mut self.outputs[index], area)
             .map_err(|e| e.to_string());
         log_copy(self.outputs[index].id, area, began);
         reads.push((area, read));

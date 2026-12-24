@@ -36,7 +36,9 @@ yuna-layout = { path = "../yuna-layout" }
 yuna-motion = { path = "../yuna-motion" }
 # The programs Yuna starts, what it reads of a process, and random bytes (ADR-0175).
 yuna-process = { path = "../yuna-process" }
-# The retained scene, fed beside the GLES renderer (ADR-0205).
+# The Vulkan renderer, behind a switch until M2.9 (ADR-0208).
+yuna-render = { path = "../yuna-render" }
+# The retained scene, which Vulkan draws, fed beside the GLES renderer in the tests (ADR-0205).
 yuna-scene = { path = "../yuna-scene" }
 yuna-types = { path = "../yuna-types" }
 

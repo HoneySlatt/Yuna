@@ -9,8 +9,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use smithay::backend::renderer::damage::OutputDamageTracker;
-use smithay::backend::renderer::gles::GlesRenderbuffer;
 use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::utils::Transform;
@@ -30,6 +28,7 @@ use crate::colour::Record;
 use crate::command::refusal;
 use crate::compositor::OutputDescription;
 use crate::frames::{Drawings, FailedDrawings};
+use crate::render::Target;
 use crate::state::State;
 use crate::vrr::Panel;
 use yuna_colour::description::{Monitor, PG32UCDM, sdr_description};
@@ -265,12 +264,8 @@ pub(crate) struct VirtualOutput {
     pub mode: OutputMode,
     /// Its place in the layout's logical coordinates.
     pub rect: Rect,
-    /// What it is drawn into: `Abgr8888` at its physical size, its format its own, so that an
-    /// output can later be HDR (ADR-0022).
-    pub buffer: GlesRenderbuffer,
-    pub damage: OutputDamageTracker,
-    /// Whether `buffer` holds the last frame drawn, so that only damage needs drawing.
-    pub drawn_once: bool,
+    /// What it is drawn into, at its physical size, by the session's renderer.
+    pub target: Target,
     /// How many frames were drawn on it: a capture session's later frame waits for new content
     /// only while this is what it was at the session's last frame.
     pub drawn_frames: u64,
@@ -366,7 +361,7 @@ impl VirtualOutput {
 impl State {
     /// Creates a virtual output of `seat` to the right of every output, and arms its first
     /// frame. Refused, with nothing created and no id spent, for a seat that does not exist, a
-    /// side beyond the renderer's `GL_MAX_RENDERBUFFER_SIZE`, past [`MAX_OUTPUTS`], for a buffer
+    /// side beyond the longest the renderer draws, past [`MAX_OUTPUTS`], for a buffer
     /// the renderer cannot make, and for a mode the layout refuses.
     pub(crate) fn add_output(
         &mut self,
@@ -380,8 +375,7 @@ impl State {
             return Err(Refusal::TooManyOutputs(MAX_OUTPUTS));
         }
         self.check_renderer_limit(mode)?;
-        let buffer = crate::render::create_buffer(&mut self.renderer, mode.width(), mode.height())
-            .map_err(renderer_failed)?;
+        let target = self.renderer.target(mode).map_err(renderer_failed)?;
         let id = self.next_output_id();
         let right_edge = self
             .outputs
@@ -427,7 +421,6 @@ impl State {
             .create_global_with_filter::<State, _>(&self.display_handle, move |client| {
                 crate::seats::belongs_to(client, seat)
             });
-        let damage = OutputDamageTracker::from_output(&output);
         let colour = self.colour.record(
             mode.hdr()
                 .map_or_else(sdr_description, |monitor| monitor.hdr_description()),
@@ -449,9 +442,7 @@ impl State {
             global,
             mode,
             rect,
-            buffer,
-            damage,
-            drawn_once: false,
+            target,
             drawn_frames: 0,
             colour,
             timing,
@@ -496,7 +487,7 @@ impl State {
 }
 
 impl State {
-    /// Refuses a mode wider or taller than the renderer's `GL_MAX_RENDERBUFFER_SIZE`.
+    /// Refuses a mode wider or taller than the longest the renderer draws.
     fn check_renderer_limit(&self, mode: OutputMode) -> Result<(), Refusal> {
         let limit = self.max_output_side;
         if mode.width() > limit || mode.height() > limit {
@@ -518,8 +509,8 @@ impl State {
     ///
     /// - the layout places its windows again, and moves its seat's outputs on its right with
     ///   its right edge;
-    /// - a new size gets a new buffer; a new size or scale a new damage tracker, so that its
-    ///   next frame is drawn whole, and captures wait for it;
+    /// - a new size gets a new image to be drawn into; after a new size or scale, its next frame is
+    ///   drawn whole, and captures wait for it;
     /// - a new rate or VRR range starts its refresh boundaries, or its VRR panel, again, at the
     ///   change or at the refresh already promised a frame if that is later; the first refresh
     ///   after takes the number the old timing's next would have had;
@@ -551,11 +542,8 @@ impl State {
         let retimed = (mode.refresh_millihertz(), mode.vrr_min_millihertz())
             != (old.refresh_millihertz(), old.vrr_min_millihertz());
         // Made before anything changes: a renderer that cannot make it refuses the change.
-        let buffer = if resized {
-            Some(
-                crate::render::create_buffer(&mut self.renderer, mode.width(), mode.height())
-                    .map_err(renderer_failed)?,
-            )
+        let target = if resized {
+            Some(self.renderer.target(mode).map_err(renderer_failed)?)
         } else {
             None
         };
@@ -573,8 +561,10 @@ impl State {
         });
         let output = &mut self.outputs[index];
         output.mode = mode;
-        if let Some(buffer) = buffer {
-            output.buffer = buffer;
+        if let Some(target) = target {
+            output.target = target;
+        } else if rescaled {
+            output.target.draw_whole(mode);
         }
         if retimed {
             // The new timing begins at the change, or at the refresh already promised a frame
@@ -608,10 +598,6 @@ impl State {
             rescaled.then_some(Scale::Fractional(mode.scale().get())),
             None,
         );
-        if resized || rescaled {
-            output.damage = OutputDamageTracker::from_output(&output.output);
-            output.drawn_once = false;
-        }
         self.move_outputs_to_their_places();
         if rescaled {
             self.tell_scale_of(id);

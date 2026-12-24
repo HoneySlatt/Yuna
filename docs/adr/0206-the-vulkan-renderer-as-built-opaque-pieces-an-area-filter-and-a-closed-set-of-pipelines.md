@@ -1,6 +1,6 @@
 # 0206. The Vulkan renderer as built: opaque pieces, an area filter and a closed set of pipelines
 
-- Status: Accepted
+- Status: Accepted; superseded in part by 0208 (whose generations are unique)
 - Date: 2026-12-24
 
 ## Context

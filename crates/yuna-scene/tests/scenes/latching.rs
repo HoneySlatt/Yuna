@@ -8,9 +8,7 @@ use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use yuna_scene::{Axis, Damage, Effects, Latch, NodeId};
 use yuna_types::{FrameId, Point, Rect, Size};
 
-use crate::common::{
-    self, Stage, colour, give_back, latch, latch_and_return, latch_unchanged,
-};
+use crate::common::{self, Stage, colour, give_back, latch, latch_and_return, latch_unchanged};
 
 #[test]
 fn nothing_changed_returns_unchanged_without_walking() {
@@ -107,10 +105,7 @@ fn a_view_to_be_drawn_whole_while_its_list_is_out_waits_for_it() {
 fn no_view_is_drawn_whole_once_removed() {
     let mut stage = Stage::new();
     let view = stage.view(20, 20, 120);
-    stage
-        .scene
-        .remove_view(view)
-        .expect("the view is there");
+    stage.scene.remove_view(view).expect("the view is there");
     assert!(stage.scene.draw_whole(view).is_err());
 }
 

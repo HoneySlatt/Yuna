@@ -289,6 +289,7 @@ impl Driver {
     fn start(options: &Options) -> Result<Driver, String> {
         let compositor = Compositor::new(Config {
             outputs: vec![options.mode],
+            renderer: yuna::RendererKind::Gles,
             device: if options.gpu {
                 Device::Gpu(None)
             } else {

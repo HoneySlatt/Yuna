@@ -5,8 +5,9 @@
 //!
 //! 1. every element Smithay drew has its entry, in the same order, at the same pixels, showing the
 //!    same part of its buffer, turned the same way, at the same opacity, as opaque, and no entry is
-//!    left over; each entry names the buffer its surface holds, at its size, by a name no other
-//!    buffer has, and its content's generation grows with each change; where the scene found
+//!    left over; each entry names what its surface holds, at its size: Yuna's copy of its shared
+//!    memory by a name no other surface has, a dmabuf by a name no other buffer has; and its
+//!    content's generation grows with each change; where the scene found
 //!    nothing changed, what shows of Smithay's elements is what showed at the last frame;
 //! 2. every pixel that changed since the output's last frame lies in the list's damage;
 //! 3. a frame in which Smithay found nothing to draw gives no list, but where nodes went, slid off
@@ -42,10 +43,10 @@
 use std::collections::HashMap;
 
 use smithay::backend::renderer::element::{Element, Id};
-use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::{CommitCounter, with_renderer_surface_state};
 use smithay::backend::renderer::{buffer_dimensions, buffer_has_alpha};
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle};
+use smithay::wayland::dmabuf::get_dmabuf;
 use wayland_server::Resource;
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
@@ -56,7 +57,8 @@ use super::read::onto_surface;
 use super::tree::OutputTree;
 use crate::Error;
 use crate::output::{VirtualOutput, to_i32};
-use crate::render::{self, WindowElement};
+use crate::render::SessionRenderer;
+use crate::render::gles::WindowElement;
 
 /// How far apart the same part of a buffer may be, in its pixels: the two paths divide in a
 /// different order.
@@ -149,7 +151,7 @@ impl FrameCheck {
     /// to back, and `drawing`, what drawing them on `output` gave.
     pub(super) fn check(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SessionRenderer,
         output: &mut VirtualOutput,
         checked: &Checked,
         latch: &Latch,
@@ -241,14 +243,14 @@ impl FrameCheck {
     /// damage, none when the scene found nothing changed.
     fn check_pixels(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SessionRenderer,
         output: &mut VirtualOutput,
         list: Option<&RenderList>,
     ) {
         let whole = Rectangle::from_size(
             (to_i32(output.mode.width()), to_i32(output.mode.height())).into(),
         );
-        let bytes = match render::read_pixels(renderer, output, whole) {
+        let bytes = match renderer.read_pixels(output, whole) {
             Ok(bytes) => bytes,
             Err(error) => panic!("output {}'s frame cannot be read: {error}", output.id.0),
         };
@@ -395,17 +397,18 @@ fn check_places(
 /// The buffers and generations the lists named, and the clients' objects they stand for.
 #[derive(Debug, Default)]
 struct Contents {
-    /// Each buffer's name, and the buffer each name was given to.
+    /// The name of each dmabuf.
     names: HashMap<ObjectId, BufferId>,
-    buffers: HashMap<BufferId, ObjectId>,
+    /// What each name was given to: a dmabuf, or the surface whose shared memory Yuna copies.
+    named: HashMap<BufferId, ObjectId>,
     /// What each surface held when a list last drew it: its buffer, Smithay's count of its
     /// changes, and the generation the list gave.
     surfaces: HashMap<ObjectId, (ObjectId, CommitCounter, u64)>,
 }
 
 impl Contents {
-    /// Checks that `entry` draws the buffer `surface` holds, by a name that is its own, at a
-    /// generation that grew if its content changed since a list last drew it.
+    /// Checks that `entry` draws the buffer `surface` holds, by a name that is its own, or the
+    /// surface's for shared memory, at a generation that grew if its content changed since a list last drew it.
     fn check(&mut self, entry: &Entry, surface: &WlSurface) {
         let Content::Buffer {
             buffer: name,
@@ -419,23 +422,30 @@ impl Contents {
         let held = with_renderer_surface_state(surface, |data| {
             let buffer = data.buffer()?;
             let size = buffer_dimensions(buffer)?;
-            Some((buffer.id(), buffer.is_alive(), size, data.current_commit()))
+            Some((buffer.clone(), size, data.current_commit()))
         });
-        let Some((buffer, is_alive, held_size, commit)) = held.flatten() else {
+        let Some((held, held_size, commit)) = held.flatten() else {
             panic!("{surface:?} holds no buffer, and the scene draws one: {entry:?}");
         };
+        let buffer = held.id();
         assert_eq!(
             (to_i32(size.width), to_i32(size.height)),
             (held_size.w, held_size.h),
             "the size of {buffer:?}, which {surface:?} holds"
         );
-        let first = self.buffers.entry(name).or_insert_with(|| buffer.clone());
+        let is_dmabuf = get_dmabuf(&held).is_ok();
+        let object = if is_dmabuf {
+            buffer.clone()
+        } else {
+            surface.id()
+        };
+        let first = self.named.entry(name).or_insert_with(|| object.clone());
         assert_eq!(
-            *first, buffer,
-            "{name:?} draws the first for {surface:?}, which holds the second"
+            *first, object,
+            "{name:?} names the first, and is drawn for {surface:?}, which holds {buffer:?}"
         );
         // One destroyed and still shown has lost its name: another surface gives it a new one.
-        if is_alive {
+        if is_dmabuf && held.is_alive() {
             let known = *self.names.entry(buffer.clone()).or_insert(name);
             assert_eq!(known, name, "{buffer:?} changed its name");
         }

@@ -12,7 +12,6 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use smithay::backend::renderer::Renderer;
-use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::desktop::PopupManager;
 use smithay::input::pointer::CursorImageStatus;
@@ -21,8 +20,9 @@ use smithay::utils::ClockSource;
 use smithay::utils::Monotonic;
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
-    CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, TraversalAction,
-    add_pre_commit_hook, get_parent, get_role, is_sync_subsurface, with_surface_tree_downward,
+    BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+    TraversalAction, add_pre_commit_hook, get_parent, get_role, is_sync_subsurface,
+    with_surface_tree_downward,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{DmabufState, get_dmabuf};
@@ -50,7 +50,7 @@ use crate::capture::{CaptureTicket, CapturedFrame, FailedCopies, PendingCapture}
 use crate::clock::{Clock, ClockMode};
 use crate::compositor::Counters;
 use crate::output::{OutputMode, VirtualOutput};
-use crate::render::Device;
+use crate::render::{Device, RendererKind, SessionRenderer};
 use crate::screencopy::ScreencopyState;
 use crate::seats::{SeatData, seat_id};
 use crate::selection::Selections;
@@ -88,8 +88,8 @@ pub(crate) struct State {
     pub display_handle: DisplayHandle,
     pub clock: Clock,
     pub layout: Layout,
-    pub renderer: GlesRenderer,
-    /// `GL_MAX_RENDERBUFFER_SIZE`: the largest side an output may have.
+    pub renderer: SessionRenderer,
+    /// The largest side an output may have: the longest the renderer draws.
     pub max_output_side: u32,
     pub outputs: Vec<VirtualOutput>,
     next_output_id: u64,
@@ -211,23 +211,23 @@ pub(crate) struct State {
     pub xwayland_notes: Vec<crate::xwayland::Note>,
     /// Every Xwayland's X11 windows, and the commands for their managers (`xwayland/windows.rs`).
     pub x11: crate::xwayland::X11Windows,
-    /// The scene fed beside the GLES renderer and checked against it, in the tests alone
-    /// ([`Config::check_scene`](crate::Config::check_scene)).
+    /// The scene: what the Vulkan renderer draws; beside GLES, fed and checked against it in the
+    /// tests alone ([`Config::check_scene`](crate::Config::check_scene)).
     pub scene_feed: Option<crate::scene::SceneFeed>,
 }
 
 impl State {
     /// The state of a compositor whose owner's seat announces a `wl_seat` when
-    /// `announce_owner_seat`, and whose layout's changes move as `animations` says.
+    /// `announce_owner_seat`, drawn by `renderer` on `device`, and whose layout's changes move as `animations` says.
     pub(crate) fn new(
         display_handle: DisplayHandle,
         clock_mode: ClockMode,
-        device: Device,
+        (renderer, device): (RendererKind, &Device),
         announce_owner_seat: bool,
         animations: Settings,
     ) -> Result<State, Error> {
         let dh = &display_handle;
-        let (renderer, max_output_side) = crate::render::open_renderer(&device)?;
+        let (renderer, max_output_side) = SessionRenderer::open(renderer, device)?;
         let mut layout = Layout::new(yuna_layout::Options::default())
             .map_err(|e| Error::Layout(refusal(e).to_string()))?;
         layout
@@ -236,7 +236,7 @@ impl State {
         let mut seat_state = SeatState::new();
         let owner = SeatData::owner(&mut seat_state, dh, announce_owner_seat)?;
         let mut dmabuf_state = DmabufState::new();
-        let dmabuf_offer = crate::dmabuf::create_global(dh, &mut dmabuf_state, &renderer, &device);
+        let dmabuf_offer = crate::dmabuf::create_global(dh, &mut dmabuf_state, &renderer, device);
         let clock = Clock::new(clock_mode);
         let mut rest = crate::rest::RestAudit::new(clock.now());
         rest.add_seat(OWNER_SEAT);
@@ -357,10 +357,20 @@ impl State {
     /// without drawing. A frame frees them too, but nothing draws for a hidden window that closes,
     /// and its textures would stay in memory at rest.
     pub(crate) fn release_textures(&mut self) {
-        if std::mem::take(&mut self.surfaces_gone)
-            && let Err(error) = self.renderer.cleanup_texture_cache()
-        {
-            tracing::warn!(%error, "the textures of closed windows could not be freed");
+        if !std::mem::take(&mut self.surfaces_gone) {
+            return;
+        }
+        match &mut self.renderer {
+            SessionRenderer::Gles(renderer) => {
+                if let Err(error) = renderer.cleanup_texture_cache() {
+                    tracing::warn!(%error, "the textures of closed windows could not be freed");
+                }
+            }
+            SessionRenderer::Vulkan(renderer) => {
+                if let Some(feed) = &mut self.scene_feed {
+                    feed.release_textures(renderer);
+                }
+            }
         }
     }
 }
@@ -528,13 +538,16 @@ impl CompositorHandler for State {
                 surface,
                 (),
                 |_, _, _| TraversalAction::DoChildren(()),
-                |_, states, _| {
-                    content |= states
-                        .cached_state
-                        .get::<SurfaceAttributes>()
-                        .current()
-                        .buffer
-                        .is_some();
+                |surface, states, _| {
+                    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                    let assigned = &attributes.current().buffer;
+                    content |= assigned.is_some();
+                    if matches!(assigned, Some(BufferAssignment::Removed))
+                        && let Some(feed) = &mut self.scene_feed
+                    {
+                        feed.surface_emptied(surface);
+                        self.surfaces_gone = true;
+                    }
                 },
                 |_, _, _| true,
             );

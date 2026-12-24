@@ -1079,7 +1079,7 @@ lore.kernel.org (refused; the DRM pulls read as merge commits in Linus's tree), 
   due 2027-01-13. `VK_EXT_present_timing` on Wayland, in Mesa since 26.2.0, reads
   `wp_presentation` and `commit-timing` on `CLOCK_MONOTONIC`, as ADR-0118's clock. *Nothing.*
 - Vulkan 1.4.369 to 1.4.371; `VK_EXT_external_semaphore_drm_syncobj` (1.4.370) imports and
-  exports timeline semaphores as DRM syncobjs, not yet in Mesa. *Read at M2.8c's design.*
+  exports timeline semaphores as DRM syncobjs, not yet in Mesa. *Read at M2.8d's design.*
 - Hardware: no AMD or Intel GPU that changes Yuna's tiers; no VESA or HDMI Forum publication.
   *Nothing.*
 

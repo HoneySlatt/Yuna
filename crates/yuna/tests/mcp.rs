@@ -19,6 +19,8 @@ mod application_environment;
 mod folders;
 #[path = "common/namespaces.rs"]
 mod namespaces;
+#[path = "common/renderer.rs"]
+mod renderer;
 #[path = "common/tool_result.rs"]
 mod tool_result;
 
@@ -37,6 +39,7 @@ use namespaces::{REQUIRE_NAMESPACES, unshare_works};
 
 use application_environment::{application_environment, shell_variable};
 use folders::fresh_folder;
+use renderer::draw_with_test_renderer;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use yuna_bench::procfs::Proc;
@@ -177,8 +180,9 @@ impl Yuna {
                 .create(folder.join(inner))
                 .expect("a runtime folder and a temporary one");
         }
+        command.args(["mcp", "--output", "1920x1080@60,1"]);
+        draw_with_test_renderer(&mut command);
         let mut child = command
-            .args(["mcp", "--output", "1920x1080@60,1"])
             .args(options)
             .process_group(0)
             .env("XDG_RUNTIME_DIR", folder.join("runtime"))

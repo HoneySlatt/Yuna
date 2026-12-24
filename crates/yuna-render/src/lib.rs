@@ -2,13 +2,14 @@
 //! ([`yuna_scene::RenderList`]) into images, and reads them back
 //! ([ADR-0106](../../../docs/adr/0106-vulkan-alone-and-uwui-hosted-for-what-yuna-draws.md),
 //! [ADR-0134](../../../docs/adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md),
-//! [ADR-0206](../../../docs/adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)).
+//! [ADR-0206](../../../docs/adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md),
+//! [ADR-0208](../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)).
 //!
 //! This crate is level 2 of the crate map
 //! ([ADR-0159](../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)):
 //! it owns `ash`, Vulkan's binding, and no type of it crosses this interface
 //! ([ADR-0203](../../../docs/adr/0203-the-vulkan-binding-ash.md)). It knows no Wayland object, no
-//! compositor and no display: nothing in Yuna draws with it yet.
+//! compositor and no display. Yuna draws with it when asked, `--renderer=vulkan`.
 //!
 //! # The parts
 //!
@@ -65,12 +66,12 @@
 //! - A buffer's name is never used again for another, and [`Renderer::forget`] is called once its
 //!   client destroyed the buffer *and* the scene released its last use: until then it still shows.
 //! - A [`Frame`] is asked about to the renderer that drew it, no other.
-//! - **No two contents share a generation**, across surfaces too: a texture is found by its buffer
-//!   and tells by the generation alone whether it is up to date.
+//! - **No two contents of one buffer's name share a generation**: a texture is found by the name and
+//!   tells by the generation alone whether it is up to date.
 //! - A list goes back to its scene only once its frame is done, or the device lost, which reads
 //!   nothing more.
-//! - An image being shown is not known here: nothing keeps `draw` from taking it again
-//!   (M2.8c shows them).
+//! - An image being shown is not known here: nothing keeps `draw` from taking it again. Yuna shows
+//!   none before Stage 2b.
 //!
 //! # When something fails
 //!
@@ -97,8 +98,7 @@
 //!
 //! # What it does not do yet
 //!
-//! It copies clients' memory alone, no dma-buf, and shows nothing: both come when Yuna draws with
-//! it (M2.8c). Float images, display profiles, colour descriptions and encodings other than gamma
+//! It copies clients' memory alone, no dma-buf (M2.8d), and shows nothing (Stage 2b). Float images, display profiles, colour descriptions and encodings other than gamma
 //! 2.2 are Stage 5's: a view that asks for one is refused ([`RenderError::Unsupported`]); an
 //! entry's colour description is not read. A list that names an image to copy is drawn all the same.
 //!

@@ -112,7 +112,8 @@ tracing-subscriber = { owner = "yuna" }
 "crates/yuna/src/dmabuf.rs" = { count = 2 }
 "crates/yuna/src/fatal.rs" = { count = 2 }
 "crates/yuna/src/input.rs" = { count = 1 }
-"crates/yuna/src/render.rs" = { count = 3 }
+"crates/yuna/src/render/gles.rs" = { count = 3 }
+"crates/yuna/src/scene/copies.rs" = { count = 1 }
 "crates/yuna/src/screencopy.rs" = { count = 1 }
 "crates/yuna/tests/command_line.rs" = { count = 1 }
 "crates/yuna/tests/common/dies_with_test.rs" = { count = 1 }
@@ -147,7 +148,7 @@ STATE_THREAD = { kind = "fatal-or-signal", reason = "the panic hook runs on any 
 MADE_DEVICE = { kind = "fatal-or-signal", reason = "the device of the homes' folder this process made, for the fatal path, which has no `Homes` and must remove that folder alone" }
 MADE_INODE = { kind = "fatal-or-signal", reason = "the inode of the homes' folder this process made, for the fatal path, which has no `Homes` and must remove that folder alone" }
 
-[globals."crates/yuna/src/render.rs"]
+[globals."crates/yuna/src/render/gles.rs"]
 OPENED_DISPLAYS = { kind = "library", until = "M2.9", reason = "Smithay terminates a device's shared EGL display when its last `EGLDisplay` drops, racing a renderer another thread starts: each display stays open until the process ends" }
 
 [globals."crates/yuna/src/state.rs"]
@@ -186,9 +187,12 @@ files = [
     "crates/yuna/src/output.rs",
     "crates/yuna/src/popups.rs",
     "crates/yuna/src/render.rs",
+    "crates/yuna/src/render/gles.rs",
+    "crates/yuna/src/render/vulkan.rs",
     "crates/yuna/src/render/x11_surface.rs",
     "crates/yuna/src/scale.rs",
     "crates/yuna/src/scene/check.rs",
+    "crates/yuna/src/scene/copies.rs",
     "crates/yuna/src/scene/read.rs",
     "crates/yuna/src/screencopy.rs",
     "crates/yuna/src/seats.rs",

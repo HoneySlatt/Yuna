@@ -12,6 +12,8 @@
     reason = "a test's threads are not Yuna's tasks (ADR-0152)"
 )]
 
+#[path = "../common/renderer.rs"]
+mod renderer;
 #[path = "../common/tool_result.rs"]
 mod tool_result;
 
@@ -79,6 +81,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use client::{Client, Feedback, Kind, Mode, State};
+use renderer::test_renderer;
 use yuna::{ClockMode, Compositor, Config, Counters, Error, OWNER_SEAT, OutputMode};
 use yuna_ipc::{Caller, Command};
 use yuna_types::{OutputId, PixelRect, Tiling, WindowId};
@@ -133,10 +136,11 @@ pub(crate) fn in_its_own_process(story: &str, variables: &[(&str, &str)]) -> boo
     false
 }
 
-/// The configuration the stories start from: the default one, each frame checked against Yuna's
-/// scene (ADR-0205).
+/// The configuration the stories start from: the default one, drawn by the tests' renderer, and with GLES
+/// each frame checked against Yuna's scene (ADR-0205).
 fn checked() -> Config {
     Config {
+        renderer: test_renderer(),
         check_scene: true,
         ..Config::default()
     }

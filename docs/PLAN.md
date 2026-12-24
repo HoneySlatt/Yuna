@@ -22,9 +22,10 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   GPU's level `high`, its GPU figures at `auto` ranking nothing ([debt](debt.md)); then an ADR with
   the budgets' new figures, in place of ADR-0077's. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
-- **M2.7c**, **M2.8a**, **M2.8a2** and **M2.8b** done on 2026-12-24 (ADR-0202 to ADR-0206); M2.8
-  split, then M2.8c split in three (M2.8c to M2.8e). Waiting for the owner: M2.8b's frame timed on the laptop
-  ([owner runs](owner-runs.md)). Next: **M2.8c**.
+- **M2.7c**, **M2.8a**, **M2.8a2**, **M2.8b** and **M2.8c** done on 2026-12-24 (ADR-0202 to
+  ADR-0208). Waiting for the owner: M2.8b's frame timed on the laptop
+  ([owner runs](owner-runs.md)); the look of windows drawn smaller through Vulkan (ADR-0208).
+  Next: **M2.8d**.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -103,9 +104,10 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   [measurements](measurements.md)). *Done when* ADR-0133's pixel test and
   [ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)'s ramp test
   pass on lavapipe, and an `A2B10G10R10` composition is timed per tier.
-- **M2.8c The renderer in Yuna, behind a switch**, GLES the default. The program feeds the scene;
-  clients' shared memory drawn, its damaged regions alone uploaded; captures. *Done when* every
-  headless test passes on both renderers, those of GPU buffers set apart.
+- **M2.8c The renderer in Yuna, behind a switch.** Done: `--renderer=vulkan`, GLES the default;
+  clients' shared memory drawn, its damaged regions alone uploaded; captures
+  ([ADR-0208](adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)).
+  *Done when* every headless test passes on both renderers, those of GPU buffers set apart.
 - **M2.8d The GPU's buffers.** dmabufs imported, clients' drawing waited for, each buffer's device
   named, `--gpu` with Vulkan. *Done when* an agent's script finds RADV and lavapipe alike, nothing
   deduced from the GPU's maker
@@ -157,7 +159,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8b, M2.18a to M2.18d done |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8c, M2.18a to M2.18d done |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

@@ -104,6 +104,7 @@ fn spawn(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(File::create(folder.join("yuna.log")).expect("Yuna's log"));
+    crate::renderer::draw_with_test_renderer(&mut command);
     dies_with_test(&mut command);
     let mut child = command.spawn().expect("the yuna binary runs");
     // Read on a thread of its own, so that a Yuna that never prints fails the story in time.

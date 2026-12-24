@@ -77,6 +77,8 @@ mod capture_image;
 mod dies_with_test;
 #[path = "common/mcp_client.rs"]
 mod mcp_client;
+#[path = "common/renderer.rs"]
+mod renderer;
 #[path = "common/rest.rs"]
 mod rest;
 #[path = "common/tool_result.rs"]
@@ -105,6 +107,7 @@ use base64::decode_base64;
 use capture_image::Image;
 use dies_with_test::dies_with_test;
 use mcp_client::McpClient;
+use renderer::draw_with_test_renderer;
 use rest::{Activity, Counters};
 use serde_json::{Value, json};
 use x11rb::connection::Connection;
@@ -1603,6 +1606,7 @@ impl Yuna {
             .stdin(input)
             .stdout(Stdio::piped())
             .stderr(File::create(&log).expect("Yuna's log"));
+        draw_with_test_renderer(&mut command);
         dies_with_test(&mut command);
         let child = command.spawn().expect("the yuna binary runs");
         Yuna {

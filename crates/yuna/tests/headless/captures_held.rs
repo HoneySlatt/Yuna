@@ -2,7 +2,7 @@
 //! ([ADR-0139](../../../../docs/adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)): each
 //! scene (`captures_held/scenes.rs`) is captured by a client of its seat through
 //! `ext-image-copy-capture-v1`, and its pixels read from that client's own `wl_shm` buffer, which
-//! Yuna fills from its readback (`render::read_pixels`, then `screencopy::copy_into_shm`). An X11
+//! Yuna fills from its readback (`SessionRenderer::read_pixels`, then `screencopy::copy_into_shm`). An X11
 //! window's scene, on an agent's seat, captures its output itself, as an agent does, from the
 //! same readback. The image is compared with a PNG held in `crates/yuna/tests/captures/`, class
 //! by class (`captures_held/compare.rs`), so that a new scene or renderer must draw what today's
@@ -14,6 +14,9 @@
 //! and a regression as one it did not. The image captured and a difference image go to a
 //! temporary folder the failure names. A deliberate change rewrites the held images with
 //! `YUNA_WRITE_CAPTURES=1`.
+//!
+//! The Vulkan renderer is held to the same images, but for the scenes it draws otherwise on
+//! purpose, whose images are in `captures/vulkan/`.
 
 mod compare;
 mod scenes;
@@ -23,9 +26,10 @@ use std::time::Instant;
 
 use compare::{Differences, Image, Region};
 use scenes::{Captured, Scene};
-use yuna::OWNER_SEAT;
+use yuna::{OWNER_SEAT, RendererKind};
 
 use crate::capture_client::{CaptureClient, Format};
+use crate::renderer::test_renderer;
 use crate::run_armed_deadlines;
 
 /// Captures `scene`'s output as a client of its seat does, into a `wl_shm` buffer of ARGB8888,
@@ -81,7 +85,7 @@ fn assert_captured_held(name: &str, build: impl FnOnce() -> Captured) {
 fn compare_with_held(name: &str, started: Instant, image: &Image, regions: &[Region]) {
     let path = held_path(name);
     if std::env::var_os("YUNA_WRITE_CAPTURES").is_some() {
-        image.write_png(&path);
+        write_held(name, image, regions);
         return;
     }
     let held = Image::read_png(&path).unwrap_or_else(|| {
@@ -125,11 +129,50 @@ fn compare_with_held(name: &str, started: Instant, image: &Image, regions: &[Reg
     );
 }
 
-/// The held image of scene `name`.
+/// The held image of scene `name`: with Vulkan, its own where it draws the scene otherwise than
+/// GLES, by the area filter (ADR-0206).
 fn held_path(name: &str) -> PathBuf {
+    let own = vulkans_own(name);
+    if test_renderer() == RendererKind::Vulkan && own.exists() {
+        own
+    } else {
+        shared(name)
+    }
+}
+
+/// The held image of scene `name` that GLES draws, and Vulkan too unless it has its own.
+fn shared(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/captures")
         .join(format!("{name}.png"))
+}
+
+/// Where Vulkan's own image of scene `name` is held.
+fn vulkans_own(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/captures/vulkan")
+        .join(format!("{name}.png"))
+}
+
+/// Holds `image` for scene `name`: GLES's as the shared one, Vulkan's as its own, and only where
+/// it differs from the shared one beyond a class's tolerance.
+fn write_held(name: &str, image: &Image, regions: &[Region]) {
+    if test_renderer() == RendererKind::Gles {
+        image.write_png(&shared(name));
+        return;
+    }
+    let same = Image::read_png(&shared(name)).is_some_and(|shared| {
+        (shared.width, shared.height) == (image.width, image.height)
+            && Differences::of(&shared, image, regions).hold()
+    });
+    let own = vulkans_own(name);
+    if !same {
+        let folder = own.parent().expect("a folder of images");
+        std::fs::create_dir_all(folder).expect("the folder of Vulkan's own images");
+        image.write_png(&own);
+    } else if own.exists() {
+        std::fs::remove_file(&own).expect("an image no longer Vulkan's own is removed");
+    }
 }
 
 /// Writes scene `name`'s capture, and its difference image if any, to a temporary folder of

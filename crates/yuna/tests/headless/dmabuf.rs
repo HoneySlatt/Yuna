@@ -400,6 +400,9 @@ fn a_dmabuf_in_a_file_sealed_against_shrinking_is_drawn() {
             Some(&millis(boundary(start, k) - LEAD))
         );
         assert_all_green(&mut compositor, window_pixels);
+    } else {
+        // The output's first frame, without a window.
+        advance_to(&mut compositor, &mut client, boundary(start, 1));
     }
 
     assert_rests(&mut compositor);

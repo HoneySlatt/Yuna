@@ -96,7 +96,6 @@ use crate::command::refusal;
 use crate::frame_record::{FrameOutcome, FrameRecord};
 use crate::output::{RefreshAt, VirtualOutput};
 use crate::popups::window_surface_trees;
-use crate::render;
 use crate::rest::{Causes, DrawCause, Source, Wake};
 use crate::seats::seat_of_surface;
 use crate::shell::Told;
@@ -643,80 +642,9 @@ impl State {
     /// Draws output `index`, which shows `shown` and the X11 menus `menus`, if anything on it is
     /// damaged.
     fn draw(&mut self, index: usize, shown: &[Drawn], menus: &ShownMenus) -> Drawing {
-        // From here, so that a frame's time includes the import of its clients' buffers, which
-        // Smithay does while it builds their elements: a `wl_shm` buffer is copied then.
+        // From here, so that a frame's time includes the copy or import of its clients' buffers.
         let started = Instant::now();
-        let output = &self.outputs[index];
-        let mut elements = Vec::new();
-        // Menus over no window are over every window.
-        for lone in &menus.lone {
-            elements.extend(render::x11_menu_element(
-                &mut self.renderer,
-                &lone.surface,
-                lone.corner,
-                lone.x11_scale,
-                1.0,
-                output,
-            ));
-        }
-        // The motion gives windows bottom to top; the renderer takes them front to back.
-        for drawn in shown.iter().rev() {
-            let Some(toplevel) = self
-                .windows
-                .get(&drawn.window)
-                .and_then(|id| self.toplevels.get(id))
-            else {
-                continue;
-            };
-            // Within 0 and 1 already; a renderer's alpha is an `f32`.
-            let alpha = drawn.alpha as f32;
-            if let Some(x11) = toplevel.x11() {
-                let geometry_offset = self.x11.geometry_offset(x11);
-                // A window's menus are in front of it, behind the windows over it, and go with
-                // it, as popups do.
-                let corner =
-                    render::x11_surface_corner(geometry_offset, drawn.rect, x11.scale, output);
-                for menu in menus.with(drawn.window) {
-                    elements.extend(render::x11_menu_element(
-                        &mut self.renderer,
-                        &menu.surface,
-                        render::x11_offset_on(corner, menu.offset, x11.scale, output),
-                        x11.scale,
-                        alpha,
-                        output,
-                    ));
-                }
-                elements.extend(render::x11_window_element(
-                    &mut self.renderer,
-                    &x11.surface,
-                    geometry_offset,
-                    drawn.rect,
-                    x11.scale,
-                    alpha,
-                    output,
-                ));
-                continue;
-            }
-            // A window's popups are in front of it, behind the windows over it, and go with it.
-            elements.extend(render::popup_elements(
-                &mut self.renderer,
-                toplevel.wl_surface(),
-                drawn.rect,
-                alpha,
-                output,
-            ));
-            elements.extend(render::window_elements(
-                &mut self.renderer,
-                toplevel.wl_surface(),
-                toplevel.geometry,
-                drawn.rect,
-                alpha,
-                output,
-            ));
-        }
-        let output = &mut self.outputs[index];
-        let drawing = render::draw(&mut self.renderer, output, &elements);
-        self.check_scene(index, (shown, menus), &elements, &drawing);
+        let drawing = self.draw_output(index, (shown, menus));
         let drawing = match drawing {
             Ok(Some(damaged)) => {
                 self.counters.frames_drawn += 1;

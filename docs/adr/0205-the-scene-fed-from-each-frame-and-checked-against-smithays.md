@@ -1,7 +1,8 @@
 # 0205. The scene fed from each frame, and checked against Smithay's
 
 - Status: Accepted; supersedes in part 0188 (what a refused batch rebuilds) and
-  0193 (a node past the device limit)
+  0193 (a node past the device limit); superseded in part by 0208 (the name of a buffer in shared
+  memory, and the files of the feed that name Smithay)
 - Date: 2026-12-24
 
 ## Context

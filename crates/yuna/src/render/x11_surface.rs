@@ -42,7 +42,8 @@ use smithay::wayland::viewporter::ViewportCachedState;
 use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_types::Rect;
 
-use super::{WindowElement, window_pixels};
+use super::gles::WindowElement;
+use super::window_pixels;
 use crate::output::{VirtualOutput, to_i32};
 
 /// The area filter: a texture shader under Smithay's contract for custom texture shaders.
@@ -708,7 +709,7 @@ mod tests {
     use crate::capture::axis_taps;
     use crate::clock::ClockMode;
     use crate::output::OutputMode;
-    use crate::render::{Device, draw, read_pixels};
+    use crate::render::{Device, RendererKind, SessionRenderer, Target};
     use crate::state::{OWNER_SEAT, State};
 
     const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -779,6 +780,14 @@ mod tests {
         })
     }
 
+    /// The GLES renderer every scene here draws with.
+    fn gles(renderer: &mut SessionRenderer) -> &mut GlesRenderer {
+        match renderer {
+            SessionRenderer::Gles(renderer) => renderer,
+            SessionRenderer::Vulkan(_) => panic!("these scenes draw with GLES"),
+        }
+    }
+
     /// The renderer and outputs of a compositor on llvmpipe, and the display their globals live
     /// on, dropped after them.
     struct Scene {
@@ -794,7 +803,7 @@ mod tests {
             let state = State::new(
                 display.handle(),
                 ClockMode::Manual,
-                Device::Software,
+                (RendererKind::Gles, &Device::Software),
                 false,
                 Settings::default(),
             )
@@ -819,8 +828,7 @@ mod tests {
                 .iter()
                 .flat_map(|&[r, g, b, a]| [b, g, r, a])
                 .collect();
-            self.state
-                .renderer
+            gles(&mut self.state.renderer)
                 .import_memory(&bytes, format, (image.width, image.height).into(), false)
                 .expect("a texture")
         }
@@ -849,7 +857,7 @@ mod tests {
             )
             .map(|placement| {
                 X11SurfaceElement::whole(
-                    &mut self.state.renderer,
+                    gles(&mut self.state.renderer),
                     surface,
                     placement,
                     x11_scale,
@@ -861,12 +869,19 @@ mod tests {
 
         /// Draws what changed of output `output` with `elements`, front to back.
         fn draw(&mut self, output: usize, elements: &[WindowElement]) {
-            draw(
-                &mut self.state.renderer,
-                &mut self.state.outputs[output],
-                elements,
-            )
-            .expect("a frame drawn");
+            let output = &mut self.state.outputs[output];
+            let Target::Gles(target) = &mut output.target else {
+                panic!("a target of GLES's");
+            };
+            let renderer = gles(&mut self.state.renderer);
+            crate::render::gles::draw(renderer, output.id.0, target, elements)
+                .expect("a frame drawn");
+        }
+
+        /// Has output `output`'s next frame drawn whole.
+        fn redraw(&mut self, output: usize) {
+            let output = &mut self.state.outputs[output];
+            output.target.draw_whole(output.mode);
         }
 
         /// Draws output `output` with `element` alone.
@@ -876,15 +891,13 @@ mod tests {
 
         /// The pixels of `region` of output `output`'s last frame, R, G, B, A, row by row.
         fn read(&mut self, output: usize, region: Rectangle<i32, Physical>) -> Vec<[u8; 4]> {
-            read_pixels(
-                &mut self.state.renderer,
-                &mut self.state.outputs[output],
-                region,
-            )
-            .expect("the output's pixels")
-            .as_chunks::<4>()
-            .0
-            .to_vec()
+            self.state
+                .renderer
+                .read_pixels(&mut self.state.outputs[output], region)
+                .expect("the output's pixels")
+                .as_chunks::<4>()
+                .0
+                .to_vec()
         }
 
         /// The colour of output `output` at (x, y), where no window is.
@@ -1168,7 +1181,7 @@ mod tests {
             &scene.state.outputs[0],
         )
         .expect("a placement");
-        let filter = view_filter(&mut scene.state.renderer, placement, view);
+        let filter = view_filter(gles(&mut scene.state.renderer), placement, view);
         let surface = SurfaceTexture {
             id: Id::new(),
             texture,
@@ -1316,7 +1329,7 @@ mod tests {
         )
         .map(|placement| {
             X11SurfaceElement::whole(
-                &mut scene.state.renderer,
+                gles(&mut scene.state.renderer),
                 surface,
                 placement,
                 1.5,
@@ -1492,7 +1505,7 @@ mod tests {
             )
             .map(|placement| {
                 X11SurfaceElement::whole(
-                    &mut scene.state.renderer,
+                    gles(&mut scene.state.renderer),
                     surface,
                     placement,
                     1.5,
@@ -1549,7 +1562,7 @@ mod tests {
             let elements = [WindowElement::X11(second)];
             scene.draw(output, &elements);
             let redrawn = scene.read(output, shown);
-            scene.state.outputs[output].drawn_once = false;
+            scene.redraw(output);
             scene.draw(output, &elements);
             let whole = scene.read(output, shown);
             assert!(
@@ -1584,7 +1597,7 @@ mod tests {
         )
         .map(|placement| {
             X11SurfaceElement::whole(
-                &mut scene.state.renderer,
+                gles(&mut scene.state.renderer),
                 surface,
                 placement,
                 x11_scale,
@@ -1598,7 +1611,7 @@ mod tests {
     #[test]
     fn x11_element_falls_back_to_bilinear_when_the_area_filter_does_not_compile() {
         let mut scene = Scene::new(&[]);
-        let renderer = &mut scene.state.renderer;
+        let renderer = gles(&mut scene.state.renderer);
         assert!(compile_area_filter(renderer, AREA_FILTER).is_some());
         assert!(compile_area_filter(renderer, "#version 100\nnot a shader").is_none());
         // As if it had failed to compile: the renderer keeps the failure and draws bilinearly.
@@ -1662,7 +1675,7 @@ mod tests {
             let mut times = Vec::with_capacity(DRAWS);
             for draw in 0..WARM_UP + DRAWS {
                 // Drawn whole each time, as if nothing were kept from the frame before.
-                scene.state.outputs[*output].drawn_once = false;
+                scene.redraw(*output);
                 let started = Instant::now();
                 scene.draw(*output, elements);
                 if draw >= WARM_UP {

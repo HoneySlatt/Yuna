@@ -353,6 +353,46 @@ fn headless_serves_its_globals_and_stops_on_sigterm() {
     );
 }
 
+/// `--renderer=vulkan` draws through Mesa's lavapipe, on the processor (ADR-0208): the log says so,
+/// no dmabuf is offered, and SIGTERM stops it cleanly.
+#[test]
+fn headless_draws_through_vulkan_when_asked() {
+    let lavapipe = std::env::var("YUNA_LAVAPIPE_ICD").expect("run inside `nix develop`");
+    let (mut running, log_reader, socket_path) = start_headless_with(
+        "vulkan",
+        &["--renderer=vulkan", "--output", "1920x1080@60,1"],
+        |command| {
+            command.env("VK_DRIVER_FILES", lavapipe);
+        },
+    );
+    let globals = globals_at(&socket_path);
+    assert!(globals.interfaces.contains("wl_shm"));
+    assert!(!globals.interfaces.contains("zwp_linux_dmabuf_v1"));
+    stop_cleanly(&mut running, &socket_path);
+    let log = log_reader
+        .join()
+        .expect("the log's reader does not panic")
+        .expect("its log reads");
+    assert!(log.contains("the renderer draws through Vulkan"), "{log}");
+    assert!(log.contains("llvmpipe"), "{log}");
+}
+
+/// Without a Vulkan driver, `--renderer=vulkan` stops at once and says what it lacks.
+#[test]
+fn headless_without_a_vulkan_driver_says_so() {
+    let runtime_dir = fresh_folder("test-no-vulkan");
+    let output = Command::new(env!("CARGO_BIN_EXE_yuna"))
+        .args(["--headless", "--renderer=vulkan"])
+        .env("XDG_RUNTIME_DIR", &runtime_dir)
+        .env("VK_DRIVER_FILES", runtime_dir.join("none.json"))
+        .output()
+        .expect("the yuna binary runs");
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    assert_eq!(output.status.code(), Some(1));
+    let printed = String::from_utf8_lossy(&output.stderr);
+    assert!(printed.contains("Vulkan"), "{printed}");
+}
+
 /// The virtual keyboard's and pointer's globals.
 const VIRTUAL_INPUT: [&str; 2] = [
     "zwp_virtual_keyboard_manager_v1",

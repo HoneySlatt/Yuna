@@ -1,10 +1,16 @@
 //! Reads what an output shows into a [`Picture`]: the windows of its frame, their surfaces'
-//! buffers as Smithay holds them, their popups and their X11 menus, each where the GLES path
-//! draws it (`frames.rs`, `render.rs`), once that path has imported the buffers it draws.
+//! buffers as Smithay holds them, their popups and their X11 menus, each where `render.rs` says;
+//! and names their buffers, as the renderer finds its textures by them:
+//!
+//! - **a surface's shared memory** is copied by Yuna: the name is of that copy, one a surface, kept
+//!   while the surface has shared memory of the same size and format, whichever `wl_buffer` its
+//!   client draws in. One texture a surface then, and only what changed copied to it (ADR-0208);
+//! - **a dmabuf** is read where it lies: the name is of the `wl_buffer`, for its life.
 
 use std::collections::HashMap;
 use std::sync::PoisonError;
 
+use drm_fourcc::DrmFourcc;
 use smithay::backend::renderer::gles::GlesTexture;
 use smithay::backend::renderer::utils::{
     CommitCounter, RendererSurfaceState, RendererSurfaceStateUserData,
@@ -15,6 +21,7 @@ use smithay::utils::{Buffer, Logical, Rectangle, Transform as ClientTransform};
 use smithay::wayland::compositor::{
     SurfaceData, TraversalAction, with_states, with_surface_tree_downward,
 };
+use smithay::wayland::shm::{shm_format_to_fourcc, with_buffer_contents};
 use wayland_server::Resource;
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_buffer::WlBuffer;
@@ -25,11 +32,12 @@ use yuna_types::{
     BufferId, BufferRect, BufferSourceRect, ClientId, Point, Rect, Size, SurfaceId, Transform,
 };
 
+use super::copies::{Copies, SharedMemory};
 use super::picture::{
     Bounds, GroupKey, Picture, Place, ShownGroup, ShownSurface, popup_place, whole_of,
 };
 use crate::output::VirtualOutput;
-use crate::render;
+use crate::render::{self, SessionRenderer};
 use crate::state::{State, client_number};
 use crate::xwayland::ShownMenus;
 
@@ -38,14 +46,29 @@ use crate::xwayland::ShownMenus;
 pub(super) struct Reader {
     /// Each surface read and not destroyed.
     surfaces: HashMap<ObjectId, ReadSurface>,
-    /// Each buffer read and not destroyed: a client's buffer keeps its name for its life, so that
-    /// a renderer imports it once.
-    buffers: HashMap<ObjectId, ReadBuffer>,
+    /// Each dmabuf read and not destroyed: it keeps its name for its life, so that a renderer
+    /// imports it once.
+    dmabufs: HashMap<ObjectId, ReadBuffer>,
+    /// What each name of a surface's shared memory is copied from, until nothing draws the name.
+    copies: Copies,
+    /// The names of shared memory that no surface has any more, which the scene may still draw.
+    ended: Vec<BufferId>,
     /// The last names given: they grow and are never reused.
     last_surface: u64,
     last_buffer: u64,
-    /// The renderer that imports the buffers.
-    importer: Option<ContextId<GlesTexture>>,
+    /// Which buffers the renderer draws.
+    drawable: Drawable,
+}
+
+/// Which clients' buffers a renderer draws: a surface that holds another shows nothing.
+#[derive(Debug, Default)]
+enum Drawable {
+    #[default]
+    None,
+    /// Those GLES imported, in this context.
+    Imported(ContextId<GlesTexture>),
+    /// Shared memory, no side longer than this.
+    SharedMemory { longest_side: u32 },
 }
 
 /// A surface as last read.
@@ -56,6 +79,8 @@ struct ReadSurface {
     generation: u64,
     /// The buffer of that content, by its client's object, and Smithay's count of its damage.
     content: Option<(ObjectId, ReadBuffer, CommitCounter)>,
+    /// Its shared memory, as Yuna's copy of it is named, since it last had none.
+    shared: Option<ReadBuffer>,
 }
 
 /// A client's buffer.
@@ -64,6 +89,8 @@ struct ReadBuffer {
     new: NewBuffer,
     /// Whether its format has alpha.
     alpha: bool,
+    /// Its format, for shared memory.
+    shared: Option<DrmFourcc>,
 }
 
 /// A surface's content at this frame.
@@ -76,21 +103,56 @@ struct ReadContent {
 }
 
 impl Reader {
-    /// Whether every surface and buffer it names still exists, `is_alive` telling whether an object
+    /// Whether every surface and dmabuf it names still exists, `is_alive` telling whether an object
     /// does: a name kept past its object's life would be kept for ever.
     pub(super) fn names_only_live(&self, is_alive: impl Fn(&ObjectId) -> bool) -> bool {
         self.surfaces
             .keys()
-            .chain(self.buffers.keys())
+            .chain(self.dmabufs.keys())
             .all(is_alive)
     }
 
     pub(super) fn surface_destroyed(&mut self, surface: &WlSurface) {
-        self.surfaces.remove(&surface.id());
+        if let Some(read) = self.surfaces.remove(&surface.id()) {
+            self.ended.extend(read.shared.map(|shared| shared.new.id));
+        }
+    }
+
+    /// Forgets the content of `surface`, whose client took its buffer away: Yuna's copy of it goes.
+    /// Its generation stays, which a later content grows from.
+    pub(super) fn surface_emptied(&mut self, surface: &WlSurface) {
+        if let Some(read) = self.surfaces.get_mut(&surface.id()) {
+            read.content = None;
+            let shared = read.shared.take();
+            self.ended.extend(shared.map(|shared| shared.new.id));
+        }
     }
 
     pub(super) fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
-        self.buffers.remove(&buffer.id());
+        self.dmabufs.remove(&buffer.id());
+    }
+
+    /// What the renderer copies the clients' shared memory from.
+    pub(super) fn copies(&mut self) -> &mut Copies {
+        &mut self.copies
+    }
+
+    /// Forgets the names of shared memory that ended and that nothing draws, `is_drawn` says, and
+    /// gives each to `forget`: none comes back.
+    pub(super) fn forget_ended(
+        &mut self,
+        is_drawn: impl Fn(BufferId) -> bool,
+        mut forget: impl FnMut(BufferId),
+    ) {
+        let copies = &mut self.copies;
+        self.ended.retain(|&name| {
+            let drawn = is_drawn(name);
+            if !drawn {
+                copies.forget(name);
+                forget(name);
+            }
+            drawn
+        });
     }
 
     /// Writes in `picture`, empty, what `output` shows: `shown`, its frame's windows, bottom to
@@ -103,7 +165,12 @@ impl Reader {
         picture: &mut Picture,
         surfaces: &mut Vec<WlSurface>,
     ) {
-        self.importer = Some(state.renderer.context_id());
+        self.drawable = match &state.renderer {
+            SessionRenderer::Gles(renderer) => Drawable::Imported(renderer.context_id()),
+            SessionRenderer::Vulkan(renderer) => Drawable::SharedMemory {
+                longest_side: renderer.longest_side(),
+            },
+        };
         for drawn in shown {
             let Some(toplevel) = state
                 .windows
@@ -363,38 +430,43 @@ impl Reader {
     }
 
     /// `surface`'s buffer and content, and what changed in it since it was last read. None without
-    /// a buffer, or for one the renderer could not import: nothing draws it.
+    /// a buffer, or for one the renderer does not draw.
     fn read_content(
         &mut self,
         surface: &WlSurface,
         data: &RendererSurfaceState,
         picture: &mut Picture,
     ) -> Option<ReadContent> {
-        data.texture::<GlesTexture>(self.importer.clone()?)?;
+        if let Drawable::Imported(context) = &self.drawable {
+            data.texture::<GlesTexture>(context.clone())?;
+        }
         let held = data.buffer()?;
         let now = data.current_commit();
         let object = held.id();
-        let read = self.surfaces.get(&surface.id());
-        let same_buffer = read
-            .and_then(|read| read.content.as_ref())
-            .filter(|(last, ..)| *last == object)
-            .map(|&(_, buffer, _)| buffer);
-        let buffer = match same_buffer {
-            Some(buffer) => buffer,
-            None => self.read_buffer(held)?,
-        };
         let read = self.surfaces.entry(surface.id()).or_insert_with(|| {
             self.last_surface += 1;
             ReadSurface {
                 id: SurfaceId(self.last_surface),
                 generation: 0,
                 content: None,
+                shared: None,
             }
         });
-        let seen = read.content.as_ref().map(|&(_, _, seen)| seen);
+        let (last_buffer, seen) = match &read.content {
+            Some((last, buffer, seen)) => ((*last == object).then_some(*buffer), Some(*seen)),
+            None => (None, None),
+        };
+        let buffer = match last_buffer {
+            Some(buffer) => buffer,
+            None => {
+                let shared = read.shared;
+                self.read_buffer(surface, held, shared)?
+            }
+        };
+        let read = self.surfaces.get_mut(&surface.id())?;
         let damage = picture.damage.len();
         let damaged_since = read.generation;
-        if same_buffer.is_none() || seen != Some(now) {
+        if last_buffer.is_none() || seen != Some(now) {
             read.generation += 1;
             let size = buffer.new.size;
             let changed = data.damage_since(seen);
@@ -420,9 +492,15 @@ impl Reader {
         })
     }
 
-    /// The buffer `held`, named at its first reading. None if its size is not known.
-    fn read_buffer(&mut self, held: &WlBuffer) -> Option<ReadBuffer> {
-        if let Some(&known) = self.buffers.get(&held.id()) {
+    /// The buffer `held`, newly `surface`'s, whose shared memory was `shared` until then: named as
+    /// this module says. None if its size is not known, or if the renderer does not draw it.
+    fn read_buffer(
+        &mut self,
+        surface: &WlSurface,
+        held: &WlBuffer,
+        shared: Option<ReadBuffer>,
+    ) -> Option<ReadBuffer> {
+        if let Some(&known) = self.dmabufs.get(&held.id()) {
             return Some(known);
         }
         let size = buffer_dimensions(held)?;
@@ -430,25 +508,59 @@ impl Reader {
             width: u32::try_from(size.w).ok().filter(|&side| side > 0)?,
             height: u32::try_from(size.h).ok().filter(|&side| side > 0)?,
         };
-        self.last_buffer += 1;
-        let buffer = ReadBuffer {
-            new: NewBuffer {
-                id: BufferId(self.last_buffer),
-                size,
-                bytes: crate::dmabuf::plane_bytes(held).unwrap_or_else(|| {
-                    // Yuna's own copy of shared memory, 4 bytes a pixel.
-                    u64::from(size.width) * u64::from(size.height) * 4
-                }),
-            },
-            alpha: buffer_has_alpha(held).unwrap_or(true),
+        let format = with_buffer_contents(held, |_, _, data| shm_format_to_fourcc(data.format))
+            .ok()
+            .flatten();
+        if let Drawable::SharedMemory { longest_side } = self.drawable
+            && (format.is_none() || size.width.max(size.height) > longest_side)
+        {
+            return None;
+        }
+        let same = |last: &ReadBuffer| last.new.size == size && last.shared == format;
+        let buffer = match shared.filter(|last| format.is_some() && same(last)) {
+            Some(last) => last,
+            None => {
+                self.last_buffer += 1;
+                ReadBuffer {
+                    new: NewBuffer {
+                        id: BufferId(self.last_buffer),
+                        size,
+                        bytes: crate::dmabuf::plane_bytes(held).unwrap_or_else(|| {
+                            // Yuna's own copy of shared memory, 4 bytes a pixel.
+                            u64::from(size.width) * u64::from(size.height) * 4
+                        }),
+                    },
+                    alpha: buffer_has_alpha(held).unwrap_or(true),
+                    shared: format,
+                }
+            }
         };
-        // One its client destroyed while its surface shows it is never told destroyed again: its
-        // name is kept by the surface alone.
-        if held.is_alive() {
-            self.buffers.insert(held.id(), buffer);
+        let name = buffer.new.id;
+        self.ended
+            .extend(shared.map(|last| last.new.id).filter(|&last| last != name));
+        if let Some(read) = self.surfaces.get_mut(&surface.id()) {
+            read.shared = format.map(|_| buffer);
+        }
+        if let Some(format) = format {
+            let content = SharedMemory {
+                buffer: held.clone(),
+                format,
+                owner: owner_of(surface),
+            };
+            self.copies.set(name, content);
+        } else if held.is_alive() {
+            // One its client destroyed while its surface shows it is never told destroyed again:
+            // its name is kept by the surface alone.
+            self.dmabufs.insert(held.id(), buffer);
         }
         Some(buffer)
     }
+}
+
+/// Whom `root`'s surfaces count against. A client that left has no number: its surfaces go in this
+/// round.
+fn owner_of(root: &WlSurface) -> Owner {
+    client_number(root).map_or(Owner::Yuna, |client| Owner::Client(ClientId(client)))
 }
 
 /// Makes a group of the surfaces from `start`, unless there is none.
@@ -461,12 +573,10 @@ fn push_group(
     opacity: f32,
 ) {
     let end = picture.surfaces.len();
-    // A client that left has no number: its surfaces go in this round.
-    let owner = client_number(root).map_or(Owner::Yuna, |client| Owner::Client(ClientId(client)));
     if end > start {
         picture.groups.push(ShownGroup {
             key,
-            owner,
+            owner: owner_of(root),
             place,
             opacity,
             surfaces: start..end,
