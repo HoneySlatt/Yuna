@@ -220,10 +220,11 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0197](0197-accessibilitys-waits-a-node-placed-or-never-placeable.md) | Accessibility's waits: a node placed, or one never placeable | Accepted |
 | [0198](0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md) | Snapshots and previews: previews live, snapshots bounded in screens, images the renderer's | Accepted; supersedes in part 0082 and 0133 |
 | [0199](0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md) | Captures and the lock in the scene: marks, a filter, a copy and the root's own space | Accepted |
-| [0200](0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md) | The high tier moves to a Ryzen 7 7800X3D and an RX 9070 XT | Accepted; supersedes 0006 |
+| [0200](0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md) | The high tier moves to a Ryzen 7 7800X3D and an RX 9070 XT | Accepted; supersedes 0006; superseded in part by 0207 |
 | [0201](0201-the-gpu-that-gpu-draws-on-the-one-named-else-the-primary.md) | The GPU `--gpu` draws on: the one named, else the primary one | Accepted |
 | [0202](0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md) | Snapshots and previews as built: a frozen copy walked as its window, Yuna's own bounds | Accepted |
 | [0203](0203-the-vulkan-binding-ash.md) | The Vulkan binding: `ash` | Accepted |
 | [0204](0204-the-shaders-in-glsl-compiled-by-glslang.md) | The shaders in GLSL, compiled by glslang | Accepted |
 | [0205](0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md) | The scene fed from each frame, and checked against Smithay's | Accepted; supersedes in part 0188 and 0193 |
 | [0206](0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md) | The Vulkan renderer as built: opaque pieces, an area filter and a closed set of pipelines | Accepted |
+| [0207](0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md) | Intel and NVIDIA supported by design, said unverified until they run | Accepted; supersedes in part 0200 |

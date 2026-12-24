@@ -61,7 +61,21 @@ nix run github:HoneySlatt/Yuna#compose -- --device 0 --size 1600x900 > compose.m
 
 Bring back `compose.md`. Its last line says whether another program disturbed the run.
 
-## 4. The tours
+## 4. The first run on an Intel or an NVIDIA GPU
+
+The day one of the owner's machines has one: Yuna is written for both and has run on neither
+([ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md)).
+Headless, with NVIDIA's own driver installed for an NVIDIA GPU; it opens no display.
+
+```sh
+nix run github:HoneySlatt/Yuna#compose -- --list > gpu-list.txt     # the GPU's number, 0 below
+nix run github:HoneySlatt/Yuna#compose -- --device 0 --size 3840x2160 > gpu-compose.md
+```
+
+Bring back both files, and what the terminal says if a command fails. The steps for the desktop are
+added here at Stage 2b.
+
+## 5. The tours
 
 At Stage 2's exit, with Yuna among the rivals: one command that runs every rival on the real
 display in turn ([ADR-0075](adr/0075-the-rivals-measured-headless-now-on-a-real-display-at-stage-2s-exit.md)).

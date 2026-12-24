@@ -978,6 +978,25 @@ wayland 1.26.0, wayland-protocols 1.50, Mesa 26.3.2, and Smithay at Yuna's pinne
   updates. `fifo-v1`'s wait is ignored for a synchronised subsurface (its text, KWin, Hyprland),
   and may be when the surface is hidden (Mutter does).
 
+## NVIDIA's driver
+
+Read on 2026-12-24 in the README of NVIDIA's Linux driver 620.73.04, dated 2026-11-14
+([KMS](https://download.nvidia.com/XFree86/Linux-x86_64/620.73.04/README/kms.html),
+[Wayland](https://download.nvidia.com/XFree86/Linux-x86_64/620.73.04/README/wayland-issues.html)),
+for [ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md):
+
+- **Synchronisation**: explicit, by DRM syncobj timelines, on Linux 6.8 or newer. That buffers reach a
+  compositor without an implicit fence was read only in small compositors' reports
+  ([canoe](https://github.com/roblillack/canoe/pull/118)), not in NVIDIA's text.
+- **Planes**: "only primary and cursor planes are currently provided".
+- **VRR**: every capable display is forced into VRR mode by default; `conceal_vrr_caps`, a parameter of
+  `nvidia_modeset`, hides it.
+- **Colour**: `DEGAMMA_LUT`, `CTM` and `GAMMA_LUT` on a CRTC; no `COLOR_ENCODING` nor `COLOR_RANGE`
+  on a plane.
+- **Display buffers**: the KMS page says that submitting GBM's buffers "is not currently supported",
+  while the same README has a chapter on GBM. *To settle at Stage 2b's design.*
+- **KMS** is on by default.
+
 ## Field watch of 2026-12-13
 
 The first field watch ([ADR-0171](adr/0171-the-field-watched-every-six-weeks-the-updates-with-it.md)):

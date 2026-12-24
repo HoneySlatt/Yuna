@@ -151,7 +151,7 @@ audit.
 | Order | Headless first ([ADR-0002](adr/0002-the-headless-mode-first.md)); a parallel project, uwui first ([ADR-0115](adr/0115-priorities-uwui-first-the-owners-activity-measures-that-check-their-load.md)) |
 | Scope | The compositor alone, a shell on top ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) |
 | Layouts | Scrolling columns, dwindle, floating, special workspaces ([ADR-0005](adr/0005-the-layouts.md)) |
-| Machines | Linux; AMD and Intel first ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)) |
+| Machines | Linux; AMD, Intel and NVIDIA GPUs, the last two said unverified until they run ([ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md)) |
 | Failures | A promise for each kind: a client's error ends it alone; a crash restarts Yuna within 1 s by its keeper; a GPU reset keeps every window; a panic of Yuna's state is fatal, of uwui's contained ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)) |
 | Configuration | KDL, reloaded live ([ADR-0129](adr/0129-configuration-in-kdl-its-includes-and-variants.md)) |
 | Licence | GPL-3.0-or-later, public ([ADR-0114](adr/0114-gpl-3-0-or-later-public-the-logo-apart.md), [ADR-0036](adr/0036-yuna-is-public.md)) |
@@ -380,7 +380,7 @@ latency and frames at least as good as gamescope's.
 
 ### Later
 
-NVIDIA; the user's own shaders; accessibility: Yuna's own interfaces read by a screen reader, a
+The user's own shaders; accessibility: Yuna's own interfaces read by a screen reader, a
 magnifier, high contrast, sticky and slow keys; shortcut modes; then the audit
 before 1.0.
 

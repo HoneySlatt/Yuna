@@ -48,7 +48,7 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
 | ext-workspace-v1 | — | Planned, 2b: a shell on top ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) | — | Y | N | Y1 |
 | fifo-v1 | — | Planned, 2c ([ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md)) | Mesa's Vulkan WSI, SDL3, Aerith, SlimeEngine | N | Y1 | Y1 |
 | fractional-scale-v1 | `wp_fractional_scale_manager_v1` | Offered, every client | SDL3, Aerith | Y | Y1 | Y1 |
-| linux-drm-syncobj-v1 | — | Planned, 2a, in the queue of commits ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)) | Mesa's Vulkan WSI, Xwayland, Chromium | N | Y1 | Y1 |
+| linux-drm-syncobj-v1 | — | Planned, 2a, M2.15, in the queue of commits; NVIDIA's driver needs it ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)) | Mesa's Vulkan WSI, Xwayland, Chromium | N | Y1 | Y1 |
 | pointer-warp-v1 | — | Planned, 2c ([ADR-0061](adr/0061-yunas-uses.md)) | Wine | N | Y1 | Y1 |
 | security-context-v1 | — | Planned, Stage 6: sandboxed programs kept from sensitive protocols | Flatpak | Y | Y1 | Y1 |
 | single-pixel-buffer-v1 | — | Planned, 2c | mpv | N (in its tests alone) | Y1 | Y1 |

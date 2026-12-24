@@ -109,8 +109,10 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   queue's priority a parameter, the deadline led from the GPU's timestamps
   ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
   *Done when* the headless tests pass on both renderers, an agent's script finds RADV and
-  lavapipe alike, and M2.8a2's runs under load are made again on lavapipe, drawing off the loop
-  weighed on their figures.
+  lavapipe alike, nothing deduced from the GPU's maker
+  ([ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md)), and
+  M2.8a2's runs under load are made again on lavapipe, drawing off the loop weighed on their
+  figures.
 - **M2.9 Vulkan the default.** GLES, EGL and their globals removed. *Done when* the processor
   tier meets its budget, Yuna's own code allocates nothing a frame, and the start budget holds.
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and
@@ -128,9 +130,9 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   outputs. *Done when* Smithay's popup behaviours the debt lists are tests that pass.
 - **M2.14 Selections and text.** Data devices, data control filtered per client, the X11 bridge,
   text input bounded. *Done when* their stories and the D-Bus fuzz target run.
-- **M2.15 The other protocols.** `linux-dmabuf` with a scanout tranche, presentation, viewporter,
-  fractional scale, activation, the captures' protocols; per-client budgets. *Done when* the
-  damage flood scenario passes.
+- **M2.15 The other protocols.** `linux-dmabuf` with a scanout tranche, `linux-drm-syncobj`,
+  presentation, viewporter, fractional scale, activation, the captures' protocols; per-client
+  budgets. *Done when* the damage flood scenario passes.
 - **M2.16 The store, wired behind a switch.** Both stores built and tested in CI. *Done when*
   recorded request streams give the same results in both and memory a window meets its budget.
 - **M2.17 The X11 manager, a task.** Its watchdog, bounds and restacking; its round trips

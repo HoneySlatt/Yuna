@@ -1,6 +1,7 @@
 # 0200. The high tier moves to a Ryzen 7 7800X3D and an RX 9070 XT
 
-- Status: Accepted; supersedes [0006](0006-machines-and-gpus.md)
+- Status: Accepted; supersedes [0006](0006-machines-and-gpus.md); superseded in part by
+  [0207](0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md) (the GPUs supported)
 - Date: 2026-12-18
 
 ## Context
