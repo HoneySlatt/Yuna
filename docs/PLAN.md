@@ -14,14 +14,13 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **Done**: M2.1 to M2.5 (2026-11-21 to 2026-12-12); M2.6 on 2026-12-13 (ADR-0161 to ADR-0167);
   M2.6b, M2.6c, M2.18a on 2026-12-13 (ADR-0168, 0169, 0180 to 0185, 0174 to 0177); M2.18b, M2.18c,
   M2.18d, M2.7a, M2.7b on 2026-12-14 (0178, 0179, 0186 to 0190, 0193 to 0199).
-  Waiting for the owner's go: the timed parity runs of M2.4b to M2.6c, `events_look`'s release
-  figures, M2.6's worst cases at the bounds, the namespace's cost at a seat's first `spawn`, and
-  the latch's time at 1,500 drawn windows (ADR-0189, [debt](debt.md#the-scene)).
+  Their timed runs, left to the owner's go, were made on 2026-12-23: parity holds, the latch meets
+  its 417 µs ([measurements](measurements.md)).
 - **A new high tier** from 2026-12-18: a Ryzen 7 7800X3D and an RX 9070 XT
-  ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). The timed
-  runs above run there. The rivals' figures for a frame's cost and memory (ADR-0077) are the former
-  desktop's: they are measured again on the new one, on the owner's go, before those budgets are
-  judged. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
+  ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). The
+  rivals were measured again there on 2026-12-23. Waiting for the owner: `game` run again at the
+  GPU's level `high`, its GPU figures at `auto` ranking nothing ([debt](debt.md)); then an ADR with
+  the budgets' new figures, in place of ADR-0077's. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
 - **Next: M2.7c**, split from M2.7b (ADR-0198).
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and

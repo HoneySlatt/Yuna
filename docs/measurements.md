@@ -9,6 +9,222 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## The measures left to the owner's go, on the new desktop (2026-12-23 and 24)
+
+The timed measures that M2.4b to M2.7b left to the owner's go, taken on the owner's go of
+2026-12-23. Machine: the high tier's new desktop
+([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)), Ryzen 7
+7800X3D (16 threads), 32 GB, RX 9070 XT on amdgpu, Linux 7.3.9, Mesa 26.3.2, rustc 1.100.1. One
+measure at a time, with the other programs' load read beside it or before and after it. Release
+builds of `9d5fb12` for the parity script, of `c23034b` for the others, whose code under measure is
+`9d5fb12`'s.
+
+### The parity script's timed tier
+
+The head, `9d5fb12`, against the pinned baseline, `2546881`, 182 runs (seed
+`1798059418720310409`), inside `agent-headless`. That sandbox was given `--net`: its cache folder
+is a throwaway, so the trees' `nix develop` fetched their flake inputs again, and fails without the
+network. The network moves none of the figures. The other programs used 0.04 cores on average
+before the timed runs, and 0.03 over the soak. **Parity holds**: no figure is worse, no pair was
+dropped.
+
+```sh
+nix develop .#parity -c cargo run --release -p yuna-bench -- parity run --tier ci --scenario idle \
+  --head HEAD --before HEAD --work target/parity/work-timed-20261223   # the builds, with the network
+nix develop .#parity -c agent-headless --net -- target/release/yuna-bench parity run --tier timed \
+  --head HEAD --before HEAD --work target/parity/work-timed-20261223
+```
+
+| Figure | Base | Head | Head / base, 95 % bounds | Allowed |
+|---|---:|---:|---|---:|
+| partial: a frame's drawing time, µs | 141 | 140 | −0.78 % (−1.53 to −0.03) | +6.5 % |
+| partial: CPU time a frame, µs | 619 | 616 | +0.18 % (−0.80 to +1.16) | +4.0 % |
+| scaled: a frame's drawing time, µs | 187 | 186 | −0.56 % (−1.64 to +0.52) | +5.0 % |
+| scaled: CPU time a frame, µs | 1,280 | 1,279 | −0.19 % (−0.87 to +0.50) | +6.0 % |
+| full-4k: a frame's drawing time, µs (recorded) | 4,928 | 4,938 | +0.49 % (−0.66 to +1.65) | — |
+| full-4k: CPU time a frame, µs (recorded) | 56,260 | 56,586 | +0.70 % (−0.48 to +1.89) | — |
+| start-1080p: `seat create`'s reply, ms | 71.28 | 71.01 | +0.56 % (−0.22 to +1.34) | +11.0 % |
+| start-1080p: first frame, ms | 98.93 | 98.31 | +0.23 % (−0.47 to +0.93) | +9.0 % |
+| start-4k: `seat create`'s reply, ms | 73.52 | 75.69 | +0.66 % (−0.39 to +1.71) | +11.5 % |
+| start-4k: first frame, ms | 90.66 | 92.81 | +0.52 % (−0.44 to +1.50) | +10.5 % |
+| soak: `Pss_Anon` growth, KiB a minute | 0.00 | 0.00 | — | ≤ 4.00 |
+
+ADR-0100's budgets, on the head's 20 starts on an empty `TMPDIR`: `seat create`'s reply 69.6 ms at
+the longest at 1080p and 74.5 ms at 4K, within 100; the first frame 93.0 and 93.7 ms, within 150.
+The soak held 10 instances a side for 600 s: neither side's memory moved.
+
+### The scene's latch, timed
+
+[ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)'s
+timed run: `crates/yuna-scene/examples/latch.rs --time 2000`, 2,000 rounds of its 28 cases,
+interleaved, in 4.0 s. The latch alone, then the whole repeat (the batch written and applied, the
+latch, the list returned), in µs; the other programs used 0.09 cores on average, 0.22 at most.
+
+| Case | Latch: median | 99th | Longest | Whole: median | 99th |
+|---|---:|---:|---:|---:|---:|
+| grid-15, a commit | 3.1 | 4.3 | 14.9 | 3.4 | 4.6 |
+| grid-15, the camera | 4.5 | 6.3 | 17.9 | 4.7 | 6.5 |
+| grid-150, a commit | 23.6 | 28.9 | 82.4 | 24.5 | 29.9 |
+| grid-150, the camera | 47.4 | 53.8 | 124.5 | 48.3 | 54.8 |
+| grid-1500, nothing changed | 0.0 | 0.0 | 0.1 | 0.1 | 0.1 |
+| grid-1500, a commit | 227.5 | 246.4 | 681.9 | 234.4 | 253.3 |
+| grid-1500, the camera | 386.3 | 405.0 | 844.4 | 393.3 | 411.8 |
+| grid-1500, a window opened, one closed | 215.2 | 233.7 | 671.3 | 223.4 | 242.7 |
+| grid-1500, a column resized | 227.0 | 246.2 | 659.8 | 234.5 | 253.8 |
+| grid-1500, 1,500 overlapping | 217.4 | 233.9 | 631.2 | 217.6 | 234.1 |
+| grid-1500, a list returned | 227.3 | 241.7 | 652.0 | 234.4 | 248.9 |
+| strip-10000, a commit | 3.8 | 4.7 | 14.3 | 4.1 | 5.2 |
+| strip-10000, the camera | 4.4 | 5.4 | 14.1 | 4.7 | 5.9 |
+| strip-10000, 1,500 overlapping | 216.8 | 232.1 | 283.6 | 217.0 | 232.3 |
+
+- **ADR-0133's 417 µs at 1,500 drawn windows is met** at the median and the 99th percentile in
+  every case. A moving camera, every drawn node damaged, is the closest: 405.0 µs at the 99th
+  percentile, 97 % of the bound. The longest repeat of each case at 1,500 windows, 631 to 844 µs,
+  is one repeat in 2,000.
+- The strip of 10,000 windows latches as the grid of 15 does, but for `overlap`, which draws 1,500
+  windows on it.
+
+### `events_look`, in a release build
+
+`crates/yuna/examples/events_look.rs`, 1,000 rounds of each case, the machine's load average 0.74
+before and after. Each round's build of what changed, in µs:
+
+| Windows | Nothing changed: median | 99th | A frame: median | 99th | A title: median | 99th | Longest |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 0.1 | 0.1 | 0.1 | 0.1 | 1.0 | 2.6 | 5.5 |
+| 1,000 | 0.1 | 0.1 | 0.1 | 0.1 | 1.0 | 1.1 | 3.8 |
+| 2,000 | 0.1 | 0.1 | 0.1 | 0.1 | 1.1 | 1.2 | 4.2 |
+
+A title changed costs about 1 µs at any count: the cost follows what changed, not how many windows
+there are.
+
+### The queue's worst cases at the bounds
+
+`crates/yuna-surfaces/examples/queue.rs --time-bounds 20`: each case set up afresh, then the one
+call timed, in ms; the other programs used 0.02 cores.
+
+| Case | Median | 99th | Longest |
+|---|---:|---:|---:|
+| A client gone, its 4,096 surfaces each holding 32 updates | 4.10 | 4.70 | 4.70 |
+| A window destroyed, its held updates reaching 1,023 children's full queues | 3.84 | 3.88 | 3.88 |
+
+Both take about a frame at 240 Hz, 4.17 ms, on the state thread, where they will run once M2.16
+wires the store ([debt](debt.md#the-headless-compositor)).
+
+### A seat's first `spawn`
+
+`crates/yuna/examples/instances.rs --phase spawn`: 20 `yuna mcp` on llvmpipe, a seat each, then two
+`spawn start` of `sleep infinity`, each timed from its call to its reply. Every seat got
+`namespace` containment. The other programs used 0.06 cores.
+
+| Spawn | Median | Longest |
+|---|---:|---:|
+| The first: the seat's namespaces made, its init started | 4.5 ms | 4.9 ms |
+| The second | 1.2 ms | 1.4 ms |
+
+The namespaces and the init cost about 3.3 ms, once a seat, at its first `spawn`, outside
+`seat create`'s 100 ms, where
+[ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md) put them. The
+lowest tier is not measured.
+
+### The layout, timed
+
+`crates/yuna-layout/examples/timing.rs`, three runs, the machine's load average 0.78 before and 0.91
+after. "Float, then tile" at 100 windows, the operation closest to
+[ADR-0111](adr/0111-the-layout-models-shape-plain-ids-a-branch-per-seat-asked-and-committed-sizes.md)'s
+25 µs, at the 99th percentile: 12.24, 13.66 and 12.42 µs in the scrolling layout, 16.43, 15.67 and
+16.48 µs in dwindle. **Met**, as by every other operation at 100 windows.
+
+```sh
+nix develop -c cargo build --release -p yuna-layout --example timing
+target/release/examples/timing
+```
+
+### The rivals headless, at equal work
+
+The bench of [M1.9](#m19--the-rivals-headless-at-equal-work-2026-11-16), its command unchanged, on
+Yuna `c23034b` (the tree held changes to documents alone): 189 cases, three runs of each in a
+random order (seed `1798060810941268948`), from 21:20 UTC on 2026-12-23 to 00:27 the next day. No
+case failed, and none passed the bench's mark for a disturbed run, 2 cores or 10 % of the GPU on
+average; the highest were 1.2 cores and 9.9 %. **The GPU's level was `auto`**, where M1.9's was
+`high`. Versions: sway 1.12, dwl 0.9, mango 0.19.4, Umbriel 0.1.0, Hyprland 0.57.2, KWin 6.8.4,
+Mutter 51.1. niri has no headless mode and was not measured. Each figure is the lowest and highest
+of three runs.
+
+**A game**, mpv fullscreen at 240 frames a second:
+
+| Compositor | Frames a second | CPU a frame, µs | GPU a frame, µs |
+|---|---:|---:|---:|
+| Yuna | 240 | 132–157 | 114–291 |
+| Umbriel | 243–244 | 161–166 | 194–454 |
+| Hyprland | 239–240 | 179–185 | 268–305 |
+| KWin | 240 | 451–468 | 124–138 |
+| Mutter (two runs) | 240 | 210–250 | 218–293 |
+| sway | 244–245 | 119–135 | 238–451 |
+| sway on Vulkan | 231–240 | 204–369 | 282–323 |
+| dwl | 245 | 124–125 | 192–461 |
+| mango | 244–245 | 128–132 | 169–385 |
+
+- **CPU: Yuna costs the least of the peers in features**, each of its runs below Umbriel's lowest,
+  161 µs.
+- **GPU: these figures rank nothing.** One compositor's runs differ by up to 2.6 times. They split
+  by what else drew: for the seven compositors that had both kinds of run, every run where other
+  programs used under 0.1 % of the GPU cost more than every run where they used 0.7 % or more.
+  Yuna: 291 µs alone, 114 and 126 µs beside others. The shader clock, read each second, stayed
+  between 1,669 and 1,714 MHz in every run that drew, so it does not explain the split; the cause
+  is not found. KWin's three runs, all alone, gave 124 to 138 µs, under half of Yuna's one run
+  alone. `game` is to be run again at the level `high`, where Yuna's and Umbriel's three runs at
+  M1.9 stayed within 5 µs.
+- One of Mutter's three runs showed no frame: mpv, fullscreen, stayed idle for the 10 s. The bench
+  did not mark it as failed. Its cause was not looked for; the table leaves the run out.
+
+**Memory at rest**, in MiB, as M1.9 counts it; the growth a window from 1 to 150 windows is the
+means' difference over 149, with the range over every pair of runs in brackets for Yuna and
+Hyprland:
+
+| Compositor | Process: 1 / 15 / 150 windows | A window | GPU: 1 / 15 / 150 windows | A window |
+|---|---|---:|---|---:|
+| Yuna | 84.1 / 84.2–84.4 / 85.8–85.9 | 0.0119 (0.0115–0.0123) | 89.8 / 121 / 121 | 0.21 |
+| Umbriel | 99.6–99.8 / 99.7–99.8 / 102–103 | 0.0195 | 140 / 379 / 2,531 | 16.0 |
+| Hyprland | 129 / 129 / 129–130 | 0.0021 (0.0011–0.0034) | 464–466 / 1,190–1,192 / 771–773 | 2.06 |
+| KWin | 228–230 / 229–231 / 235–237 | 0.050 | 74.1 / 132 / 538 | 3.11 |
+| Mutter | 110 / 112 / 115–116 | 0.035 | 124 / 181 / 590–592 | 3.14 |
+| sway | 91.4–91.5 / 91.6–91.8 / 95.1–95.2 | 0.025 | 180 / 278–281 / 894 | 4.79 |
+| sway on Vulkan | 82.4 / 82.6–82.8 / 85.6 | 0.022 | 271 / 364 / 1,419 | 7.70 |
+| dwl | 83.8–84.1 / 85.3–85.4 / 87.9–88.0 | 0.027 | 178 / 213–217 / 664–671 | 3.28 |
+| mango | 93.2–93.5 / 94.0–94.5 / 99.2–100 | 0.044 | 746 / 780 / 1,361 | 4.13 |
+
+- **Yuna's process and its GPU memory at 15 windows are the least of the peers in features**: 84 MiB
+  against Umbriel's 99.7, and 121 MiB against KWin's 132. Its GPU memory's growth is the least of
+  all.
+- **The process's growth a window misses Hyprland's**, 0.0119 MiB against 0.0021, the ranges now
+  apart. It was 0.0087 at M1.9; what raised it is not looked for ([debt](debt.md)).
+- The clients' buffers Yuna holds mapped: 15.2 MiB at 1 window, 30.4 at 15 and at 150; KWin and
+  Mutter 2.6, 39.6 and 396; the others none.
+
+**At rest**, still windows: Yuna, sway, sway on Vulkan and dwl used no CPU time and never woke.
+Hyprland woke 3.5 to 3.6 times a second, Umbriel 10.1; mango 0.03, but 12.5 at 150 windows, with
+71 to 73 ms of CPU a second. No GPU time but mango's at 150 windows, 0.5 ms a second.
+
+**Pacing**: no presentation more than 1.5 periods after the last, for any. Yuna and KWin present at
+4,166 µs, at the median and the 99th percentile.
+
+**A film**, 24 frames a second for 10 s: every compositor showed its 240 frames, none dropped or
+delayed.
+
+**Motion**: eight actions, no comparison of frames across backends; Yuna and Mutter take no outside
+command and were not run.
+
+**Start**, polled every 50 ms, the lowest, median and highest of 18 or 21 starts, in ms: Yuna 60,
+71, 71; dwl 66, 76, 76; sway on Vulkan 81, 86, 91; sway 76, 116, 127; mango 116, 126, 126; Mutter
+126, 191, 192; Umbriel 181, 236, 236; KWin 237, 247, 292; Hyprland with its parent 321, 331, 392.
+
+Against [ADR-0077](adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)'s rule,
+at most the best peer's lowest run the same day: the CPU a frame, the process's memory and the
+GPU's memory and its growth are met; the process's growth is missed; the GPU a frame is not judged.
+The budgets' figures stay ADR-0077's until an ADR replaces them. The run file is kept locally with
+the bench's others.
+
 ## M2.7b — Captures, the lock and cursors in the scene (2026-12-14)
 
 Counts alone, which no load moves: no time was measured; the latch's timed run still waits for

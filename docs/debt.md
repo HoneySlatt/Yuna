@@ -47,8 +47,9 @@ read again.
   load, up to 32 µs at M1.4 and 25.4 µs at M1.7, main's code before M1.7 too
   ([measurements](measurements.md)). Met again at M1.13, 24.13 µs; callgrind gives 22.8 % of its
   instructions to hashing `WindowId`s with SipHash. M2.5 hashed the layout's maps with FxHash,
-  23.5 % fewer instructions ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)); the
-  99th percentile is to be measured again on a quiet machine, at the owner's go.
+  23.5 % fewer instructions ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)). On
+  the high tier's new desktop, 16.5 µs at most, on 2026-12-24: met with room there, not measured on
+  a slower machine since.
 
 ## The headless compositor
 
@@ -182,6 +183,12 @@ read again.
   ([ADR-0164](adr/0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md)):
   modelled at M2.6 (the queue and the store, alone), paid when wired, at M2.16 (the store, wired
   behind a switch), the buffers' memory a client set then.
+- The queue's worst cases at its bounds take about a frame at 240 Hz: a client gone with 4,096
+  surfaces each holding 32 updates, 4.1 ms at the median and 4.7 at the longest, and a window
+  destroyed whose held updates reach 1,023 children's full queues, 3.8 ms
+  ([measurements](measurements.md)). Only a client gone wrong fills its queues so. Once M2.16 runs
+  the store on the state thread, such a client can cost the other clients a frame. To weigh at
+  Stage 2a, M2.16 (the store, wired behind a switch), where it runs there.
 - A synchronised subsurface's state set without its own commit applies with its desynchronised
   parent's commit: Smithay's behaviour (`compositor/tree.rs:257` at `4b54d2f`), which Yuna's
   protocol modules follow
@@ -481,9 +488,6 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 - `events` tells what the compositor builds from marks at its change points
   ([ADR-0153](adr/0153-one-event-stream-marks-at-the-change-mcps-log-per-seat-the-bound.md)),
   reading the windows marked alone. What stays:
-  - Its cost in a release build is not measured yet: `crates/yuna/examples/events_look.rs`
-    measures it, a timed run left to the owner's go. The comparison it replaced cost 4.4 ms
-    at 1,000 windows for a title changed ([measurements](measurements.md)).
   - A change point that does not mark tells its fact late, or never. The oracle test
     (`crates/yuna/tests/headless/event_stream.rs`) finds the marks its random steps reach; X11
     windows' are not among them, their texts and unresponsiveness tested by their own stories
@@ -1168,10 +1172,19 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   `fatal.rs`) no macro of `clippy.toml`'s `disallowed-macros` is refused. The
   map refuses a second `thread_local!`'s static there. Kept: tried again at each toolchain raise,
   and gone when the mark is, the `expect` then unfulfilled.
-- The process's memory grows by 0.0087 MiB a window, above Hyprland's 0.0063, the budget's figure
-  ([ADR-0077](adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)); its cause
-  is not isolated. Paid at Stage 2a, M2.16 (the store, wired behind a switch): the new store is
+- The process's memory grows by 0.0119 MiB a window, measured on 2026-12-23, against Hyprland's
+  0.0021 the same day and the budget's 0.0063
+  ([ADR-0077](adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)). It was
+  0.0087 on 2026-11-16; neither its cause nor its rise is isolated
+  ([measurements](measurements.md)). Paid at Stage 2a, M2.16 (the store, wired behind a switch): the new store is
   measured against the budget.
+- A frame's GPU cost in a game is not judged on the high tier's new desktop: at the GPU's level
+  `auto`, Yuna's three runs gave 114 to 291 µs, and other compositors' differ as much
+  ([measurements](measurements.md)). KWin's gave 124 to 138 µs. The bench's `game` scenario is to
+  be run again at the level `high`, which the owner sets. Before Stage 2a's exit.
+- The bench does not mark as failed a `game` run in which its client showed no frame: one of
+  Mutter's three on 2026-12-23. Until it does, a run's frames are read before its figures. Before
+  the rivals are next measured, at Stage 2a's exit.
 - GLES types reach three modules beside `render.rs`: `state.rs` holds the renderer, `output.rs`
   each output's buffer and damage tracker, `dmabuf.rs` the import. Stage 2's Vulkan renderer
   replaces all four. Paid at Stage 2a, M2.9 (Vulkan the default).
@@ -1199,8 +1212,10 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   ([measurements](measurements.md)): a cost in proportion to what is drawn, not to what changed
   ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
   item 4). Skipping a subtree nothing changed needs marks recorded when a batch applies, which
-  ADR-0133 rules out. Waits for the latch's timed run, on the owner's go: past ADR-0133's 417 µs
-  at 1,500 drawn windows, an ADR that revisits ADR-0133 is put to the owner.
+  ADR-0133 rules out. The latch's timed run of 2026-12-23 met ADR-0133's 417 µs at 1,500 drawn
+  windows, a moving camera closest, 405 µs at the 99th percentile ([measurements](measurements.md)):
+  a layout that draws more, or a slower machine, passes it. Past it, an ADR that revisits ADR-0133
+  is put to the owner.
 - A render list's entries do not yet carry their update rate nor whether an effect touches them,
   which ADR-0133 gives them so that planes need no rework: nothing reads them before planes.
   Paid at Stage 2b, with direct scanout
