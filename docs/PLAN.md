@@ -23,7 +23,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   the budgets' new figures, in place of ADR-0077's. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
 - **M2.7c**, **M2.8a**, **M2.8a2** and **M2.8b** done on 2026-12-24 (ADR-0202 to ADR-0206); M2.8
-  split in three. Waiting for the owner: M2.8b's frame timed on the laptop
+  split, then M2.8c split in three (M2.8c to M2.8e). Waiting for the owner: M2.8b's frame timed on the laptop
   ([owner runs](owner-runs.md)). Next: **M2.8c**.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
@@ -50,8 +50,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   (ADR-0140). Then, in its own commit with its story, 1 MiB per client and a bound on the clients
   a seat connects ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)).
   *Done when* no test or example names a Smithay type and M2.1's figures hold.
-- **M2.3 WLCS.** `yuna-wlcs`, WLCS in CI, its passing tests recorded as a list. *Done when* CI
-  fails if a passing test fails.
+- **M2.3 WLCS.** `yuna-wlcs`, in CI. *Done when* CI fails if a passing test fails.
 - **M2.4a to M2.4d** done: the map's checks and the contracts (ADR-0151); the table of tasks
   (ADR-0152); one event stream and the pidfd (ADR-0153, ADR-0156, ADR-0157); a frame's identity
   (ADR-0155).
@@ -64,8 +63,8 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   with their timeout, the bounds of what ADR-0131 leaves unbounded; property tests. *Done when*
   the column of three and the late fence pass as scenarios on the model (ADR-0161 to ADR-0167).
 - **M2.6b Minimising and a floating agent's seat.** ADR-0168: minimised, a state of the layout
-  model, sent nothing, back in its place; X11 too. ADR-0169: `--floating`. *Done when* a window that minimises gets nothing for 10 s on an agent's seat, then
-  comes back in its place, and a window of 8,692 × 64 opens at its size with `--floating`.
+  model, sent nothing, back in its place; X11 too. ADR-0169: `--floating`. Done, both stories
+  tested.
 - **M2.6c The IPC.** Done on 2026-12-13 (ADR-0180 to ADR-0185): the socket, `yuna msg`, reads,
   events, commands. *Done when* a story of SlimeEngine's `resized` passes through `yuna msg`, and
   uwui's and Pluto's queries through `yuna msg --json`. SlimeEngine's own `resized` runs in
@@ -105,14 +104,16 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   [ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)'s ramp test
   pass on lavapipe, and an `A2B10G10R10` composition is timed per tier.
 - **M2.8c The renderer in Yuna, behind a switch**, GLES the default. The program feeds the scene;
-  clients' buffers imported, damaged regions uploaded, each buffer's device named; captures; the
-  queue's priority a parameter, the deadline led from the GPU's timestamps
+  clients' shared memory drawn, its damaged regions alone uploaded; captures. *Done when* every
+  headless test passes on both renderers, those of GPU buffers set apart.
+- **M2.8d The GPU's buffers.** dmabufs imported, clients' drawing waited for, each buffer's device
+  named, `--gpu` with Vulkan. *Done when* an agent's script finds RADV and lavapipe alike, nothing
+  deduced from the GPU's maker
+  ([ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md)).
+- **M2.8e Time.** The queue's priority a parameter, the deadline led from the GPU's timestamps
   ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
-  *Done when* the headless tests pass on both renderers, an agent's script finds RADV and
-  lavapipe alike, nothing deduced from the GPU's maker
-  ([ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md)), and
-  M2.8a2's runs under load are made again on lavapipe, drawing off the loop weighed on their
-  figures.
+  *Done when* M2.8a2's runs under load are made again on lavapipe, drawing off the loop weighed on
+  their figures.
 - **M2.9 Vulkan the default.** GLES, EGL and their globals removed. *Done when* the processor
   tier meets its budget, Yuna's own code allocates nothing a frame, and the start budget holds.
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and
