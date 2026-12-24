@@ -247,6 +247,10 @@ and ends the programs it started then.
 `yuna --headless` prints `WAYLAND_DISPLAY=<socket>`; a client started with that variable connects
 to it. It draws on llvmpipe; `--gpu` draws on the primary GPU's render node instead, and
 `--gpu=/dev/dri/renderD128` on that node's GPU; the log's `the renderer's GPU` line names the node.
+`--renderer=vulkan` draws with Yuna's own renderer in place of GLES, on the processor alone for now
+([ADR-0208](docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)),
+which `yuna mcp` takes too: in the shell, `VK_DRIVER_FILES=$YUNA_LAVAPIPE_ICD` keeps it to the
+shell's driver, as the package does; without it, Vulkan looks at the machine's.
 The tests never use `--gpu`. SIGTERM or Ctrl-C stops it and removes its sockets. To run one of the tests'
 applications in it by hand, without a screen of your own:
 `PATH=$YUNA_APPLICATIONS_PATH:$PATH WAYLAND_DISPLAY=<socket> vkcube --wsi wayland`. Its last line,
@@ -338,7 +342,7 @@ The timings are measured on an idle machine, one measurement at a time, and go t
 [`docs/measurements.md`](docs/measurements.md).
 
 `scripts/check.sh` runs these steps, in order, and stops at the first failure; `scripts/check.sh
-only <step>` runs one:
+only <step>` runs one, `scripts/check.sh except <step>` all the others:
 
 1. `rules`, the workspace's own: `rust-version` in `Cargo.toml` equals the toolchain's version,
    every crate takes the workspace's lints, and no test or example of `yuna` names Smithay
@@ -349,17 +353,19 @@ only <step>` runs one:
 4. `map`, `scripts/crate-map.py`: the crate map, `crates/map.toml`, against the code
    ([ADR-0151](docs/adr/0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md));
 5. `tests`, the build and the tests;
-6. `wlcs`, WLCS's tests that `crates/yuna-wlcs/expected.txt` expects to pass, against the
+6. `tests-vulkan`, the tests that run a whole Yuna, drawn once more with Vulkan
+   (`YUNA_TEST_RENDERER=vulkan`);
+7. `wlcs`, WLCS's tests that `crates/yuna-wlcs/expected.txt` expects to pass, against the
    module built here ([ADR-0149](docs/adr/0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md));
-7. `rustdoc`, the documentation, `cargo doc`, warnings as errors;
-8. `dependencies`, `cargo deny`: licences compatible with GPL-3.0-or-later; every RustSec advisory
+8. `rustdoc`, the documentation, `cargo doc`, warnings as errors;
+9. `dependencies`, `cargo deny`: licences compatible with GPL-3.0-or-later; every RustSec advisory
    and every yanked crate, on any dependency, direct or not; the sources of the dependencies. It
    reads the advisory database from the network;
-9. `links`, between the tracked Markdown files, offline, anchors included;
-10. `lengths`, of `AGENTS.md` (1,500 words at most) and `docs/PLAN.md` (2,000), read at every
+10. `links`, between the tracked Markdown files, offline, anchors included;
+11. `lengths`, of `AGENTS.md` (1,500 words at most) and `docs/PLAN.md` (2,000), read at every
     session;
-11. `indexes`: the ADRs' index written from the ADRs, and the changelog's fragments' form;
-12. `script-tests`: the tests of those scripts and of the crate map's, and of the path filters of
+12. `indexes`: the ADRs' index written from the ADRs, and the changelog's fragments' form;
+13. `script-tests`: the tests of those scripts and of the crate map's, and of the path filters of
     SlimeEngine's and Opium's jobs.
 
 `scripts/test-check.sh` proves that each step stops what it guards against
@@ -582,8 +588,8 @@ baseline does.
 ## Continuous integration
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `scripts/check.sh` in the same shell, on
-each push to `main`, each pull request, and every Monday. The checks stay one job while one is
-enough ([ADR-0114](docs/adr/0114-gpl-3-0-or-later-public-the-logo-apart.md)); beside them, the
+each push to `main`, each pull request, and every Monday, in two jobs: `vulkan` runs the step
+`tests-vulkan`, `check` every other one, which leaves it room under its 20 minutes; beside them, the
 `package` job builds Yuna's package, and the `parity` job runs
 [the parity script](#the-parity-script), HEAD against the pinned baseline, with the whole history
 checked out, and the `wlcs` job runs every test of [WLCS](#wlcs).
@@ -711,12 +717,13 @@ an `added-` fragment; one renamed or removed raises the revision too.
 
 Stage 2a's parity net holds files the same way, though they are not contracts
 ([ADR-0139](docs/adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)).
-`crates/yuna/tests/headless/captures_held.rs` compares captures of eight scenes with the PNGs in
-`crates/yuna/tests/captures/`: a change to what Yuna draws fails it, saying for each class of pixel
+`crates/yuna/tests/headless/captures_held.rs` compares captures of fourteen scenes with the PNGs in
+`crates/yuna/tests/captures/`, and in its `vulkan/` where Vulkan draws otherwise: a change to what Yuna draws fails it, saying for each class of pixel
 how many changed and by how much, and writing the image captured and a difference image to a
 temporary folder it names. A change made on purpose, a Mesa update or a blending an ADR decided,
 is looked at in those images, then rewritten with `YUNA_WRITE_CAPTURES=1 cargo test -p yuna --test
-headless captures_held`, the new PNGs in the diff. The protocol traces in
+headless captures_held`, then once more with `YUNA_TEST_RENDERER=vulkan` and
+`VK_DRIVER_FILES=$YUNA_LAVAPIPE_ICD`, the new PNGs in the diff. The protocol traces in
 `crates/yuna/tests/traces/` work the same way: a change of protocol behaviour fails
 `cargo test -p yuna --test headless traces::` with a diff whose hunks name their client and
 object, and a change made on purpose is rewritten with `YUNA_WRITE_TRACES=1` and read in the diff.

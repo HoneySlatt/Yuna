@@ -3,13 +3,15 @@
 #
 #   nix develop -c scripts/check.sh
 #
-# CI runs it unchanged, in the same shell (.github/workflows/ci.yml); a change of Markdown files
+# CI runs every step of it, in the same shell (.github/workflows/ci.yml); a change of Markdown files
 # alone runs `scripts/check.sh docs` instead (.github/workflows/docs.yml). The shell (flake.nix) gives the
 # pinned toolchain and every tool used here. `cargo deny` needs the network to read the advisories;
 # every other step works offline once the dependencies are fetched.
 #
 # Each check is a step with a name; `scripts/check.sh only <step>` runs one, which
-# scripts/test-check.sh uses to prove that each stops what it guards against.
+# scripts/test-check.sh uses to prove that each stops what it guards against, and
+# `scripts/check.sh except <step>` runs the others: CI runs `tests-vulkan` in a job of its own,
+# beside the rest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -75,6 +77,16 @@ check_map() {
 check_tests() {
     step "Build and tests"
     cargo test --workspace --locked
+}
+
+# The tests that run a whole Yuna, once more with its Vulkan renderer (ADR-0208), on Mesa's driver
+# for the CPU: the step above draws them with GLES, the default. Yuna's other tests draw nothing,
+# or name their renderer.
+check_tests_vulkan() {
+    step "Yuna's tests, drawn with Vulkan"
+    YUNA_TEST_RENDERER=vulkan VK_DRIVER_FILES="$YUNA_LAVAPIPE_ICD" \
+        cargo test --locked --package yuna --test headless --test mcp --test applications \
+        --test consumers --test command_line
 }
 
 # WLCS's tests that crates/yuna-wlcs/expected.txt expects to pass, against the module built here
@@ -144,7 +156,7 @@ check_script_tests() {
 }
 
 DOCUMENT_STEPS=(links lengths indexes script-tests)
-CODE_STEPS=(rules format lints map tests wlcs rustdoc dependencies)
+CODE_STEPS=(rules format lints map tests tests-vulkan wlcs rustdoc dependencies)
 
 run_step() {
     case "$1" in
@@ -153,6 +165,7 @@ run_step() {
     lints) check_lints ;;
     map) check_map ;;
     tests) check_tests ;;
+    tests-vulkan) check_tests_vulkan ;;
     wlcs) check_wlcs ;;
     rustdoc) check_rustdoc ;;
     dependencies) check_dependencies ;;
@@ -188,13 +201,25 @@ only)
     esac
     run_step "$2"
     ;;
+except)
+    [ $# -eq 2 ] || { echo "usage: scripts/check.sh except <step>" >&2; exit 2; }
+    require_shell
+    case " ${CODE_STEPS[*]} ${DOCUMENT_STEPS[*]} " in
+    *" $2 "*) ;;
+    *) run_step "$2" ;; # refuses it, naming the steps
+    esac
+    for name in "${CODE_STEPS[@]}" "${DOCUMENT_STEPS[@]}"; do
+        [ "$name" = "$2" ] || run_step "$name"
+    done
+    step "All checks passed but $2, left out"
+    ;;
 "")
     require_shell
     for name in "${CODE_STEPS[@]}" "${DOCUMENT_STEPS[@]}"; do run_step "$name"; done
     step "All checks passed"
     ;;
 *)
-    echo "usage: scripts/check.sh [docs | only <step>]" >&2
+    echo "usage: scripts/check.sh [docs | only <step> | except <step>]" >&2
     exit 2
     ;;
 esac

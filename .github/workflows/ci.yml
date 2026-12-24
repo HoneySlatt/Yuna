@@ -1,7 +1,7 @@
 # Runs scripts/check.sh, every automated check of the definition of done (AGENTS.md), in the same Nix
-# development shell that agents and the owner use (ADR-0036); beside it, the parity script and
-# WLCS's whole suite; and builds Yuna's Nix package, a contract the owner's other projects use
-# (ADR-0058, ADR-0089). Actions are pinned to commit SHAs, their release in a comment.
+# development shell that agents and the owner use (ADR-0036), its steps in two jobs; beside it,
+# the parity script and WLCS's whole suite; and builds Yuna's Nix package, a contract the owner's
+# other projects use (ADR-0058, ADR-0089). Actions are pinned to commit SHAs, their release in a comment.
 name: CI
 
 on:
@@ -44,7 +44,27 @@ jobs:
       - name: Let an unprivileged user make namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
-      - run: nix develop --no-update-lock-file --command scripts/check.sh
+      # Every step but the tests drawn with Vulkan, which the next job runs.
+      - run: nix develop --no-update-lock-file --command scripts/check.sh except tests-vulkan
+        env:
+          YUNA_REQUIRE_NAMESPACES: "1"
+
+  # The tests that run a whole Yuna, drawn with its Vulkan renderer (ADR-0208): a step of
+  # scripts/check.sh in a job of its own, so that it does not share the checks' 20 minutes.
+  vulkan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      # The seats' namespaces, as in the job above.
+      - name: Let an unprivileged user make namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: nix develop --no-update-lock-file --command scripts/check.sh only tests-vulkan
         env:
           YUNA_REQUIRE_NAMESPACES: "1"
 
@@ -118,21 +138,23 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
-      # Built, then run from an empty environment as a consumer's CI would: it must find its own
-      # Mesa and Xwayland, print its socket, and stop cleanly on SIGTERM.
+      # Built, then run from an empty environment as a consumer's CI would, with each renderer: it
+      # must find its own Mesa and Xwayland, print its socket, and stop cleanly on SIGTERM.
       - run: nix build --no-update-lock-file --print-build-logs .#yuna
       # What the owner runs to time the renderer (docs/owner-runs.md).
       - run: nix build --no-update-lock-file --print-build-logs --no-link .#compose
       - run: |
-          runtime=$(mktemp -d)
-          env -i XDG_RUNTIME_DIR="$runtime" result/bin/yuna --headless --agent-seat \
-            --output 1280x720@60,1 > "$runtime/out" &
-          pid=$!
-          for _ in $(seq 100); do grep -q '^XAUTHORITY=' "$runtime/out" && break; sleep 0.1; done
-          grep '^WAYLAND_DISPLAY=' "$runtime/out"
-          grep '^DISPLAY=' "$runtime/out"
-          kill -TERM "$pid"
-          wait "$pid"
+          for renderer in gles vulkan; do
+            runtime=$(mktemp -d)
+            env -i XDG_RUNTIME_DIR="$runtime" result/bin/yuna --headless --agent-seat \
+              --renderer=$renderer --output 1280x720@60,1 > "$runtime/out" &
+            pid=$!
+            for _ in $(seq 100); do grep -q '^XAUTHORITY=' "$runtime/out" && break; sleep 0.1; done
+            grep '^WAYLAND_DISPLAY=' "$runtime/out"
+            grep '^DISPLAY=' "$runtime/out"
+            kill -TERM "$pid"
+            wait "$pid"
+          done
       # The installed `yuna mcp` starts an agent's program, from an empty environment: the wrapped
       # Yuna finds `yuna-init` beside its own executable (ADR-0175). Its input stays open until
       # the program's answer comes, then closes, which stops it.
