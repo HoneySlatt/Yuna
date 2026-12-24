@@ -307,6 +307,15 @@ struct Wire {
     closed: bool,
 }
 
+impl Drop for Wire {
+    /// Shuts the connection down, so that Yuna sees it leave at its next round, as the test
+    /// [`Client`]'s own drop does: a plain close would not end it while a process another test
+    /// forked, between its fork and its exec, holds a copy of its descriptor.
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
 impl Wire {
     fn connect(socket: &Path) -> Wire {
         let stream = UnixStream::connect(socket).expect("the IPC socket accepts a connection");
@@ -1471,6 +1480,25 @@ fn a_subscriber_answers_nothing_more_and_its_leaving_stops_the_events() {
         0,
         "a subscriber that hung up is closed at once, no write needed"
     );
+}
+
+/// A subscriber that leaves while another copy of its socket's descriptor exists, as in a process
+/// another test forked and has not yet run its program in, is closed at once all the same: its
+/// [`Wire`] shuts the connection down rather than only closing it.
+#[test]
+fn a_subscriber_leaving_while_a_copy_of_its_socket_lives_is_closed_at_once() {
+    let mut bench = Bench::new("left-with-a-copy");
+    let mut client = Client::connect(&mut bench.compositor);
+    let window = bench.open(&mut client, "org.example.Copy", "copy");
+    let subscriber = Subscriber::new(&mut bench);
+    let copy = subscriber.wire.stream.try_clone().expect("a copy");
+    drop(subscriber);
+    bench.settle();
+    client.set_title(window, "unwatched");
+    client.roundtrip(&mut bench.compositor);
+    bench.settle();
+    assert_eq!(bench.compositor.windows_described_for_events(), 0);
+    drop(copy);
 }
 
 /// A subscription to a kind Yuna does not know, to none, or to MCP's own `program_exited` is
