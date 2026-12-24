@@ -394,6 +394,8 @@ impl Scene {
             }
         }
         view.lists_since_whole += 1;
+        view.lists += 1;
+        list.data.number = view.lists;
         view.last_frame = Some(list.data.frame);
         if view.config.copies.is_some() && !view.left_out {
             list.data.copy_of = copy_source(views, id, revision);

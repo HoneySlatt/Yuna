@@ -60,8 +60,8 @@
 //!   rounded corners; a group below opacity 1 hides nothing. An entry is unchanged when what the
 //!   renderer is given of it is: a move that changes neither the pixels a node takes nor the
 //!   part of its buffer shown there is none, and a change of its opaque region alone is one, since
-//!   its opaque pieces are drawn otherwise than the rest of it. A node's damage is its own entry's and its view's:
-//!   another view never sees it.
+//!   its opaque pieces are drawn otherwise than the rest of it. A node's damage is its own entry's
+//!   and its view's: another view never sees it.
 //! - **Damage by buffer age.** A list gives what to draw again into a buffer of each age up to
 //!   [`BUFFER_AGES`]; older is drawn whole, as is a view's first list.
 //! - **A view sees its root in the root's own space.** The root's own position is not counted:

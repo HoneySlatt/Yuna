@@ -162,10 +162,10 @@ impl Record {
     }
 
     /// Whether `self` draws what `old` drew, its content's generation apart: the same place,
-    /// region, transform, opacity, corners, description, opaqueness and opaque region, and the same source of a
-    /// buffer of the same size, or the same fill. Floats are compared by their bits. The buffer
-    /// itself is not compared: a new one comes with a new generation, whose damage the surface
-    /// gives.
+    /// region, transform, opacity, corners, description, opaqueness and opaque region, and the same
+    /// source of a buffer of the same size, or the same fill. Floats are compared by their bits.
+    /// The buffer itself is not compared: a new one comes with a new generation, whose damage the
+    /// surface gives.
     // Always inlined, whatever its callers: called, it cost the walk 2.5 instructions an entry of
     // `examples/latch.rs`'s `grid-1500/commit`, under callgrind.
     #[inline(always)]
@@ -232,6 +232,8 @@ pub(crate) struct View {
     /// The lists latched since the view was added, or since a change of its configuration drew
     /// it whole: 0 before its first, which is drawn whole.
     pub(crate) lists_since_whole: u64,
+    /// The lists it gave since it was added: the last one's number.
+    pub(crate) lists: u64,
     /// The scene's revision at the last latch that walked.
     pub(crate) latched_revision: Option<u64>,
     /// The frame of the last list it gave: the image a view that copies it copies.
@@ -264,6 +266,7 @@ impl View {
                 .collect(),
             ring_head: 0,
             lists_since_whole: 0,
+            lists: 0,
             latched_revision: None,
             last_frame: None,
             configured: 0,

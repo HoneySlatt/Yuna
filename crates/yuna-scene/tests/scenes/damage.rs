@@ -481,6 +481,42 @@ fn a_change_of_the_opaque_region_alone_damages_its_entry() {
     latch_unchanged(&mut stage.scene, view);
 }
 
+/// A view numbers the lists it gives, and no other: what tells a renderer how old an image is.
+#[test]
+fn a_view_numbers_the_lists_it_gives() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let fill = stage.fill(root, Rect::new(0.0, 0.0, 10.0, 10.0));
+    stage.apply();
+    let (view, other) = (stage.view(50, 50, 120), stage.view(50, 50, 120));
+    let mut numbers = Vec::new();
+    for frame in 1..4 {
+        let place = Point {
+            x: frame as f64,
+            y: 0.0,
+        };
+        stage.batch.set_position(fill, place);
+        stage.apply();
+        let list = latch(&mut stage.scene, view, frame);
+        numbers.push(list.number());
+        give_back(&mut stage.scene, list);
+        // Nothing changed: no list, and no number.
+        latch_unchanged(&mut stage.scene, view);
+    }
+    // A change of its configuration draws it whole, and does not start again.
+    stage
+        .scene
+        .configure_view(view, config(root, 60, 50, 120))
+        .expect("a configuration");
+    let list = latch(&mut stage.scene, view, 5);
+    numbers.push(list.number());
+    give_back(&mut stage.scene, list);
+    assert_eq!(numbers, [1, 2, 3, 4]);
+    let list = latch(&mut stage.scene, other, 6);
+    assert_eq!(list.number(), 1);
+    give_back(&mut stage.scene, list);
+}
+
 /// The list tells where each entry hides what lies behind it, in the view's pixels as they are
 /// turned: its opaque region rounded inward, less its rounded corners' squares.
 #[test]

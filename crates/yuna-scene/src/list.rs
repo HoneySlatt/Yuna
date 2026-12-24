@@ -40,6 +40,8 @@ pub(crate) struct ListData {
     /// Its place in its view's pool.
     pub(crate) pool_index: usize,
     pub(crate) frame: FrameId,
+    /// Its place among the lists its view gave, from 1.
+    pub(crate) number: u64,
     pub(crate) entries: Vec<Entry>,
     /// The damage of every age, one after the other; `ages` cuts them.
     pub(crate) damage: Vec<PixelRect>,
@@ -213,6 +215,7 @@ impl RenderList {
             view,
             pool_index,
             frame: FrameId(0),
+            number: 0,
             entries: Vec::new(),
             damage: Vec::new(),
             ages: std::array::from_fn(|_| 0..0),
@@ -239,6 +242,18 @@ impl RenderList {
     /// The frame it was latched for.
     pub fn frame(&self) -> FrameId {
         self.data.frame
+    }
+
+    /// Its place among the lists its view gave, from 1: a buffer that holds the image of the list
+    /// numbered `n` is as old, for [`damage`](RenderList::damage), as this number less `n`, however
+    /// many of the lists between were drawn.
+    pub fn number(&self) -> u64 {
+        self.data.number
+    }
+
+    /// The scene it is of.
+    pub fn scene(&self) -> SceneId {
+        self.data.scene
     }
 
     /// The view that latched it.
