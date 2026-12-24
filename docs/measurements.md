@@ -15,7 +15,7 @@ Counts, which no load moves, on the high tier's desktop (Ryzen 7 7800X3D, 32 GB,
 rustc 1.100.1), other projects' builds running beside.
 
 - **What the check saw** ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)):
-  every frame of the 629 headless tests, those that run the `yuna` program apart, and of WLCS's
+  every frame of the 633 headless tests, those that run the `yuna` program apart, and of WLCS's
   149, and of 800 more random sequences of requests (`PROPTEST_CASES=200`): no difference left.
   Its first version saw 3,600 more. On the way it found one bug of the scene, a node past the
   device limit squeezed, and several of the feed. By hand, with the check turned on in the `yuna`
@@ -48,8 +48,8 @@ rustc 1.100.1), other projects' builds running beside.
   | a surface's name kept past its life | 5 |
   | a buffer's name kept past its life | 4 |
 
-- **What it costs the tests**: with and without the check, side by side on a loaded machine, 342 s
-  against 331 s for 619 headless tests. The program, which leaves it off, pays nothing.
+- **What its first version cost the tests**: with and without it, side by side on a loaded machine,
+  342 s against 331 s for 619 headless tests. The program, which leaves it off, pays nothing.
 - **The latch's instructions**, a repeat of each case of `crates/yuna-scene/examples/latch.rs`,
   built as the parity script builds it, callgrind at 40 and 20 repeats, the difference over 20.
   Before: `35e003b`; after: a node past the device limit cut with its source, on a path of its own.

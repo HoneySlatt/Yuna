@@ -670,21 +670,34 @@ impl Client {
             .set_window_geometry(x, y, w, h);
     }
 
-    /// Says what of the window's surface is opaque, for the next commit, in logical units: one
-    /// rectangle `(x, y, width, height)`, or nothing.
-    pub fn set_opaque_region(&mut self, window: usize, rect: Option<(i32, i32, i32, i32)>) {
+    /// Attaches to `surface` a new buffer of `width` × `height` pixels of `colour`, and tells no
+    /// damage.
+    pub fn attach_without_damage(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        (width, height): (i32, i32),
+        colour: u32,
+    ) {
+        let pixels = vec![colour; (width * height) as usize];
+        let buffer = self.buffer(width, height, &pixels);
+        surface.attach(Some(&buffer), 0, 0);
+    }
+
+    /// Says what of `surface` is opaque, for its next commit: rectangles `(x, y, width, height)` in
+    /// logical units.
+    pub fn set_opaque_region(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        rects: &[(i32, i32, i32, i32)],
+    ) {
         let qh = self.queue.handle();
         let compositor = self.state.compositor.as_ref().expect("wl_compositor");
-        let surface = &self.state.windows[window].surface;
-        let region = rect.map(|(x, y, width, height)| {
-            let region = compositor.create_region(&qh, ());
+        let region = compositor.create_region(&qh, ());
+        for &(x, y, width, height) in rects {
             region.add(x, y, width, height);
-            region
-        });
-        surface.set_opaque_region(region.as_ref());
-        if let Some(region) = region {
-            region.destroy();
         }
+        surface.set_opaque_region(Some(&region));
+        region.destroy();
     }
 
     /// Asks for fullscreen, or to leave it.

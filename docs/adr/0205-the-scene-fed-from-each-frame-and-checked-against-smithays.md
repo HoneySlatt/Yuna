@@ -88,13 +88,16 @@ Made at M2.8a, within ADR-0133 and
 
 - Every headless test that starts a compositor in its own process also tests the scene, through the
   one configuration those tests share (`checked()`); a new test starts from it.
-- The check has its exceptions, each named where it is made (`check.rs`). Two frames are not
-  checked, nor the damage of the one after: one with a surface farther than 2³⁰ pixels from its
+- The check has its exceptions, each named where it is made (`check.rs`). Two kinds of frame are
+  not checked, nor the damage of the one after: one with a surface farther than 2³⁰ pixels from its
   window, which Smithay places wrongly, and one with a node past the scene's bounds, which the
   scene leaves out. Where a subsurface's edge falls on an exact half pixel left of or above the
   output, Smithay rounds the other way
   ([ADR-0187](0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)), and
-  the part of its buffer is compared to a pixel. After a drawing that failed, the pixels are not
+  the part of its buffer is compared to a pixel. An opaque region is rounded inward by the scene and
+  to the nearest pixel by Smithay: the scene may call opaque no more than Smithay does, and must
+  call so a surface told opaque whole. What shows is not compared at the frame where such a region
+  changes. After a drawing that failed, the pixels are not
   compared, the buffer holding part of a frame.
 - Smithay shows the wrong part of a buffer its client turned by a quarter, once cut by its window or
   its viewport: it takes the turn the other way round. The scene shows the right one, and the check

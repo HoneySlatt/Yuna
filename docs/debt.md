@@ -1256,6 +1256,10 @@ feeds it and draws it from M2.8c.
   too. The scene is fed the right part, and such a buffer's damage whole. No program is known to
   turn its buffers here, no output being turned. Paid at M2.9 (Vulkan the default), where Smithay
   draws no more; the damage read as given, at M2.16 (the store, wired).
+- A content told opaque within its translucent shadow leaves, at a fractional scale, see-through
+  pixels in the output's edge columns: the filter mixes the shadow in, and GLES does not blend what
+  is told opaque (alpha 159 and 223 seen, where 255 is right). The scene calls such an entry opaque
+  too. Paid at M2.8b (the Vulkan renderer), which decides what an opaque entry skips.
 - The scene cannot be asked for a whole list: a view whose picture did not change gives none, even
   when the buffer to draw in is new (an output configured there and back between two frames) or
   lost its content (a drawing that failed). GLES draws whole there. Nothing draws from the scene

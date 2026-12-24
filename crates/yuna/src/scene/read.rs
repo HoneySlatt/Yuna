@@ -397,12 +397,12 @@ impl Reader {
         if same_buffer.is_none() || seen != Some(now) {
             read.generation += 1;
             let size = buffer.new.size;
-            if onto_surface(data.buffer_transform()).swaps_axes() {
+            let changed = data.damage_since(seen);
+            if onto_surface(data.buffer_transform()).swaps_axes() && !changed.is_empty() {
                 // Smithay turns the damage a client gives on its surface the wrong way round, and
                 // mixes it with what it gives on its buffer: where it lies is not known.
                 picture.damage.push(whole_of(size));
             } else {
-                let changed = data.damage_since(seen);
                 picture.damage.extend(
                     changed
                         .into_iter()

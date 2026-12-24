@@ -7,7 +7,9 @@ use yuna::Compositor;
 use yuna_types::{OutputId, PixelRect};
 
 use crate::client::Client;
-use crate::{RED, TILE, advance_to, boundary, manual_compositor, on_output, run_armed_deadlines};
+use crate::{
+    BLUE, RED, TILE, advance_to, boundary, manual_compositor, on_output, run_armed_deadlines,
+};
 
 /// Each turn, and what a surface shows of [`quarters`] when its client says it turned it so: its
 /// top-left, top-right, bottom-left and bottom-right quarters. The client turned its content
@@ -22,6 +24,8 @@ const TURNS: [(Turn, &str); 8] = [
     (Turn::Flipped180, "BWRG"),
     (Turn::Flipped270, "WGBR"),
 ];
+
+const GREEN: u32 = 0xFF_00_FF_00;
 
 /// The size of [`quarters`].
 const SIZE: (i32, i32) = (40, 20);
@@ -169,7 +173,48 @@ fn a_shown_buffer_turned_again_and_shown_in_other_parts() {
     }
 }
 
-/// A shown surface whose client says it opaque, then in part, then not at all.
+/// A shown window whose client commits a new buffer, turned as the last, and tells no damage.
+#[test]
+fn a_turned_buffer_replaced_without_damage() {
+    for (turn, _) in TURNS {
+        let mut compositor = manual_compositor();
+        let mut client = Client::connect(&mut compositor);
+        let window = open_turned(&mut compositor, &mut client, turn, TILE);
+        client.attach(window, SIZE.0, SIZE.1, RED);
+        client.commit(window);
+        client.roundtrip(&mut compositor);
+        run_armed_deadlines(&mut compositor);
+        let drawn = compositor.counters().frames_drawn;
+
+        let surface = client.window(window).surface.clone();
+        client.attach_without_damage(&surface, SIZE, RED);
+        client.commit(window);
+        client.roundtrip(&mut compositor);
+        run_armed_deadlines(&mut compositor);
+        assert_eq!(compositor.counters().frames_drawn, drawn, "{turn:?}");
+    }
+}
+
+/// A turned buffer whose sides are no multiple of its scale: a client's fault, which shows.
+#[test]
+fn a_turned_buffer_no_multiple_of_its_scale() {
+    for (turn, _) in TURNS {
+        let mut compositor = manual_compositor();
+        let mut client = Client::connect(&mut compositor);
+        let window = client.open_window(&mut compositor);
+        client.ack(window);
+        client.attach(window, 41, 21, RED);
+        let surface = client.window(window).surface.clone();
+        surface.set_buffer_transform(turn);
+        surface.set_buffer_scale(2);
+        client.commit(window);
+        client.roundtrip(&mut compositor);
+        run_armed_deadlines(&mut compositor);
+    }
+}
+
+/// A shown surface whose client says it opaque, then in part, then not at all, with a new buffer
+/// damaged whole each time.
 #[test]
 fn a_shown_surface_said_opaque_then_not() {
     let mut compositor = manual_compositor();
@@ -177,13 +222,70 @@ fn a_shown_surface_said_opaque_then_not() {
     let start = compositor.now();
     let window = client.open_window(&mut compositor);
     client.ack(window);
-    let whole = Some((0, 0, TILE.0, TILE.1));
-    let regions = [None, whole, Some((10, 10, 100, 100)), whole, None];
+    let surface = client.window(window).surface.clone();
+    let whole = (0, 0, TILE.0, TILE.1);
+    let regions: [&[_]; 5] = [&[], &[whole], &[(10, 10, 100, 100)], &[whole], &[]];
     for (frame, region) in (1..).zip(regions) {
         client.attach(window, TILE.0, TILE.1, RED);
-        client.set_opaque_region(window, region);
+        client.set_opaque_region(&surface, region);
         client.commit(window);
         client.roundtrip(&mut compositor);
         advance_to(&mut compositor, &mut client, boundary(start, frame));
+    }
+}
+
+/// The same of a subsurface over its parent, its new buffers of the same pixels, with no damage.
+#[test]
+fn an_opaque_region_changed_without_damage() {
+    let mut compositor = manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    let start = compositor.now();
+    let window = client.open_window(&mut compositor);
+    client.ack(window);
+    client.attach(window, TILE.0, TILE.1, BLUE);
+    let sub = client.add_subsurface_at(window, (100, 100));
+    let surface = client.subsurface(sub).surface.clone();
+    client.commit(window);
+    client.roundtrip(&mut compositor);
+    advance_to(&mut compositor, &mut client, boundary(start, 1));
+    let (part, whole) = ((0, 0, 25, 50), (0, 0, 50, 50));
+    let regions: [&[_]; 6] = [&[part], &[], &[whole], &[part], &[whole], &[]];
+    for (frame, region) in (2..).zip(regions) {
+        client.set_opaque_region(&surface, region);
+        client.attach_without_damage(&surface, (50, 50), GREEN);
+        surface.commit();
+        client.roundtrip(&mut compositor);
+        advance_to(&mut compositor, &mut client, boundary(start, frame));
+    }
+}
+
+/// Opaque regions whose edges fall between pixels at scale 1.5: rectangles that meet on half a
+/// pixel, more of them than the scene keeps, and a content within its shadow.
+#[test]
+fn an_opaque_region_between_pixels() {
+    let (width, height) = TILE;
+    let columns = |edges: &[i32]| -> Vec<(i32, i32, i32, i32)> {
+        edges
+            .windows(2)
+            .map(|pair| (pair[0], 0, pair[1] - pair[0], height))
+            .collect()
+    };
+    let nine: Vec<i32> = (0..9).map(|n| 100 * n).chain([width]).collect();
+    for (margin, region) in [
+        (0, columns(&[0, 33, width])),
+        (0, columns(&nine)),
+        (30, vec![(30, 30, width, height)]),
+        (31, vec![(31, 31, width, height)]),
+    ] {
+        let mut compositor = manual_compositor();
+        let mut client = Client::connect(&mut compositor);
+        let window = client.open_window(&mut compositor);
+        client.ack(window);
+        client.attach_with_margin(window, TILE, (margin, margin), RED, 0x40_00_00_00);
+        let surface = client.window(window).surface.clone();
+        client.set_opaque_region(&surface, &region);
+        client.commit(window);
+        client.roundtrip(&mut compositor);
+        run_armed_deadlines(&mut compositor);
     }
 }
