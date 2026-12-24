@@ -18,11 +18,10 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   its 417 µs ([measurements](measurements.md)).
 - **A new high tier** from 2026-12-18: a Ryzen 7 7800X3D and an RX 9070 XT
   ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). The
-  rivals were measured again there on 2026-12-23. `game` was run again on 2026-12-25, the
-  GPU's level `high`: the kernel's counter was found to grow when the GPU has a pause, and the
-  figures hold once it is kept awake ([measurements](measurements.md#a-game-again-the-gpu-kept-awake-2026-12-25)).
-  Waiting for the owner: that way of measuring, and the budgets' new figures from it, in an ADR in
-  place of ADR-0077's. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
+  rivals were measured again there on 2026-12-23. Waiting for the owner:
+  `game` measured with the GPU kept awake
+  ([measurements](measurements.md#a-game-again-the-gpu-kept-awake-2026-12-25)), and the budgets'
+  new figures from it, in an ADR replacing ADR-0077. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
 - **M2.7c**, **M2.8a**, **M2.8a2**, **M2.8b** and **M2.8c** done on 2026-12-24 (ADR-0202 to
   ADR-0208). Waiting for the owner: M2.8b's frame timed on the laptop
