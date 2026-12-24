@@ -47,8 +47,8 @@ use rustix::fs::{MemfdFlags, memfd_create};
 use serde_json::Value;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-    wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -149,7 +149,7 @@ struct Window {
 
 impl Window {
     /// Opens the window on `yuna`'s socket, its events read on a thread until Yuna goes: what it
-    /// gets, and whether it has shown.
+    /// gets, and whether Yuna has shown it: input sent before would find no window.
     fn open(yuna: &Yuna) -> (Arc<Mutex<Vec<Got>>>, Arc<Mutex<bool>>) {
         let stream = std::os::unix::net::UnixStream::connect(yuna.runtime_dir().join(&yuna.socket))
             .expect("Yuna's socket");
@@ -195,8 +195,8 @@ impl Window {
         let surface = self.surface.as_ref().expect("its surface");
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, width, height);
+        surface.frame(qh, ());
         surface.commit();
-        *self.shown.lock().expect("the flag") = true;
     }
 
     fn record(&self, got: Got) {
@@ -243,6 +243,21 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Window {
         if let xdg_surface::Event::Configure { serial } = event {
             xdg_surface.ack_configure(serial);
             window.draw(qh);
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for Window {
+    fn event(
+        window: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            *window.shown.lock().expect("the flag") = true;
         }
     }
 }
