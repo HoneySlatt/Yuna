@@ -481,9 +481,9 @@ impl Renderer {
     }
 
     /// Lets the texture of `buffer` go: at once if the GPU is done with it, else at a later call of
-    /// this or of [`draw`](Renderer::draw). Its client destroyed the buffer, and the scene released
-    /// its last use: destroying a buffer does not change what a surface shows. The name is never
-    /// used again for another buffer.
+    /// this or of [`draw`](Renderer::draw). Its caller names nothing by it any more, and the scene
+    /// released its last use: a client that destroys a buffer does not change what a surface shows.
+    /// The name is never used again.
     pub fn forget(&mut self, buffer: BufferId) {
         if let Some(held) = &mut self.held {
             held.textures.forget(buffer);

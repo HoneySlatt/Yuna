@@ -26,6 +26,7 @@ mod client_bound;
 mod colour;
 mod colour_client;
 mod commands;
+mod contents;
 mod core_costs;
 mod dialogs;
 mod dmabuf;

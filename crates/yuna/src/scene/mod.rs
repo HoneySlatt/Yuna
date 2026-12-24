@@ -26,6 +26,7 @@ mod read;
 mod tree;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use wayland_server::protocol::wl_buffer::WlBuffer;
 use wayland_server::protocol::wl_surface::WlSurface;
@@ -42,7 +43,7 @@ use yuna_types::OutputId;
 use crate::Error;
 use crate::frames::FailedDrawings;
 use crate::render::gles::{self, WindowElement};
-use crate::render::vulkan::FRAME_BOUND;
+use crate::render::vulkan::{FRAME_BOUND, VulkanTarget};
 use crate::render::{self, SessionRenderer, Target};
 use crate::state::State;
 use crate::xwayland::ShownMenus;
@@ -72,6 +73,21 @@ pub(crate) struct SceneFeed {
     /// The list and the frame of each output whose drawing passed [`FRAME_BOUND`]: the renderer may
     /// still read what the list draws.
     late: HashMap<OutputId, (RenderList, Frame)>,
+    /// How long a frame is waited for: [`FRAME_BOUND`], but in a test.
+    frame_bound: Duration,
+}
+
+/// Why output `id` has no new frame: `error`, the renderer's.
+fn not_drawn(id: OutputId, error: RenderError) -> Error {
+    Error::Renderer(format!("cannot draw output {}: {error}", id.0))
+}
+
+/// Why output `id` has no new frame: `why`, on the scene's side.
+fn no_frame(id: OutputId, why: impl std::fmt::Debug) -> Error {
+    Error::Renderer(format!(
+        "the scene has no frame of output {}: {why:?}",
+        id.0
+    ))
 }
 
 impl SceneFeed {
@@ -92,7 +108,13 @@ impl SceneFeed {
             past_bounds: FailedDrawings::default(),
             refused: FailedDrawings::default(),
             late: HashMap::new(),
+            frame_bound: FRAME_BOUND,
         })
+    }
+
+    /// Waits for each frame `bound` at most from now on, as a test does to have one late.
+    pub(crate) fn set_frame_bound(&mut self, bound: Duration) {
+        self.frame_bound = bound;
     }
 
     /// Forgets `surface`, which its client destroyed.
@@ -167,29 +189,64 @@ impl SceneFeed {
         shown: (&[Drawn], &ShownMenus),
     ) -> Result<Option<usize>, Error> {
         let id = state.outputs[index].id;
-        let failed = |e: RenderError| Error::Renderer(format!("cannot draw output {}: {e}", id.0));
-        let refused = |why: String| {
-            Error::Renderer(format!("the scene has no frame of output {}: {why}", id.0))
-        };
-        if let SessionRenderer::Vulkan(renderer) = &state.renderer
-            && let Some((_, frame)) = self.late.get(&id)
-        {
-            let done = renderer.is_done(frame);
-            if done == Ok(false) {
-                return Err(failed(RenderError::TimedOut));
-            }
-            if let Some((list, _)) = self.late.remove(&id) {
-                self.scene.return_list(list, &mut self.effects);
-            }
-            done.map_err(failed)?;
+        if let SessionRenderer::Vulkan(renderer) = &state.renderer {
+            self.settle_late(renderer, id)?;
         }
+        self.feed_to_draw(state, index, shown)?;
+        let view = self
+            .view_of(id)
+            .ok_or_else(|| no_frame(id, "it has no view"))?;
+        let output = &mut state.outputs[index];
+        let (SessionRenderer::Vulkan(renderer), Target::Vulkan(target)) =
+            (&mut state.renderer, &mut output.target)
+        else {
+            return Err(render::foreign_target(id.0));
+        };
+        if target.whole_next {
+            self.scene.draw_whole(view).map_err(|e| no_frame(id, e))?;
+        }
+        match self.scene.latch(view, output.frame, &mut self.effects) {
+            Ok(Latch::List(list)) => self.draw_list(renderer, target, id, list),
+            Ok(Latch::Unchanged) => {
+                self.release_textures(renderer);
+                Ok(None)
+            }
+            Ok(Latch::Busy) => Err(no_frame(id, "its last list is still out")),
+            Err(e) => Err(no_frame(id, e)),
+        }
+    }
+
+    /// Takes back the list of output `id`'s late frame, if it has one. Fails while the renderer
+    /// draws it still, or once that drawing failed.
+    fn settle_late(&mut self, renderer: &Renderer, id: OutputId) -> Result<(), Error> {
+        let Some((_, frame)) = self.late.get(&id) else {
+            return Ok(());
+        };
+        let done = renderer.is_done(frame);
+        if done == Ok(false) {
+            return Err(not_drawn(id, RenderError::TimedOut));
+        }
+        if let Some((list, _)) = self.late.remove(&id) {
+            self.scene.return_list(list, &mut self.effects);
+        }
+        done.map(|_| ()).map_err(|e| not_drawn(id, e))
+    }
+
+    /// Feeds the scene the frame of output `index` of `state`. A batch the scene refused, then took
+    /// whole, is logged: the frame is right all the same.
+    fn feed_to_draw(
+        &mut self,
+        state: &State,
+        index: usize,
+        shown: (&[Drawn], &ShownMenus),
+    ) -> Result<(), Error> {
+        let id = state.outputs[index].id;
         match self.feed(state, index, shown) {
-            Ok(Fed::Applied) => {}
+            Ok(Fed::Applied) => Ok(()),
             Ok(Fed::Rebuilt {
                 refusal,
                 again: None,
             }) => {
-                // Drawn whole all the same: the frame is right.
                 if let Some(not_logged) = self.refused.failed(state.clock.now()) {
                     tracing::error!(
                         ?refusal,
@@ -198,64 +255,48 @@ impl SceneFeed {
                         "the scene refused a frame's changes, and was fed it whole"
                     );
                 }
+                Ok(())
             }
             Ok(Fed::Rebuilt {
                 again: Some(refusal),
                 ..
-            }) => return Err(refused(format!("{refusal:?}"))),
-            Err(refusal) => return Err(refused(format!("{refusal:?}"))),
+            }) => Err(no_frame(id, refusal)),
+            Err(refusal) => Err(no_frame(id, refusal)),
         }
-        let view = self
-            .view_of(id)
-            .ok_or_else(|| refused("no view".to_owned()))?;
-        let output = &mut state.outputs[index];
-        let (SessionRenderer::Vulkan(renderer), Target::Vulkan(target)) =
-            (&mut state.renderer, &mut output.target)
-        else {
-            return Err(render::foreign_target(id.0));
-        };
-        if target.whole_next {
-            self.scene
-                .draw_whole(view)
-                .map_err(|e| refused(format!("{e:?}")))?;
-        }
-        let list = match self.scene.latch(view, output.frame, &mut self.effects) {
-            Ok(Latch::List(list)) => list,
-            Ok(Latch::Unchanged) => {
-                self.release_textures(renderer);
-                return Ok(None);
-            }
-            Ok(Latch::Busy) => return Err(refused("its last list is still out".to_owned())),
-            Err(e) => return Err(refused(format!("{e:?}"))),
-        };
+    }
+
+    /// Draws `list`, output `id`'s, into `target`, waits for it, and gives the list back; a list
+    /// whose frame is late is kept, since the renderer may still read what it names.
+    fn draw_list(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &mut VulkanTarget,
+        id: OutputId,
+        list: RenderList,
+    ) -> Result<Option<usize>, Error> {
         let damaged = match list.damage(1) {
             Damage::Whole => 1,
             Damage::Rects(rects) => rects.len(),
         };
-        let drawn = if damaged == 0 {
-            Ok(None)
-        } else {
-            let drawn = renderer.draw(&list, &mut target.canvas, self.reader.copies());
-            drawn.map(Some)
-        };
-        // Until this frame is known to be there, the image holds none.
-        if damaged > 0 {
-            target.draw_whole();
+        if damaged == 0 {
+            self.scene.return_list(list, &mut self.effects);
+            self.release_textures(renderer);
+            return Ok(None);
         }
-        let waited = match &drawn {
-            Ok(Some(frame)) => renderer.wait(frame, FRAME_BOUND),
-            _ => Ok(()),
-        };
-        if let (Ok(Some(frame)), Err(RenderError::TimedOut)) = (&drawn, &waited) {
-            self.late.insert(id, (list, *frame));
-            return Err(failed(RenderError::TimedOut));
+        // Until this frame is known to be there, the image holds none.
+        target.draw_whole();
+        let drawn = renderer.draw(&list, &mut target.canvas, self.reader.copies());
+        let waited = drawn.and_then(|frame| match renderer.wait(&frame, self.frame_bound) {
+            Err(RenderError::TimedOut) => Ok((frame, false)),
+            waited => waited.map(|()| (frame, true)),
+        });
+        if let Ok((frame, false)) = waited {
+            self.late.insert(id, (list, frame));
+            return Err(not_drawn(id, RenderError::TimedOut));
         }
         self.scene.return_list(list, &mut self.effects);
         self.release_textures(renderer);
-        waited.map_err(failed)?;
-        let Some(frame) = drawn.map_err(failed)? else {
-            return Ok(None);
-        };
+        let (frame, _) = waited.map_err(|e| not_drawn(id, e))?;
         target.frame = Some(frame);
         // One that lacked a client's pixels is shown, and the next is drawn whole.
         target.whole_next = frame.missing > 0;

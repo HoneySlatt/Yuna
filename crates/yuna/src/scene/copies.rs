@@ -27,7 +27,9 @@ pub(super) struct Copies {
 /// A surface's content in its client's shared memory.
 #[derive(Debug)]
 pub(super) struct SharedMemory {
-    /// The buffer its surface holds: read until the next commit of another, destroyed or not.
+    /// The buffer its surface held when it was last read, destroyed since or not: kept, and its
+    /// pool mapped, until the surface is read with another, or goes. A surface not shown is not
+    /// read.
     pub buffer: WlBuffer,
     pub format: DrmFourcc,
     /// The client whose memory the copy counts as.
@@ -83,10 +85,12 @@ fn copy_rows(
         return true;
     }
     for (index, row) in into.chunks_exact_mut(rows.bytes).enumerate() {
-        // SAFETY: the pool's `length` bytes are mapped for the call, and `rows.fit` found every row
-        // within them; `row` holds `rows.bytes` bytes, and is Yuna's own memory, apart from the
-        // pool. The client may write meanwhile: the bytes are copied by pointer, borrowed by no
-        // reference, and any value is a byte.
+        // SAFETY: the pool's `length` bytes are mapped for the call, which holds its lock, and
+        // `rows.fit` found every row within them; a file its client shrank under them faults, and
+        // Smithay's handler gives zeros in their place, then ends the client; `row` holds
+        // `rows.bytes` bytes, and is Yuna's own memory, apart from the pool. The client may write
+        // meanwhile: the bytes are copied by pointer, borrowed by no reference, and any value is a
+        // byte.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 pool.add(rows.start + index * rows.stride),
@@ -185,6 +189,9 @@ mod tests {
         let rows = copied(&data, 40, part(1, 0, 2, 2), 16);
         let expected: Vec<u8> = (12..20).chain(28..36).collect();
         assert_eq!(rows, Some(expected));
+        // A part that starts below the first row.
+        let below = copied(&data, 40, part(2, 1, 1, 1), 4);
+        assert_eq!(below, Some((32..36).collect()));
     }
 
     #[test]

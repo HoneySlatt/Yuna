@@ -89,9 +89,12 @@ pub struct ColumnId(pub NonZeroU64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameId(pub u64);
 
-/// A client's buffer, named by the core when the client attaches it, and never reused within a
-/// Yuna, so that a stale id names nothing rather than another buffer. The scene holds buffers by
-/// this id, never a GPU object; the renderer and the KMS crate name them the same way
+/// What a surface shows, named by the core: a dmabuf, for as long as its client keeps it; or one
+/// surface's content in shared memory, whichever of its buffers holds it, while their size and
+/// format stay
+/// ([ADR-0208](../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)).
+/// Never reused within a Yuna once let go, so that a stale id names nothing. The scene holds
+/// buffers by this id, never a GPU object; the renderer and the KMS crate name them the same way
 /// ([ADR-0133](../../../docs/adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BufferId(pub u64);

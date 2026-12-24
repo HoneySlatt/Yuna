@@ -63,8 +63,10 @@
 //!
 //! - No two scenes share a [`SceneId`](yuna_scene::SceneId): a canvas knows a list by its scene,
 //!   its view and its number. Lists may be skipped.
-//! - A buffer's name is never used again for another, and [`Renderer::forget`] is called once its
-//!   client destroyed the buffer *and* the scene released its last use: until then it still shows.
+//! - A name keeps one size and one format, and is never used again once [`Renderer::forget`] was
+//!   told it. That is called once the caller names nothing by it any more *and* the scene released
+//!   its last use: until then it still shows. The client's buffer behind a name may change: the
+//!   list says what changed with it, as for any new content.
 //! - A [`Frame`] is asked about to the renderer that drew it, no other.
 //! - **No two contents of one buffer's name share a generation**: a texture is found by the name and
 //!   tells by the generation alone whether it is up to date.
@@ -98,9 +100,10 @@
 //!
 //! # What it does not do yet
 //!
-//! It copies clients' memory alone, no dma-buf (M2.8d), and shows nothing (Stage 2b). Float images, display profiles, colour descriptions and encodings other than gamma
-//! 2.2 are Stage 5's: a view that asks for one is refused ([`RenderError::Unsupported`]); an
-//! entry's colour description is not read. A list that names an image to copy is drawn all the same.
+//! It copies clients' memory alone, no dma-buf (M2.8d), and shows nothing (Stage 2b). Float images,
+//! display profiles, colour descriptions and encodings other than gamma 2.2 are Stage 5's: a view
+//! that asks for one is refused ([`RenderError::Unsupported`]); an entry's colour description is
+//! not read. A list that names an image to copy is drawn all the same.
 //!
 //! # Its costs
 //!

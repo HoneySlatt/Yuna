@@ -509,7 +509,8 @@ impl State {
     /// `new_content`. A capture of the newest frame arms that refresh when none is armed: due at
     /// once on an idle output, and drawing nothing new, so that a client asking frames again and
     /// again costs one copy a refresh at most. An agent's, one at a time for each seat, is
-    /// copied at once instead.
+    /// copied at once instead, unless the output lost its frame to a drawing that failed: a
+    /// refresh then draws it again.
     pub(crate) fn queue_capture(
         &mut self,
         output: OutputId,
@@ -527,7 +528,9 @@ impl State {
         };
         let armed = self.clock.is_armed(Deadline::Refresh(output));
         match destination {
-            Destination::Agent { .. } if !new_content && !armed => {
+            Destination::Agent { .. }
+                if !new_content && !armed && self.outputs[index].target.holds_a_frame() =>
+            {
                 let last = self.outputs[index].last_refresh;
                 self.copy(index, vec![destination], last);
             }

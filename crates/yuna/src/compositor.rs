@@ -34,7 +34,7 @@ use crate::frame_record::{FramePage, PageLimits};
 use crate::input::PointerDescription;
 use crate::keymap::KeyboardLayout;
 use crate::output::{OutputMode, output_error};
-use crate::render::{Device, RendererKind};
+use crate::render::{Device, RendererKind, SessionRenderer};
 use crate::rest::{RestCounts, Source, Wake, insert_source};
 use crate::scene::SceneFeed;
 use crate::selection::SelectionRead;
@@ -84,9 +84,10 @@ pub struct Config {
     /// Xwayland for it ([ADR-0067](../../../docs/adr/0067-one-xwayland-per-seat-on-demand-behind-a-cookie.md)).
     /// Off with none, as in tests; `yuna --headless` and `yuna mcp` turn it on.
     pub xwayland: Option<XwaylandConfig>,
-    /// Whether each frame of the GLES renderer also feeds Yuna's scene, and is checked against its render list: a
-    /// difference panics, saying what differs. For tests: it reads each frame back whole. Off by
-    /// default ([ADR-0205](../../../docs/adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)).
+    /// Whether each frame of the GLES renderer also feeds Yuna's scene, and is checked against its
+    /// render list: a difference panics, saying what differs. For tests: it reads each frame back
+    /// whole. Off by default
+    /// ([ADR-0205](../../../docs/adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)).
     pub check_scene: bool,
 }
 
@@ -1620,6 +1621,22 @@ impl Compositor {
     /// take that long.
     pub fn set_draw_hook(&mut self, hook: impl FnMut(&mut Clock) + 'static) {
         self.state.draw_hook = Some(Box::new(hook));
+    }
+
+    /// Has the Vulkan renderer wait for each frame `bound` at most, in place of its 5 seconds: a
+    /// test gives too little, to have a frame late. No effect with GLES.
+    pub fn set_frame_bound(&mut self, bound: Duration) {
+        if let Some(feed) = &mut self.state.scene_feed {
+            feed.set_frame_bound(bound);
+        }
+    }
+
+    /// The bytes the Vulkan renderer holds of what its clients show; none with GLES.
+    pub fn texture_bytes(&self) -> Option<u64> {
+        match &self.state.renderer {
+            SessionRenderer::Vulkan(renderer) => Some(renderer.memory().textures),
+            SessionRenderer::Gles(_) => None,
+        }
     }
 
     /// Sets the hook run just before the renderer imports a client's dmabuf, once Yuna's checks

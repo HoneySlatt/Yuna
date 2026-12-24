@@ -45,8 +45,8 @@ pub enum RendererKind {
 /// The device the renderer draws on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Device {
-    /// Mesa's software device, llvmpipe, or lavapipe for Vulkan: the same result on every machine and in CI, and no time
-    /// taken from the GPU's games.
+    /// Mesa's software device, llvmpipe, or lavapipe for Vulkan: the same result on every machine
+    /// and in CI, and no time taken from the GPU's games.
     #[default]
     Software,
     /// A GPU: the one whose render node is given, such as `/dev/dri/renderD128` or a link to it,

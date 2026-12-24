@@ -90,7 +90,7 @@ struct ReadBuffer {
     /// Whether its format has alpha.
     alpha: bool,
     /// Its format, for shared memory.
-    shared: Option<DrmFourcc>,
+    shm_format: Option<DrmFourcc>,
 }
 
 /// A surface's content at this frame.
@@ -500,9 +500,7 @@ impl Reader {
         held: &WlBuffer,
         shared: Option<ReadBuffer>,
     ) -> Option<ReadBuffer> {
-        if let Some(&known) = self.dmabufs.get(&held.id()) {
-            return Some(known);
-        }
+        let known = self.dmabufs.get(&held.id()).copied();
         let size = buffer_dimensions(held)?;
         let size = BufferSize {
             width: u32::try_from(size.w).ok().filter(|&side| side > 0)?,
@@ -516,9 +514,9 @@ impl Reader {
         {
             return None;
         }
-        let same = |last: &ReadBuffer| last.new.size == size && last.shared == format;
-        let buffer = match shared.filter(|last| format.is_some() && same(last)) {
-            Some(last) => last,
+        let same = |last: &ReadBuffer| last.new.size == size && last.shm_format == format;
+        let buffer = match known.or(shared.filter(|last| format.is_some() && same(last))) {
+            Some(named) => named,
             None => {
                 self.last_buffer += 1;
                 ReadBuffer {
@@ -531,7 +529,7 @@ impl Reader {
                         }),
                     },
                     alpha: buffer_has_alpha(held).unwrap_or(true),
-                    shared: format,
+                    shm_format: format,
                 }
             }
         };

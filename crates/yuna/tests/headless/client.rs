@@ -552,7 +552,7 @@ impl Client {
 
     /// A shared-memory buffer of `width` × `height` pixels of `format`, four bytes each, from
     /// the start of `file`. Its pool is destroyed at once: the buffer keeps the memory mapped.
-    fn shm_buffer(
+    pub fn shm_buffer(
         &mut self,
         file: &File,
         (width, height): (i32, i32),
@@ -1051,7 +1051,7 @@ fn pixel_count(width: i32, height: i32) -> usize {
 }
 
 /// A file in memory that holds `pixels`, `0xAARRGGBB` row by row, as `wl_shm` takes them.
-fn pixel_file(pixels: &[u32]) -> File {
+pub fn pixel_file(pixels: &[u32]) -> File {
     let fd = memfd_create("yuna-test-buffer", MemfdFlags::CLOEXEC).expect("a memfd");
     let mut file = File::from(fd);
     let bytes: Vec<u8> = pixels

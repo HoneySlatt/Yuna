@@ -418,7 +418,7 @@ impl State {
         let Some(index) = self.output_index(output) else {
             return;
         };
-        // The frame the buffer holds: a failed drawing leaves the one before.
+        // The last frame drawn: a failed drawing counts for none.
         let held = self.outputs[index].sampled_at;
         if self.motion.end(output, held).is_some() {
             // The next boundary has a frame of its own, whether this one drew, found nothing
@@ -453,7 +453,8 @@ impl State {
         }
         let frame_causes = causes.causes();
         self.outputs[index].draw_causes.recycle(causes);
-        // Readers follow what the buffer holds: a failed drawing leaves the frame before.
+        // Readers follow the last frame drawn. After a failed drawing, GLES's buffer still holds
+        // it; Vulkan's image holds none until the next.
         if !matches!(drawing, Drawing::Failed) {
             self.outputs[index].drawn = drawn;
             self.outputs[index].sampled_at = running.sample_at;

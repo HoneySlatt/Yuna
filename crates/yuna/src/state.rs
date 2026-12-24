@@ -218,7 +218,8 @@ pub(crate) struct State {
 
 impl State {
     /// The state of a compositor whose owner's seat announces a `wl_seat` when
-    /// `announce_owner_seat`, drawn by `renderer` on `device`, and whose layout's changes move as `animations` says.
+    /// `announce_owner_seat`, drawn by `renderer` on `device`, and whose layout's changes move as
+    /// `animations` says.
     pub(crate) fn new(
         display_handle: DisplayHandle,
         clock_mode: ClockMode,
