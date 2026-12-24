@@ -22,13 +22,16 @@ The shell gives:
 - `lychee`, which checks the links between the Markdown files;
 - git, which the link check uses to list the Markdown files;
 - libxkbcommon, which Smithay's keyboard links;
+- glslang, whose `glslangValidator` compiles `yuna-render`'s shaders as the crate builds
+  ([ADR-0204](docs/adr/0204-the-shaders-in-glsl-compiled-by-glslang.md));
 - `YUNA_DBUS_DAEMON`, the absolute path of nixpkgs' `dbus-daemon`, which Yuna runs for each
   agent's seat's accessibility and session buses and the D-Bus code's tests run, never the host's; Yuna's
   package sets the same;
 - `YUNA_UNSHARE`, the absolute path of util-linux's `unshare`, which the Opium test uses to put
   Opium in a network namespace, never the host's;
 - `YUNA_DEV_SHELL`, which `scripts/check.sh` requires;
-- what Yuna draws with, loaded at run time: `LD_LIBRARY_PATH` names libglvnd's EGL, and
+- what Yuna draws with, loaded at run time: `LD_LIBRARY_PATH` names libglvnd's EGL and
+  Vulkan's loader, and
   `__EGL_VENDOR_LIBRARY_FILENAMES` the shell's own Mesa, so that Yuna and its tests draw on that
   Mesa's llvmpipe, never on the host's drivers
   ([ADR-0123](docs/adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md));
@@ -37,7 +40,8 @@ The shell gives:
   `gtk4-demo`, GTK 3's `gtk3-demo`, Qt's `qml`, `vkcube`, mpv, Wine and D-Bus's `dbus-send`, in
   `YUNA_APPLICATIONS_PATH`, with what the
   tests give them: `YUNA_XWAYLAND_PATH` (Xwayland's folder, Yuna's own `PATH` in the tests),
-  `YUNA_LAVAPIPE_ICD` (Mesa's Vulkan on the CPU),
+  `YUNA_LAVAPIPE_ICD` (Mesa's Vulkan on the CPU), `YUNA_VULKAN_LAYERS` (Vulkan's validation layer,
+  which `yuna-render`'s tests load),
   `YUNA_FONTS_CONF` (DejaVu alone), `YUNA_QT_PLUGINS` and `YUNA_QML_IMPORTS` (for `qml`, which
   is not wrapped), and `YUNA_CLIENT_LIBRARY_PATH` (the libraries SlimeEngine's example loads);
 - the sources of the owner's projects whose drivers the tests run, `YUNA_UWUI_SOURCE` and
@@ -78,7 +82,7 @@ Nix sees only the files git knows: `git add` a new file before `nix develop` rea
 the store.
 
 Without Nix, rustup reads `rust-toolchain.toml` and installs the same toolchain, enough to build,
-run and test Yuna. `scripts/check.sh` still refuses to run outside the shell: there, nothing would
+run and test Yuna; `yuna-render` also needs glslang to build, and its tests what the shell sets. `scripts/check.sh` still refuses to run outside the shell: there, nothing would
 pin the versions of `cargo deny` and `lychee`, and a check could pass for the wrong reason.
 
 ## Commands

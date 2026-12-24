@@ -97,6 +97,7 @@ One Cargo workspace; its crates live in `crates/`.
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
 | `yuna-colour` | the colour vocabulary: image descriptions as `color-management-v1` carries them, with no Wayland object; a view's final steps and its blend target, as data ([ADR-0186](adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md)) | nothing |
 | `yuna-scene` | the retained scene, fed in the tests alone for now ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)): nodes changed by batches, refused whole; views that latch recycled render lists and find their damage per entry and per buffer age; occlusion, ordered groups and the release of buffers in two steps; the lock, captures' filters, a capture's copy of its output and views rooted at a window; snapshots of windows, within bounds, and live previews ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md), [ADR-0188](adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md), [ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md), [ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md), [ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)) | `yuna-types`, `yuna-colour`, rustc-hash |
+| `yuna-render` | the Vulkan renderer, alone: draws the scene's render lists into images, copies the clients' pixels it is handed, and reads frames back; nothing in Yuna draws with it yet ([ADR-0206](adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)); level 2 of the map, with `unsafe` code | `ash`, `yuna-colour`, `yuna-scene`, `yuna-types`, drm-fourcc, rustc-hash; `glslangValidator` to build |
 | `yuna-surfaces` | the queue of commits and the surfaces' store, not yet wired ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) to [ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)) | `yuna-types`, rustc-hash |
 | `yuna-process` | what every program Yuna starts shares, a seat's programs under their init, `yuna-init`, its second executable ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)), what Yuna reads of a process in `/proc`, its limit of open files, the bounded reap of a process it killed, the signal handlers' pipes, the variables everything Yuna starts keeps, and random bytes ([ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)); level 2 of the map, with `unsafe` code | rustix, tracing |
 | `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-scene`, `yuna-types`, and the crates below |
@@ -119,6 +120,8 @@ One Cargo workspace; its crates live in `crates/`.
   on `PATH`; and `dbus-daemon` for the seats' accessibility and session buses, named by
   `YUNA_DBUS_DAEMON`, else found on `PATH`. The development shell and Yuna's package give all
   four (`flake.nix`).
+- `yuna-render` loads Vulkan's loader, `libvulkan.so.1`, at run time; only its tests and its example run
+  it for now, in the development shell.
 - The rules: `yuna-types`, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-scene` and `yuna-surfaces` hold no
   Wayland or Smithay object;
   `yuna-types` depends on nothing; no crate re-exports another's types: each names the crate
@@ -387,8 +390,8 @@ step; in short:
 
 ### The scene, fed and checked
 
-GLES draws every frame. `yuna-scene` will draw them once Yuna's Vulkan renderer is in place;
-until then the tests feed it beside GLES and compare the two
+GLES draws every frame. Yuna's Vulkan renderer (`yuna-render`) will draw them from `yuna-scene`'s
+lists once it is wired, at M2.8c; until then the tests feed it beside GLES and compare the two
 ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)). With
 `Config::check_scene`, at each refresh of an output, once its frame is drawn
 ([`scene/`](../crates/yuna/src/scene/mod.rs)):
@@ -1181,6 +1184,11 @@ and each test file's documentation says what the file covers.
   against the frame drawn whole by a reference rasteriser, of a snapshot and a preview against
   the group they draw, and of each buffer's release against a count; `allocations.rs`, its own
   binary, a warm latch and steady batches allocating nothing under a counting allocator.
+- **The Vulkan renderer**: `crates/yuna-render/tests/drawing/`, on lavapipe with Vulkan's validation
+  layer, any message of which fails the test: `damage.rs`, random changes of random scenes, each
+  frame drawn from its damage against the frame drawn whole and against a model in 64-bit floats
+  (`common.rs`); `blending.rs`, the ramp of ADR-0134 and what is opaque; `sampling.rs`, each way a
+  buffer is read; `steps.rs`; `frames.rs`, what is copied, refused, counted and given back.
 - **The headless compositor**: `crates/yuna/tests/headless/`, one test binary. The compositor
   runs in the test's own thread on the manual clock, beside test clients written with
   `wayland-client`: `client.rs` and `client/`, and the `*_client.rs` files for selections, input,

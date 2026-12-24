@@ -1,0 +1,585 @@
+//! What the tests share: Vulkan on lavapipe, a scene with one view, the clients' buffers it shows,
+//! and a plain model of what a list's pixels are, in 64-bit floats.
+
+#![expect(
+    unsafe_code,
+    reason = "Vulkan's loader reads its driver and its layers from the environment alone, set once"
+)]
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use drm_fourcc::DrmFourcc;
+use yuna_colour::description::NamedPrimaries;
+use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
+use yuna_render::{BufferInfo, Canvas, ClientBuffers, DeviceKind, Frame, Renderer, Vulkan};
+use yuna_scene::{
+    Batch, BufferSize, Colour, Content, Effects, Entry, Filter, Latch, NewBuffer, NodeId, Owner,
+    RenderList, Scene, SceneId, ViewConfig, ViewId, ZOrder,
+};
+use yuna_types::{
+    BufferId, BufferRect, ClientId, FrameId, PixelRect, Point, Rect, Scale, Size, Transform,
+};
+
+/// Long enough for lavapipe on a loaded machine.
+pub const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Vulkan with its validation layer, seeing lavapipe alone.
+pub fn vulkan() -> &'static Vulkan {
+    static VULKAN: OnceLock<Vulkan> = OnceLock::new();
+    VULKAN.get_or_init(|| {
+        let shell = |name: &str| {
+            std::env::var(name).unwrap_or_else(|_| panic!("{name}: run inside `nix develop`"))
+        };
+        for (name, value) in [
+            ("VK_DRIVER_FILES", shell("YUNA_LAVAPIPE_ICD")),
+            ("VK_LAYER_PATH", shell("YUNA_VULKAN_LAYERS")),
+            ("VK_LOADER_LAYERS_DISABLE", "~implicit~".to_owned()),
+        ] {
+            // SAFETY: only C code reads the environment without Rust's lock, and here that is
+            // Vulkan's loader and drivers, which no thread calls before this returns.
+            unsafe { std::env::set_var(name, value) };
+        }
+        Vulkan::load(true).expect("the shell's loader and validation layer")
+    })
+}
+
+/// A renderer on lavapipe.
+pub fn renderer(formats: &[BlendFormat]) -> Renderer {
+    let devices = vulkan().devices().expect("the devices");
+    let lavapipe = devices
+        .iter()
+        .find(|device| device.kind == DeviceKind::Processor)
+        .expect("lavapipe");
+    Renderer::open(vulkan(), lavapipe, formats).expect("a renderer")
+}
+
+/// Fails if the validation layer found a fault in anything the tests asked of Vulkan so far.
+pub fn assert_valid() {
+    let messages = vulkan().validation_messages();
+    assert!(messages.is_empty(), "{}", messages.join("\n\n"));
+}
+
+/// A client's buffer: 4 bytes a pixel.
+#[derive(Debug, Clone)]
+pub struct Buffer {
+    pub format: DrmFourcc,
+    pub client: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Red, green, blue and alpha of each pixel, premultiplied, as whole levels: from 0 to 255, or
+    /// in the formats of 10 bits from 0 to 1,023, their alpha from 0 to 3.
+    pub pixels: Vec<[u16; 4]>,
+}
+
+impl Buffer {
+    /// A buffer of 8 bits, whose pixels `at` gives.
+    pub fn of((width, height): (u32, u32), at: impl Fn(u32, u32) -> [u16; 4]) -> Buffer {
+        Buffer {
+            format: DrmFourcc::Argb8888,
+            client: 1,
+            width,
+            height,
+            pixels: (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .map(|(x, y)| at(x, y))
+                .collect(),
+        }
+    }
+
+    pub fn at(&self, x: u32, y: u32) -> [u16; 4] {
+        self.pixels[(y * self.width + x) as usize]
+    }
+
+    /// A pixel from 0 to 1, as the format says: opaque without alpha.
+    fn value(&self, x: u32, y: u32) -> [f64; 4] {
+        let [red, green, blue, alpha] = self.at(x, y).map(f64::from);
+        let (highest, highest_alpha) = if self.deep() {
+            (1023.0, 3.0)
+        } else {
+            (255.0, 255.0)
+        };
+        let opaque = matches!(
+            self.format,
+            DrmFourcc::Xrgb8888
+                | DrmFourcc::Xbgr8888
+                | DrmFourcc::Xrgb2101010
+                | DrmFourcc::Xbgr2101010
+        );
+        let alpha = if opaque { 1.0 } else { alpha / highest_alpha };
+        [red / highest, green / highest, blue / highest, alpha]
+    }
+
+    fn deep(&self) -> bool {
+        matches!(
+            self.format,
+            DrmFourcc::Argb2101010
+                | DrmFourcc::Xrgb2101010
+                | DrmFourcc::Abgr2101010
+                | DrmFourcc::Xbgr2101010
+        )
+    }
+
+    /// A pixel's bytes in its format, a little-endian 32-bit number.
+    fn bytes(&self, x: u32, y: u32) -> [u8; 4] {
+        let [red, green, blue, alpha] = self.at(x, y).map(u32::from);
+        let (high, low) = match self.format {
+            DrmFourcc::Argb8888
+            | DrmFourcc::Xrgb8888
+            | DrmFourcc::Argb2101010
+            | DrmFourcc::Xrgb2101010 => (red, blue),
+            _ => (blue, red),
+        };
+        let bits = if self.deep() { 10 } else { 8 };
+        (alpha << (3 * bits) | high << (2 * bits) | green << bits | low).to_le_bytes()
+    }
+}
+
+/// The clients' buffers, and what the renderer copied of them.
+#[derive(Debug, Default)]
+pub struct Buffers {
+    pub held: HashMap<BufferId, Buffer>,
+    /// The parts copied since last cleared.
+    pub copied: Vec<(BufferId, BufferRect)>,
+    /// Buffers whose pixels cannot be read.
+    pub unreadable: Vec<BufferId>,
+}
+
+impl ClientBuffers for Buffers {
+    fn info(&mut self, buffer: BufferId) -> Option<BufferInfo> {
+        self.held.get(&buffer).map(|held| BufferInfo {
+            format: held.format,
+            owner: Owner::Client(ClientId(held.client)),
+        })
+    }
+
+    fn copy(&mut self, buffer: BufferId, rect: BufferRect, into: &mut [u8]) -> bool {
+        if self.unreadable.contains(&buffer) {
+            return false;
+        }
+        let Some(held) = self.held.get(&buffer) else {
+            return false;
+        };
+        self.copied.push((buffer, rect));
+        let places = (rect.y..rect.y + rect.height)
+            .flat_map(|y| (rect.x..rect.x + rect.width).map(move |x| (x, y)));
+        let (pixels, rest) = into.as_chunks_mut::<4>();
+        assert!(rest.is_empty(), "4 bytes a pixel");
+        assert_eq!(pixels.len(), (rect.width * rect.height) as usize);
+        for (into, (x, y)) in pixels.iter_mut().zip(places) {
+            *into = held.bytes(x, y);
+        }
+        true
+    }
+}
+
+/// A scene with a root and one view, a batch being written, and the clients' buffers.
+pub struct Stage {
+    pub scene: Scene,
+    pub batch: Batch,
+    pub effects: Effects,
+    pub root: NodeId,
+    pub view: ViewId,
+    pub config: ViewConfig,
+    pub buffers: Buffers,
+    frame: u64,
+    /// What its buffers' names start from: a renderer that draws several stages never sees a name
+    /// again for another buffer.
+    names: u64,
+}
+
+/// What no two contents share, as the renderer asks, nor two stages' buffers.
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// A blend target of `format`, its alpha its own.
+pub fn target(format: BlendFormat) -> BlendTarget {
+    let alpha = match format {
+        BlendFormat::Unorm8 => 8,
+        BlendFormat::Unorm10 => 2,
+        BlendFormat::Float16 => 16,
+    };
+    BlendTarget::new(NamedPrimaries::Srgb.chromaticities(), format, alpha)
+        .expect("a format's own alpha bits")
+}
+
+impl Stage {
+    /// A view of `size` pixels at `scale` 120ths, blended in 8 bits.
+    pub fn new(size: (u32, u32), scale: u16) -> Stage {
+        Stage::with(size, scale, Transform::Normal, BlendFormat::Unorm8)
+    }
+
+    pub fn with(
+        (width, height): (u32, u32),
+        scale: u16,
+        transform: Transform,
+        format: BlendFormat,
+    ) -> Stage {
+        let mut scene = Scene::new(SceneId(1));
+        let mut effects = Effects::new();
+        let mut batch = Batch::new();
+        let root = scene.new_node_id(Owner::Yuna);
+        batch.create_group(root, None, ZOrder::Top);
+        batch.set_size(root, Size { w: 1e4, h: 1e4 });
+        scene.apply(&batch, &mut effects).expect("a root");
+        batch.clear();
+        let config = ViewConfig {
+            root,
+            origin: Point { x: 0.0, y: 0.0 },
+            scale: Scale::from_120ths(scale).expect("a scale"),
+            transform,
+            width,
+            height,
+            frames_in_flight: 1,
+            steps: FinalSteps::NONE,
+            target: target(format),
+            filter: Filter::OUTPUT,
+            copies: None,
+        };
+        let view = scene.add_view(config).expect("a view");
+        Stage {
+            scene,
+            batch,
+            effects,
+            root,
+            view,
+            config,
+            buffers: Buffers::default(),
+            frame: 0,
+            names: NEXT.fetch_add(1, Ordering::Relaxed) << 32,
+        }
+    }
+
+    pub fn configure(&mut self, change: impl FnOnce(&mut ViewConfig)) {
+        change(&mut self.config);
+        self.scene
+            .configure_view(self.view, self.config)
+            .expect("a view to configure");
+    }
+
+    /// The name of this stage's buffer `id`.
+    pub fn name(&self, id: u64) -> BufferId {
+        BufferId(self.names + id)
+    }
+
+    pub fn place(&mut self, node: NodeId, place: Rect) {
+        self.batch.set_position(
+            node,
+            Point {
+                x: place.x,
+                y: place.y,
+            },
+        );
+        self.batch.set_size(node, place.size());
+    }
+
+    /// A fill at `place`, in front; it hides what lies behind where its colour is opaque.
+    pub fn fill(&mut self, place: Rect, colour: Colour) -> NodeId {
+        let node = self.scene.new_node_id(Owner::Yuna);
+        self.batch.create_fill(node, Some(self.root), ZOrder::Top);
+        self.place(node, place);
+        self.batch.set_colour(node, colour);
+        if colour.alpha >= 1.0 {
+            self.batch
+                .set_opaque_region(node, &[Rect::new(0.0, 0.0, place.w, place.h)]);
+        }
+        node
+    }
+
+    /// A surface at `place`, in front, showing `buffer` under the name `id`.
+    pub fn surface(&mut self, place: Rect, id: u64, buffer: Buffer) -> NodeId {
+        let node = self.scene.new_node_id(Owner::Client(ClientId(1)));
+        self.batch
+            .create_surface(node, Some(self.root), ZOrder::Top);
+        self.place(node, place);
+        self.attach(node, id, buffer, &[]);
+        node
+    }
+
+    /// Commits `buffer` as `id` to `node`, `damage` of it changed.
+    pub fn attach(&mut self, node: NodeId, id: u64, buffer: Buffer, damage: &[BufferRect]) {
+        let (width, height) = (buffer.width, buffer.height);
+        let new = NewBuffer {
+            id: self.name(id),
+            size: BufferSize { width, height },
+            bytes: 4 * u64::from(width) * u64::from(height),
+        };
+        let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.batch.set_buffer(node, Some(new), generation, damage);
+        self.buffers.held.insert(self.name(id), buffer);
+    }
+
+    /// Applies the batch and latches the view, if it has something to draw.
+    pub fn latch(&mut self) -> Option<RenderList> {
+        self.scene
+            .apply(&self.batch, &mut self.effects)
+            .expect("a valid batch");
+        self.batch.clear();
+        self.frame += 1;
+        let frame = FrameId(self.frame);
+        match self.scene.latch(self.view, frame, &mut self.effects) {
+            Ok(Latch::List(list)) => Some(list),
+            Ok(Latch::Unchanged) => None,
+            other => panic!("expected a list, got {other:?}"),
+        }
+    }
+
+    pub fn give_back(&mut self, list: RenderList) {
+        self.scene.return_list(list, &mut self.effects);
+    }
+
+    /// Draws the scene as it is now into a new canvas, and gives its pixels and its list's model.
+    pub fn draw(&mut self, renderer: &mut Renderer) -> Image {
+        let list = self.latch().expect("something to draw");
+        let mut canvas = renderer
+            .canvas(list.size(), self.config.target.format(), 1)
+            .expect("a canvas");
+        let image = draw(renderer, &mut canvas, &list, &mut self.buffers).1;
+        self.give_back(list);
+        assert_valid();
+        image
+    }
+}
+
+/// Draws `list` into `canvas` and reads the whole image back.
+pub fn draw(
+    renderer: &mut Renderer,
+    canvas: &mut Canvas,
+    list: &RenderList,
+    buffers: &mut Buffers,
+) -> (Frame, Image) {
+    let frame = renderer.draw(list, canvas, buffers).expect("a frame");
+    renderer.wait(&frame, PATIENCE).expect("the frame done");
+    let image = read(renderer, canvas, &frame);
+    (frame, image)
+}
+
+pub fn read(renderer: &mut Renderer, canvas: &mut Canvas, frame: &Frame) -> Image {
+    let (width, height) = canvas.size();
+    let whole = PixelRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let bytes = renderer.read(canvas, frame, whole).expect("its pixels");
+    let deep = canvas.format() == BlendFormat::Unorm10;
+    let pixels = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&bytes| {
+            if deep {
+                let bits = u32::from_le_bytes(bytes);
+                let level = |shift: u32| (bits >> shift & 0x3FF) as u16;
+                [level(0), level(10), level(20), (bits >> 30) as u16]
+            } else {
+                bytes.map(u16::from)
+            }
+        })
+        .collect();
+    Image {
+        width,
+        highest: if deep { 1023.0 } else { 255.0 },
+        opaque: if deep { 3 } else { 255 },
+        pixels,
+    }
+}
+
+/// An image read back: red, green, blue and alpha of each pixel, in levels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub width: u32,
+    /// The highest level of a colour.
+    pub highest: f64,
+    /// Alpha's.
+    opaque: u16,
+    pub pixels: Vec<[u16; 4]>,
+}
+
+impl Image {
+    pub fn at(&self, x: u32, y: u32) -> [u16; 4] {
+        self.pixels[(y * self.width + x) as usize]
+    }
+
+    /// The first pixel where the two differ, and what each holds there.
+    pub fn differs(&self, other: &Image) -> Option<String> {
+        let at = (0..self.pixels.len()).find(|&at| self.pixels[at] != other.pixels[at])?;
+        let (x, y) = (at as u32 % self.width, at as u32 / self.width);
+        Some(format!(
+            "at ({x}, {y}): {:?} and {:?}",
+            self.pixels[at], other.pixels[at]
+        ))
+    }
+
+    /// The first pixel that is see-through, or farther from the model of `list` than its
+    /// tolerance.
+    pub fn departs_from(&self, list: &RenderList, buffers: &Buffers) -> Option<String> {
+        (0..self.pixels.len()).find_map(|at| {
+            let (x, y) = (at as u32 % self.width, at as u32 / self.width);
+            let drawn = self.pixels[at];
+            let (expected, layers) = model(list, buffers, x, y);
+            // For each layer, the half level its blending rounds, and what the bilinear filter's
+            // weights lose, cut to 8 bits on each of the two axes as hardware may.
+            let tolerance = f64::from(layers) * (0.5 + 2.0 / 256.0 * self.highest);
+            let near = (0..3).all(|channel| {
+                (f64::from(drawn[channel]) - expected[channel] * self.highest).abs() <= tolerance
+            });
+            (!near || drawn[3] != self.opaque).then(|| {
+                format!(
+                    "at ({x}, {y}): {drawn:?}, expected {:?} within {tolerance}",
+                    expected.map(|value| value * self.highest)
+                )
+            })
+        })
+    }
+}
+
+fn contains(rect: &PixelRect, x: u32, y: u32) -> bool {
+    (rect.x..rect.x + rect.width).contains(&x) && (rect.y..rect.y + rect.height).contains(&y)
+}
+
+/// What pixel (`x`, `y`) of `list` should be, red, green and blue from 0 to 1, and the entries
+/// that show there: over black, each entry back to front, filtered by its own scale.
+fn model(list: &RenderList, buffers: &Buffers, x: u32, y: u32) -> ([f64; 3], u32) {
+    let mut colour = [0.0; 3];
+    let mut layers = 0;
+    for (index, entry) in list.entries().iter().enumerate() {
+        if !contains(&entry.visible, x, y) {
+            continue;
+        }
+        layers += 1;
+        let [red, green, blue, mut alpha] = shown(entry, buffers, x, y);
+        let mut weight = f64::from(entry.opacity) * coverage(entry, x, y);
+        if list
+            .opaque_pieces(index)
+            .any(|piece| contains(&piece, x, y))
+        {
+            (alpha, weight) = (1.0, 1.0);
+        }
+        for (held, new) in colour.iter_mut().zip([red, green, blue]) {
+            *held = new * weight + *held * (1.0 - alpha * weight);
+        }
+    }
+    (colour, layers)
+}
+
+/// How much of the pixel lies inside the entry's rounded corners.
+fn coverage(entry: &Entry, x: u32, y: u32) -> f64 {
+    let place = entry.destination;
+    let (left, top) = (f64::from(place.x), f64::from(place.y));
+    let (right, bottom) = (place.right() as f64, place.bottom() as f64);
+    if entry.corner_radius <= 0.5 {
+        return 1.0;
+    }
+    let radius = f64::from(entry.corner_radius)
+        .min((right - left) / 2.0)
+        .min((bottom - top) / 2.0);
+    let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+    let past = |low: f64, high: f64, at: f64| (low + radius - at).max(at - high + radius).max(0.0);
+    let far = past(left, right, x).hypot(past(top, bottom, y));
+    (radius + 0.5 - far).clamp(0.0, 1.0)
+}
+
+/// What the entry shows at a pixel, premultiplied, before its opacity.
+fn shown(entry: &Entry, buffers: &Buffers, x: u32, y: u32) -> [f64; 4] {
+    let (buffer, source) = match entry.content {
+        Content::Fill(fill) => {
+            let [red, green, blue, alpha] =
+                [fill.red, fill.green, fill.blue, fill.alpha].map(f64::from);
+            return [red * alpha, green * alpha, blue * alpha, alpha];
+        }
+        Content::Buffer { buffer, source, .. } => (&buffers.held[&buffer], source),
+    };
+    let (u, v) = entry
+        .buffer_point(f64::from(x) + 0.5, f64::from(y) + 0.5)
+        .expect("a buffer's point");
+    let place = entry.destination;
+    let (across, down) = if entry.transform.swaps_axes() {
+        (f64::from(place.height), f64::from(place.width))
+    } else {
+        (f64::from(place.width), f64::from(place.height))
+    };
+    let ratio = (source.w / across, source.h / down);
+    let shrinks = ratio.0 >= 1.0 && ratio.1 >= 1.0;
+    let weights = |at: f64, ratio: f64, start: f64, length: f64| {
+        let end = start + length;
+        if shrinks {
+            footprint(at, ratio, start, end)
+        } else {
+            neighbours(at, start, end)
+        }
+    };
+    let columns = weights(u, ratio.0, source.x, source.w);
+    let rows = weights(v, ratio.1, source.y, source.h);
+    let mut sum = [0.0; 4];
+    for &(row, weight_y) in &rows {
+        for &(column, weight_x) in &columns {
+            let value = buffer.value(column.min(buffer.width - 1), row.min(buffer.height - 1));
+            for (sum, value) in sum.iter_mut().zip(value) {
+                *sum += weight_x * weight_y * value;
+            }
+        }
+    }
+    sum
+}
+
+/// The texels a pixel centred on `at` covers, `ratio` wide, 4 at most, and the part of it each
+/// takes: the area filter.
+fn footprint(at: f64, ratio: f64, start: f64, end: f64) -> Vec<(u32, f64)> {
+    let half = ratio.min(4.0) / 2.0;
+    let (low, high) = ((at - half).max(start), (at + half).min(end));
+    (low.floor() as u32..high.ceil() as u32)
+        .map(|texel| {
+            let (left, right) = (f64::from(texel).max(low), f64::from(texel + 1).min(high));
+            (texel, (right - left).max(0.0) / (high - low))
+        })
+        .collect()
+}
+
+/// The two texels whose centres are around `at`, and their weights: the bilinear filter, which
+/// reads no texel the source does not touch.
+fn neighbours(at: f64, start: f64, end: f64) -> Vec<(u32, f64)> {
+    let at = at.clamp(start.floor() + 0.5, end.ceil() - 0.5) - 0.5;
+    let low = at.floor();
+    let first = low.max(0.0) as u32;
+    let second = (low + 1.0).max(0.0) as u32;
+    vec![(first, 1.0 - (at - low)), (second, at - low)]
+}
+
+/// A buffer whose every pixel is its own, premultiplied: opaque inside `opaque`, whose edges are
+/// texels, of any alpha elsewhere.
+pub fn noise(size: (u32, u32), seed: u32, opaque: BufferRect) -> Buffer {
+    Buffer::of(size, |x, y| noise_pixel(seed, opaque, x, y))
+}
+
+pub fn noise_pixel(seed: u32, opaque: BufferRect, x: u32, y: u32) -> [u16; 4] {
+    let mut hash = (seed.wrapping_mul(0x9E37_79B9) ^ x.wrapping_mul(0x85EB_CA6B))
+        .wrapping_add(y.wrapping_mul(0xC2B2_AE35));
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(0x2C1B_3C6D);
+    hash ^= hash >> 13;
+    let inside = (opaque.x..opaque.x + opaque.width).contains(&x)
+        && (opaque.y..opaque.y + opaque.height).contains(&y);
+    let alpha = if inside { 255 } else { hash >> 24 };
+    let level = |shift: u32| ((hash >> shift & 0xFF) * alpha / 255) as u16;
+    [level(0), level(8), level(16), alpha as u16]
+}
+
+/// All of a buffer of `size`.
+pub fn all((width, height): (u32, u32)) -> BufferRect {
+    BufferRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    }
+}
+
+pub const RED: Colour = Colour {
+    red: 1.0,
+    green: 0.0,
+    blue: 0.0,
+    alpha: 1.0,
+};

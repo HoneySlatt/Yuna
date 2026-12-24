@@ -226,3 +226,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0203](0203-the-vulkan-binding-ash.md) | The Vulkan binding: `ash` | Accepted |
 | [0204](0204-the-shaders-in-glsl-compiled-by-glslang.md) | The shaders in GLSL, compiled by glslang | Accepted |
 | [0205](0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md) | The scene fed from each frame, and checked against Smithay's | Accepted; supersedes in part 0188 and 0193 |
+| [0206](0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md) | The Vulkan renderer as built: opaque pieces, an area filter and a closed set of pipelines | Accepted |

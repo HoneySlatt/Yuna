@@ -49,7 +49,19 @@ Let each sway run about two minutes, look at the cube and the test pattern, then
 Super+Shift+E. Note what you saw (smooth, frozen, black, garbled). Bring back the four files and
 your notes.
 
-## 3. The tours
+## 3. The Vulkan renderer's frame, on the laptop
+
+What `yuna-render` costs on the lowest tier (M2.8b), which no agent reaches. Headless: it opens no
+display, and takes about a minute on that GPU, once built.
+
+```sh
+nix run github:HoneySlatt/Yuna#compose -- --list                       # the AMD GPU's number, 0 below
+nix run github:HoneySlatt/Yuna#compose -- --device 0 --size 1600x900 > compose.md
+```
+
+Bring back `compose.md`. Its last line says whether another program disturbed the run.
+
+## 4. The tours
 
 At Stage 2's exit, with Yuna among the rivals: one command that runs every rival on the real
 display in turn ([ADR-0075](adr/0075-the-rivals-measured-headless-now-on-a-real-display-at-stage-2s-exit.md)).

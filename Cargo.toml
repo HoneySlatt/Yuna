@@ -82,6 +82,10 @@ wayland-client = "0.31.15"
 # The virtual keyboard's client side, `zwp_virtual_keyboard_v1`: the rivals' bench's
 # (crates/yuna-bench) and the tests' drivers'. Already in Cargo.lock through Smithay, MIT.
 wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
+# The Vulkan binding of Yuna's renderer (ADR-0203), `yuna-render`'s alone; MIT or Apache-2.0. It
+# loads the Vulkan loader at run time (`loaded`, through `libloading`, ISC): Yuna still starts where
+# there is none. Raised to 0.39 with `wgpu`, never before it.
+ash = { version = "0.38.0", default-features = false, features = ["loaded", "debug", "std"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

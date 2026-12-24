@@ -67,6 +67,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Canary** (parity): a cost injected on purpose into a build, about twice the threshold of the
   figure that must flag it, so that the parity script proves it sees what it watches; compiled in
   only with the `parity-canary` feature, which no shipped build has.
+- **Canvas** (the renderer): the images one view is drawn into in turn, which knows how old each is,
+  so that only what changed since is drawn again (`yuna_render::Canvas`).
 - **Capture mapping**: how a capture's image maps to its output's logical coordinates: the
   logical point of its top-left corner, and the logical units one pixel covers.
 - **Captures in flight** (MCP): the captures `yuna mcp` has started and not yet encoded, waiting
@@ -297,6 +299,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   pairs the surface with its window ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **Offset**: a window's drawn position minus its place, after a layout operation moved it; it
   decays to 0 on a spring ([ADR-0052](adr/0052-motion-in-a-pure-crate.md)).
+- **Opaque piece** (the scene): a rectangle of a view's pixels where an entry hides what lies behind
+  it: its opaque region, cut by its clips and its round corners. What changes behind is no damage,
+  so the renderer draws it at alpha 1
+  ([ADR-0206](adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)).
 - **Oracle test**: a test that checks one way of computing a result against another trusted one;
   the events folded into a state are compared with what the compositor describes (ADR-0153).
 - **Ordered group** (scene): a group whose children lie along one axis, a strip of columns, kept

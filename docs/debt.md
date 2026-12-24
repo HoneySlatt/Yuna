@@ -1123,9 +1123,8 @@ Yuna's code were not traced.
 - The area filter reads each texel 1/1024 past its centre, which holds for buffers up to about
   8,000 texels a side (`area_filter.frag`): past it, a sampler's rounding may take a texel's
   neighbour, a slight blur of one X11 window wider than 8,000 pixels below XWayland's scale.
-  Revisited with the Vulkan renderer at Stage 2a, M2.8b
-  ([ADR-0106](adr/0106-vulkan-alone-and-uwui-hosted-for-what-yuna-draws.md)), which draws the
-  filter again.
+  `yuna-render` reads texels by their number and has no such limit. Paid at M2.9 (Vulkan the
+  default), where this filter goes with GLES.
 - The X11 element declares no opaque region: the damage tracker draws what lies under an opaque
   X11 window too, the background and the windows below it, where a Wayland surface's opaque
   region would let it skip them; a whole frame costs up to that overdraw more on each output.
@@ -1258,8 +1257,9 @@ feeds it and draws it from M2.8c.
   draws no more; the damage read as given, at M2.16 (the store, wired).
 - A content told opaque within its translucent shadow leaves, at a fractional scale, see-through
   pixels in the output's edge columns: the filter mixes the shadow in, and GLES does not blend what
-  is told opaque (alpha 159 and 223 seen, where 255 is right). The scene calls such an entry opaque
-  too. Paid at M2.8b (the Vulkan renderer), which decides what an opaque entry skips.
+  is told opaque (alpha 159 and 223 seen, where 255 is right). `yuna-render` draws them opaque
+  ([ADR-0206](adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)).
+  Paid at M2.9 (Vulkan the default), where GLES goes.
 - The scene cannot be asked for a whole list: a view whose picture did not change gives none, even
   when the buffer to draw in is new (an output configured there and back between two frames) or
   lost its content (a drawing that failed). GLES draws whole there. Nothing draws from the scene
@@ -1295,6 +1295,33 @@ feeds it and draws it from M2.8c.
   window frozen in Yuna's name would escape the client's quarter) and their end. It reports what
   they hold; the core's use of it, and the soak test that it returns to zero, come with the
   snapshots' first user, at Stage 6 (ADR-0198).
+
+## The Vulkan renderer
+
+`yuna-render`, which nothing in Yuna draws with yet
+([ADR-0206](adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)).
+
+- It asks that no two contents share a generation, across surfaces, and Yuna counts them a surface
+  (`crates/yuna/src/scene/read.rs`): two surfaces showing one buffer in turn could leave it stale.
+  Paid at M2.8c (the renderer in Yuna), which counts them for the whole process before it draws.
+- A buffer has a texture of its own, so a client that draws from memory into two or three buffers in
+  turn holds as many textures, and each is brought up to date in its turn. GLES holds one a surface.
+  Paid at M2.8c, which measures the memory a window, and hands a texture from one buffer to the next
+  if the budget asks.
+- The staging buffer of a large upload shrinks after a few frames that need less: a view that draws
+  no more keeps it, 32 MiB for a whole 4K buffer. Paid at M2.8c, against the budget at rest.
+- Each image is an allocation of its own, and a device may allow no more than 4,096: past them a
+  texture is missing, and its entry drawn black or not at all. Paid at M2.8c, against the bound on a
+  client's buffers.
+- lavapipe turns a pipeline into machine code when it is first drawn with: 60 to 300 ms a pipeline on
+  a loaded machine, a few milliseconds once its cache on disk holds it
+  ([measurements](measurements.md)). An agent's Yuna given an empty cache pays it at its first frame.
+  Paid at M2.9 (Vulkan the default), against the processor tier's budget and the start's: a draw
+  ahead of the few pipelines a first frame needs, or a cache Yuna keeps.
+- A fill's shader keeps llvmpipe off a shortcut that reads the wrong colour (Mesa 26.3.2,
+  `shaders/entry.frag`). Not reported to Mesa. Removed when a fixed Mesa is the oldest Yuna runs on.
+- The package builds without `glslang` nor Vulkan's loader, since `yuna` does not depend on the crate
+  yet. Paid at M2.8c, which adds both (`flake.nix`).
 
 ## Dependencies
 

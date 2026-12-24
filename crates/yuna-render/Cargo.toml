@@ -1,0 +1,26 @@
+[package]
+name = "yuna-render"
+description = "Yuna's Vulkan renderer: draws the scene's render lists into images, with no Wayland object and no compositor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ash.workspace = true
+# The names of the clients' pixel formats.
+drm-fourcc.workspace = true
+rustc-hash.workspace = true
+yuna-colour = { path = "../yuna-colour" }
+yuna-scene = { path = "../yuna-scene" }
+yuna-types = { path = "../yuna-types" }
+
+[dev-dependencies]
+proptest.workspace = true
+# The machine's load, which `examples/compose.rs` reads beside its timings: the repository reads it
+# one way.
+yuna-bench = { path = "../yuna-bench" }
+
+[lints]
+workspace = true

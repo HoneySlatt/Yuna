@@ -1,0 +1,115 @@
+//! Yuna's Vulkan renderer, alone: it draws the scene's render lists
+//! ([`yuna_scene::RenderList`]) into images, and reads them back
+//! ([ADR-0106](../../../docs/adr/0106-vulkan-alone-and-uwui-hosted-for-what-yuna-draws.md),
+//! [ADR-0134](../../../docs/adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md),
+//! [ADR-0206](../../../docs/adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)).
+//!
+//! This crate is level 2 of the crate map
+//! ([ADR-0159](../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)):
+//! it owns `ash`, Vulkan's binding, and no type of it crosses this interface
+//! ([ADR-0203](../../../docs/adr/0203-the-vulkan-binding-ash.md)). It knows no Wayland object, no
+//! compositor and no display: nothing in Yuna draws with it yet.
+//!
+//! # The parts
+//!
+//! - [`Vulkan`]: the loader, the devices it lists, and in the tests the validation layer.
+//! - [`Renderer`]: one device opened. [`Renderer::draw`] draws a list and gives it to the GPU
+//!   without waiting; [`Renderer::read`] reads a frame's pixels.
+//! - [`Canvas`]: the images one view is drawn into in turn, at most [`CANVAS_IMAGES`]. It knows how
+//!   old each is, so that only the list's damage is drawn again.
+//! - [`ClientBuffers`]: what the caller gives of the clients' memory.
+//! - [`PipelineCompiler`]: the pipelines, compiled on a thread of the caller's.
+//!
+//! # A frame
+//!
+//! ```text
+//! let list = scene.latch(view, frame, &mut effects)?;       // yuna-scene
+//! let frame = renderer.draw(&list, &mut canvas, &mut buffers)?;
+//! // … once renderer.is_done(&frame)?:
+//! scene.return_list(list, &mut effects);
+//! ```
+//!
+//! What to draw is decided first, front to back, on the processor (`plan.rs`): inside the damage of
+//! the image's age, each entry takes the rectangles where it shows, less what the opaque pieces in
+//! front hide. The clients' pixels it needs and lacks are copied to a staging buffer, then to the
+//! buffers' textures. The rectangles are drawn back to front. A view with final steps is drawn into
+//! an intermediate image, which one more pass takes through them to the canvas.
+//!
+//! # What it promises
+//!
+//! - **A frame drawn from its damage is the frame drawn whole**, bit for bit: a pixel's colour
+//!   depends on its place alone, never on the rectangle it is drawn in.
+//! - **What the list says is opaque hides what is behind it.** An entry's opaque pieces
+//!   ([`RenderList::opaque_pieces`](yuna_scene::RenderList::opaque_pieces)) are drawn at alpha 1,
+//!   whatever their texels', and nothing is drawn, nor copied, behind them.
+//! - **Every pixel is opaque**: what no entry covers is black.
+//! - **Blended in gamma 2.2 as it is encoded**, in 8 bits or 10, with no conversion (ADR-0134). A
+//!   buffer shown pixel for pixel keeps its exact codes.
+//! - **Three ways to read a buffer**: copied, when each texel falls on a pixel; averaged over what
+//!   each pixel covers, when it is drawn smaller; the bilinear filter, when it is drawn larger. No
+//!   texel its source does not touch is read.
+//! - **The final steps**, in their order: night light, a filter on decoded light, dimming; then an
+//!   ordered dither to the output's codes.
+//! - **No pipeline is made inside a frame** once [`PipelineCompiler::run`] has: they are a closed
+//!   set, 13 for each output format. lavapipe alone still turns one into machine code when it is
+//!   first drawn with, unless its cache on disk holds it.
+//! - **Its memory on the device is counted** ([`Renderer::memory`]), and each client's
+//!   ([`Renderer::memory_of`]).
+//!
+//! # What the caller answers for
+//!
+//! - Every list a canvas's view latches is given to `draw`, in order, even one it will refuse:
+//!   the canvas counts them to know its images' ages.
+//! - A buffer's name is never used again for another, and
+//!   [`Renderer::forget`] is called when a client destroys one.
+//! - **No two contents share a generation**, across surfaces too: a texture is found by its buffer
+//!   and tells by the generation alone whether it is up to date.
+//! - A list goes back to its scene only once its frame is done.
+//!
+//! # When something fails
+//!
+//! Each failure is a [`RenderError`], never a panic. A frame that failed, or lacked a client's
+//! pixels ([`Frame::missing`]), leaves nothing stale: the canvas's next frame is drawn whole. An
+//! entry without its pixels is black where it is opaque, and nothing elsewhere. After
+//! [`RenderError::DeviceLost`] the renderer draws nothing more: its caller opens another. When the
+//! GPU hangs, what it may still read is left allocated, never freed under it, and a renderer or a
+//! canvas dropped then waits 5 seconds at most.
+//!
+//! # Its bounds
+//!
+//! - A canvas: 1 to [`CANVAS_IMAGES`] images, each side at most [`Renderer::longest_side`]. With
+//!   every image being drawn, `draw` refuses the frame ([`RenderError::Busy`]) and waits for none.
+//! - What is left to draw is kept as 128 rectangles at most: past them, what an opaque piece hides
+//!   is drawn too, then covered.
+//! - A pixel of a buffer drawn smaller averages 4 texels a side at most, its middle ones.
+//! - One texture a buffer, as large as it: what bounds a client's buffers bounds its textures.
+//!   Nothing is thrown out to make room; a texture there is no memory for is a missing buffer.
+//!
+//! # What it does not do yet
+//!
+//! It copies clients' memory alone, no dma-buf, and shows nothing: both come when Yuna draws with
+//! it (M2.8c). Float images, display profiles, colour descriptions and encodings other than gamma
+//! 2.2 are Stage 5's: a view that asks for one is refused ([`RenderError::Unsupported`]); an
+//! entry's colour description is not read. A list that names an image to copy is drawn all the same.
+//!
+//! # Its costs
+//!
+//! `examples/compose.rs` times them; the figures are in
+//! [the measurements](../../../docs/measurements.md).
+
+mod canvas;
+mod error;
+mod gpu;
+mod pipelines;
+mod plan;
+mod region;
+mod renderer;
+mod textures;
+mod vulkan;
+
+pub use canvas::{CANVAS_IMAGES, Canvas};
+pub use error::RenderError;
+pub use pipelines::PipelineCompiler;
+pub use renderer::{Frame, GpuMemory, GpuTimes, Renderer};
+pub use textures::{BufferInfo, ClientBuffers};
+pub use vulkan::{DeviceInfo, DeviceKind, Vulkan};

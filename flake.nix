@@ -61,6 +61,9 @@
           pkgs.git
           # The X server Yuna starts for X11 programs, found on PATH (ADR-0067).
           pkgs.xwayland
+          # `glslangValidator`, with which crates/yuna-render/build.rs compiles its shaders
+          # (ADR-0204).
+          pkgs.glslang
         ];
 
         # Linked by Smithay's keyboard (xkbcommon).
@@ -80,8 +83,9 @@
         YUNA_UNSHARE = "${pkgs.util-linux}/bin/unshare";
 
         # Yuna draws with EGL, loaded at run time (ADR-0022): libglvnd's dispatcher, which this
-        # file points at the shell's own Mesa only, so that Yuna never loads the host's drivers.
-        LD_LIBRARY_PATH = "${pkgs.libglvnd}/lib";
+        # file points at the shell's own Mesa only, so that Yuna never loads the host's drivers;
+        # and with Vulkan, whose loader yuna-render loads at run time too (ADR-0203).
+        LD_LIBRARY_PATH = "${pkgs.libglvnd}/lib:${pkgs.vulkan-loader}/lib";
         __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
         # The keyboard's default keymap.
         XKB_CONFIG_ROOT = "${pkgs.xkeyboard_config}/share/X11/xkb";
@@ -123,6 +127,9 @@
         YUNA_XWAYLAND_PATH = pkgs.lib.makeBinPath [ pkgs.xwayland ];
         # Mesa's Vulkan driver for the CPU, lavapipe, the only one Vulkan's loader is let load.
         YUNA_LAVAPIPE_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
+        # Khronos' validation layer, which checks each Vulkan call of yuna-render's tests
+        # (ADR-0203). Not in Vulkan's own variable: only those tests turn it on.
+        YUNA_VULKAN_LAYERS = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
         # DejaVu alone, and none of the machine's fonts or rules: nixpkgs' makeFontsConf would
         # include /etc/fonts and /usr/share/fonts. The cache goes to the application's own
         # XDG_CACHE_HOME.
@@ -218,10 +225,35 @@
           platforms = [ system ];
         };
       };
+
+      # What a frame costs on this machine's GPU (crates/yuna-render/examples/compose.rs), for the
+      # tiers its owner alone reaches (docs/owner-runs.md): it draws with the system's own Vulkan
+      # drivers, which the loader finds.
+      compose = yuna.overrideAttrs (old: {
+        pname = "yuna-compose";
+        cargoBuildFlags = [
+          "--package"
+          "yuna-render"
+          "--example"
+          "compose"
+        ];
+        nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.glslang ];
+        installPhase = ''
+          install -D "$(find target -path '*/release/examples/compose')" $out/bin/compose
+        '';
+        postInstall = null;
+        postFixup = ''
+          wrapProgram $out/bin/compose --prefix LD_LIBRARY_PATH : ${pkgs.vulkan-loader}/lib
+        '';
+        meta = old.meta // {
+          description = "Times Yuna's Vulkan renderer";
+          mainProgram = "compose";
+        };
+      });
     in
     {
       packages.${system} = {
-        inherit yuna;
+        inherit yuna compose;
         default = yuna;
       };
 
