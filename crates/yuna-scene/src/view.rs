@@ -133,6 +133,12 @@ pub(crate) struct Record {
     /// The generation of its description's index, 0 without one: an index freed and taken by
     /// another description is another colour.
     pub(crate) description_generation: u32,
+    /// For an entry opaque in part, its node's count of changes of its opaque region
+    /// ([`Drawing::opaque_revision`]); 0 for one opaque whole or below opacity 1, which draws
+    /// the same whatever its region.
+    ///
+    /// [`Drawing::opaque_revision`]: crate::nodes::Drawing::opaque_revision
+    pub(crate) opaque_revision: u32,
 }
 
 impl Record {
@@ -156,7 +162,7 @@ impl Record {
     }
 
     /// Whether `self` draws what `old` drew, its content's generation apart: the same place,
-    /// region, transform, opacity, corners, description and opaqueness, and the same source of a
+    /// region, transform, opacity, corners, description, opaqueness and opaque region, and the same source of a
     /// buffer of the same size, or the same fill. Floats are compared by their bits. The buffer
     /// itself is not compared: a new one comes with a new generation, whose damage the surface
     /// gives.
@@ -199,6 +205,7 @@ impl Record {
             && new.corner_radius.to_bits() == old_entry.corner_radius.to_bits()
             && new.description == old_entry.description
             && self.description_generation == old.description_generation
+            && self.opaque_revision == old.opaque_revision
             && new.opaque == old_entry.opaque
     }
 }

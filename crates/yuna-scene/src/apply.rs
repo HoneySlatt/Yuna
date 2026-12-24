@@ -1052,6 +1052,13 @@ impl Scene {
         };
         let old = node.size;
         node.size = size;
+        if size != old
+            && let Some(drawing) = node.kind.drawing_mut()
+            && !drawing.opaque.is_empty()
+        {
+            // The region stays, and covers another part of the box.
+            drawing.opaque_revision = drawing.opaque_revision.wrapping_add(1);
+        }
         let Some(parent) = node.parent_slot() else {
             return;
         };
@@ -1171,21 +1178,26 @@ impl Scene {
         else {
             return;
         };
-        drawing.opaque.clear();
+        // Behind the old ones, to compare them without storage of its own.
+        let old = drawing.opaque.len();
         drawing.opaque.extend(
             rects
                 .iter()
                 .filter(|rect| rect.w > 0.0 && rect.h > 0.0)
                 .copied(),
         );
-        if drawing.opaque.len() > OPAQUE_RECTS {
+        let (_, new) = drawing.opaque.split_at_mut(old);
+        if new.len() > OPAQUE_RECTS {
             // The smallest go: less is hidden, never more. Stable, so that equal ones keep their
             // order.
-            drawing
-                .opaque
-                .sort_by(|a, b| (b.w * b.h).total_cmp(&(a.w * a.h)));
-            drawing.opaque.truncate(OPAQUE_RECTS);
+            new.sort_by(|a, b| (b.w * b.h).total_cmp(&(a.w * a.h)));
+            drawing.opaque.truncate(old + OPAQUE_RECTS);
         }
+        let (before, after) = drawing.opaque.split_at(old);
+        if before != after {
+            drawing.opaque_revision = drawing.opaque_revision.wrapping_add(1);
+        }
+        drawing.opaque.drain(..old);
     }
 
     fn set_description(

@@ -11,7 +11,10 @@ use yuna_types::{
 };
 
 use crate::batch::{BufferSize, Colour};
+use crate::latch::OpaqueRun;
 use crate::nodes::{HistoryStep, changed_since};
+use crate::region::Edges;
+use crate::transform::{apply, inverse};
 use crate::{BUFFER_AGES, DescriptionIndex, NodeId, SceneId, ViewId};
 
 /// One frame of one view: its entries in drawing order, back to front, and its damage for each age
@@ -47,6 +50,10 @@ pub(crate) struct ListData {
     pub(crate) uploads: Vec<HistoryStep>,
     /// The entries drawn through snapshots and previews, a run each, in the entries' order.
     pub(crate) throughs: Vec<ThroughRun>,
+    /// The entries with opaque pieces, front to back, and their pieces, one after the other, as
+    /// the latch found them. Read only in a list out: a list at home holds older ones.
+    pub(crate) opaque_runs: Vec<OpaqueRun>,
+    pub(crate) opaque: Vec<Edges>,
     /// The scene's table of descriptions as it was at the latch, by index.
     pub(crate) descriptions: Vec<Option<Description>>,
     /// The version of the table `descriptions` copies.
@@ -153,6 +160,25 @@ pub struct Entry {
     pub(crate) uploads: Range<u32>,
 }
 
+impl Entry {
+    /// The point of its buffer, in the buffer's pixels before its transform, that it shows at the
+    /// point (`x`, `y`) of the view's pixels; none for a fill or an empty destination. A pixel's
+    /// centre is half a pixel past its corner. Outside its destination the mapping goes on, past
+    /// the source.
+    pub fn buffer_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let Content::Buffer { source, .. } = self.content else {
+            return None;
+        };
+        if self.destination.is_empty() {
+            return None;
+        }
+        let across = (x - f64::from(self.destination.x)) / f64::from(self.destination.width);
+        let down = (y - f64::from(self.destination.y)) / f64::from(self.destination.height);
+        let (a, b) = apply(inverse(self.transform), across, down);
+        Some((source.x + a * source.w, source.y + b * source.h))
+    }
+}
+
 /// A view's damage for a buffer of a given age.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Damage<'a> {
@@ -193,6 +219,8 @@ impl RenderList {
             known_ages: 0,
             uploads: Vec::new(),
             throughs: Vec::new(),
+            opaque_runs: Vec::new(),
+            opaque: Vec::new(),
             descriptions: Vec::new(),
             descriptions_version: None,
             steps,
@@ -249,6 +277,29 @@ impl RenderList {
     /// in none are drawn from where their own nodes lie.
     pub fn throughs(&self) -> &[ThroughRun] {
         &self.data.throughs
+    }
+
+    /// Where the entry at `index` of [`entries`](RenderList::entries) hides what lies behind it:
+    /// its node's opaque region in the view's pixels, rounded inward, less its rounded corners'
+    /// squares, cut by its clips; none for an entry below opacity 1. The pieces may overlap. They
+    /// cover the whole visible region of an entry said [`opaque`](Entry::opaque).
+    ///
+    /// The latch leaves out of the damage what changes behind these pieces, so the renderer must
+    /// draw them so that nothing shows through, whatever the buffer's alpha there: a filter may
+    /// mix in texels from outside the opaque region.
+    pub fn opaque_pieces(&self, index: usize) -> impl Iterator<Item = PixelRect> + '_ {
+        // The runs name the entries front to back, the list holds them back to front.
+        let from_front = self.data.entries.len().checked_sub(index + 1);
+        let runs = &self.data.opaque_runs;
+        from_front
+            .and_then(|entry| {
+                runs.binary_search_by_key(&entry, |run| run.entry as usize)
+                    .ok()
+            })
+            .and_then(|at| self.data.opaque.get(runs.get(at)?.pieces.clone()))
+            .unwrap_or(&[])
+            .iter()
+            .map(|piece| piece.to_pixel_rect())
     }
 
     /// The colour description at `index` in the scene's table as it was at the latch.

@@ -431,6 +431,149 @@ fn a_surface_cut_at_the_device_limit_keeps_its_opaque_region_in_place() {
     }
 }
 
+/// A surface opaque in part is drawn over nothing in its opaque pieces and blended elsewhere: a
+/// client that changes that region alone changes what shows where a filter mixes the two. The
+/// region said again as it was changes nothing.
+#[test]
+fn a_change_of_the_opaque_region_alone_damages_its_entry() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let surface = stage.surface(root, Rect::new(4.0, 4.0, 20.0, 20.0), 1, (31, 31));
+    let left = Rect::new(0.0, 0.0, 10.0, 20.0);
+    stage.batch.set_opaque_region(surface, &[left]);
+    stage.apply();
+    let view = stage.view(50, 50, 120);
+    latch_and_return(&mut stage.scene, view, 1);
+    for (frame, region) in [
+        // As many rectangles, none, then one again.
+        vec![Rect::new(5.0, 0.0, 10.0, 20.0)],
+        vec![],
+        vec![left],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        stage.batch.set_opaque_region(surface, &region);
+        stage.apply();
+        let list = latch(&mut stage.scene, view, 2 + frame as u64);
+        assert_eq!(damage_rects(&list), [pixels(4, 4, 20, 20)], "{region:?}");
+        give_back(&mut stage.scene, list);
+    }
+    stage.batch.set_opaque_region(surface, &[left]);
+    stage.apply();
+    latch_unchanged(&mut stage.scene, view);
+
+    // The node grows by less than a pixel: the same region covers less of it.
+    stage
+        .batch
+        .set_size(surface, yuna_types::Size { w: 20.4, h: 20.0 });
+    stage.apply();
+    let list = latch(&mut stage.scene, view, 5);
+    assert_eq!(damage_rects(&list), [pixels(4, 4, 20, 20)]);
+    give_back(&mut stage.scene, list);
+
+    // Seen through, it hides nothing, whatever its region.
+    stage.batch.set_opacity(surface, 0.5);
+    stage.apply();
+    latch_and_return(&mut stage.scene, view, 6);
+    stage.batch.set_opaque_region(surface, &[]);
+    stage.apply();
+    latch_unchanged(&mut stage.scene, view);
+}
+
+/// The list tells where each entry hides what lies behind it, in the view's pixels as they are
+/// turned: its opaque region rounded inward, less its rounded corners' squares.
+#[test]
+fn a_list_tells_each_entrys_opaque_pieces() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let back = stage.fill(root, Rect::new(0.0, 0.0, 30.0, 20.0));
+    stage.batch.set_corner_radius(back, 2.0);
+    let none = stage.surface(root, Rect::new(2.0, 2.0, 8.0, 8.0), 1, (8, 8));
+    let part = stage.surface(root, Rect::new(4.0, 6.0, 10.0, 10.0), 2, (10, 10));
+    stage
+        .batch
+        .set_opaque_region(part, &[Rect::new(1.3, 1.0, 5.4, 4.0)]);
+    let seen_through = stage.fill(root, Rect::new(0.0, 0.0, 5.0, 5.0));
+    stage.batch.set_opacity(seen_through, 0.5);
+    stage.apply();
+    for (transform, corners, content) in [
+        (
+            Transform::Normal,
+            [pixels(0, 2, 30, 16), pixels(2, 0, 26, 20)],
+            pixels(6, 7, 4, 4),
+        ),
+        (
+            Transform::Rotate180,
+            [pixels(10, 22, 30, 16), pixels(12, 20, 26, 20)],
+            pixels(30, 29, 4, 4),
+        ),
+    ] {
+        let turned = ViewConfig {
+            transform,
+            ..config(root, 40, 40, 120)
+        };
+        let view = stage.scene.add_view(turned).expect("a view");
+        let list = latch(&mut stage.scene, view, 1);
+        let pieces = |node: NodeId| -> Vec<PixelRect> {
+            let entries = list.entries();
+            let index = entries.iter().position(|entry| entry.node == node);
+            list.opaque_pieces(index.expect("drawn")).collect()
+        };
+        assert_eq!(pieces(back), corners, "{transform:?}");
+        assert_eq!(pieces(none), [], "{transform:?}");
+        assert_eq!(pieces(part), [content], "{transform:?}");
+        assert_eq!(pieces(seen_through), [], "{transform:?}");
+        assert_eq!(list.opaque_pieces(4).count(), 0, "past the last entry");
+        give_back(&mut stage.scene, list);
+    }
+}
+
+/// An entry's point of the view is a point of its buffer, through its destination, its transform
+/// and its source.
+#[test]
+fn an_entry_maps_its_pixels_to_its_buffer() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let surface = stage.surface(root, Rect::new(10.0, 20.0, 40.0, 20.0), 1, (30, 50));
+    stage
+        .batch
+        .set_buffer_transform(surface, Transform::Rotate90);
+    stage.batch.set_source(
+        surface,
+        Some(BufferSourceRect {
+            x: 5.0,
+            y: 10.0,
+            w: 20.0,
+            h: 40.0,
+        }),
+    );
+    let fill = stage.fill(root, Rect::new(0.0, 0.0, 5.0, 5.0));
+    stage.apply();
+    let view = stage.view(100, 100, 120);
+    let list = latch(&mut stage.scene, view, 1);
+    let entry = entry_of(&list, surface).expect("drawn");
+    let corners = [(10.0, 20.0), (50.0, 20.0), (10.0, 40.0), (50.0, 40.0)];
+    let mut found: Vec<(f64, f64)> = corners
+        .iter()
+        .filter_map(|&(x, y)| entry.buffer_point(x, y))
+        .collect();
+    // Along the view's width the buffer is read down its height.
+    let (first, along) = (found[0], found[1]);
+    assert_eq!(first.0, along.0);
+    assert_eq!((first.1 - along.1).abs(), 40.0);
+    found.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
+    // The source's four corners.
+    assert_eq!(
+        found,
+        [(5.0, 10.0), (5.0, 50.0), (25.0, 10.0), (25.0, 50.0)]
+    );
+    assert_eq!(entry.buffer_point(30.0, 30.0), Some((15.0, 30.0)));
+    let entry = entry_of(&list, fill).expect("drawn");
+    assert_eq!(entry.buffer_point(1.0, 1.0), None);
+    give_back(&mut stage.scene, list);
+}
+
 /// What a plain bilinear filter reads for `entry`, a buffer `width` by `height` texels: for each
 /// texel, the pixels of the entry's visible region whose colour it moves. A pixel is sampled at
 /// its centre, through the destination, the transform and the source; it reads the two texels on

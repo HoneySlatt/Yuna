@@ -130,12 +130,12 @@ struct ChangedEntry {
     old: Option<(Edges, bool)>,
 }
 
-/// An entry's opaque pieces: its index in the walk's order, and where its pieces lie in the
-/// scratch's `opaque`.
+/// An entry's opaque pieces: its index in the walk's order, front to back, and where its pieces lie
+/// among all the entries'.
 #[derive(Debug, Clone)]
-struct OpaqueRun {
-    entry: u32,
-    pieces: Range<usize>,
+pub(crate) struct OpaqueRun {
+    pub(crate) entry: u32,
+    pub(crate) pieces: Range<usize>,
 }
 
 /// What changed in an entry.
@@ -385,6 +385,9 @@ impl Scene {
             .entries
             .extend(view.records.iter().rev().map(|record| record.entry.clone()));
         turn_runs(&mut list.data.throughs, view.records.len());
+        // Taken, not copied: the scratch gets the list's old storage, emptied at the next latch.
+        std::mem::swap(&mut list.data.opaque_runs, &mut scratch.opaque_runs);
+        std::mem::swap(&mut list.data.opaque, &mut scratch.opaque);
         for record in &view.records {
             if let Some(slot) = record.entry.buffer_slot {
                 buffers.use_slot(slot);
@@ -1202,7 +1205,8 @@ impl<'a> Walk<'a> {
             Kind::Fill(fill) => (Content::Fill(fill.colour), Transform::Normal, 0, None),
             Kind::Group(_) | Kind::Snapshot(_) | Kind::Preview(_) => return,
         };
-        let radius = drawing.radius * self.radius_scale;
+        // As the entry says it, so that equal entries have equal pieces.
+        let radius = (drawing.radius * self.radius_scale) as f32;
         let (description, description_generation) = match drawing.description {
             Some(index) => (
                 Some(DescriptionIndex(index)),
@@ -1213,7 +1217,7 @@ impl<'a> Walk<'a> {
 
         let opaque_start = self.opaque.len();
         if frame.opacity >= 1.0 {
-            self.opaque_pieces(node, drawing, place, frame.clip, radius);
+            self.opaque_pieces(node, drawing, place, frame.clip, f64::from(radius));
         }
         let opaque_range = opaque_start..self.opaque.len();
         let opaque = !opaque_range.is_empty() && self.covers(visible, opaque_range.clone());
@@ -1228,7 +1232,7 @@ impl<'a> Walk<'a> {
                 destination: destination.to_device_rect(),
                 transform,
                 opacity: frame.opacity,
-                corner_radius: radius as f32,
+                corner_radius: radius,
                 description,
                 opaque,
                 visible: visible.to_pixel_rect(),
@@ -1238,6 +1242,15 @@ impl<'a> Walk<'a> {
             },
             stamp: frame.stamp,
             description_generation,
+            // Drawn over nothing in its pieces and blended elsewhere, an entry opaque in part shows
+            // a change of its region where a filter mixes in texels from outside it. One opaque
+            // whole or seen through does not. Written here: in a variable above, `emit` spilled
+            // more and cost 7 instructions an entry more under callgrind.
+            opaque_revision: if opaque || frame.opacity < 1.0 {
+                0
+            } else {
+                drawing.opaque_revision
+            },
         });
         let (own, old, content_changed) = match (self.previous(id), self.next.get(index)) {
             (Some((at, record)), Some(new)) => {
@@ -1357,6 +1370,7 @@ impl<'a> Walk<'a> {
             },
             stamp: frame.stamp,
             description_generation: 0,
+            opaque_revision: 0,
         });
         let (own, old) = match (self.previous(id), self.next.get(index)) {
             (Some((at, record)), Some(new)) => {

@@ -114,6 +114,9 @@ pub(crate) struct Drawing {
     pub(crate) radius: f64,
     /// Rectangles relative to its corner, at most `OPAQUE_RECTS`.
     pub(crate) opaque: Vec<Rect>,
+    /// Counts the changes of the part of its box that `opaque` covers, wrapping: the latch tells
+    /// by it that the region changed, without comparing the rectangles.
+    pub(crate) opaque_revision: u32,
     /// Its colour description's index in the scene's table.
     pub(crate) description: Option<u16>,
 }

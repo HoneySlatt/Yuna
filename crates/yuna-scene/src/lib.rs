@@ -34,7 +34,8 @@
 //!   [`Filter`] and the view whose image it may copy. [`Scene::configure_view`] changes one in
 //!   place.
 //! - [`Scene::latch`]: a view's frame as a [`RenderList`] of [`Entry`]s, with each entry's damage
-//!   and the view's for each buffer age, and which entries are drawn through a snapshot or a
+//!   and the view's for each buffer age, where each entry hides what lies behind it
+//!   ([`RenderList::opaque_pieces`]), and which entries are drawn through a snapshot or a
 //!   preview ([`RenderList::throughs`]); [`Scene::return_list`] takes it back.
 //! - [`Effects`]: what a call caused, in a buffer the caller owns: buffers released, nodes made
 //!   inert.
@@ -58,7 +59,8 @@
 //!   what moved or went, and takes away what opaque entries in front hide, clipped by their
 //!   rounded corners; a group below opacity 1 hides nothing. An entry is unchanged when what the
 //!   renderer is given of it is: a move that changes neither the pixels a node takes nor the
-//!   part of its buffer shown there is none. A node's damage is its own entry's and its view's:
+//!   part of its buffer shown there is none, and a change of its opaque region alone is one, since
+//!   its opaque pieces are drawn otherwise than the rest of it. A node's damage is its own entry's and its view's:
 //!   another view never sees it.
 //! - **Damage by buffer age.** A list gives what to draw again into a buffer of each age up to
 //!   [`BUFFER_AGES`]; older is drawn whole, as is a view's first list.
