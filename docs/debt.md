@@ -1197,10 +1197,11 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   0.0087 on 2026-11-16; neither its cause nor its rise is isolated
   ([measurements](measurements.md)). Paid at Stage 2a, M2.16 (the store, wired behind a switch): the new store is
   measured against the budget.
-- A frame's GPU cost in a game is not judged on the high tier's new desktop: at the GPU's level
-  `auto`, Yuna's three runs gave 114 to 291 µs, and other compositors' differ as much
-  ([measurements](measurements.md)). KWin's gave 124 to 138 µs. The bench's `game` scenario is to
-  be run again at the level `high`, which the owner sets. Before Stage 2a's exit.
+- The bench's `game` scenario does not keep the GPU awake between two frames, so the kernel's
+  counter adds up to about 135 µs to a frame's GPU time and ranks nothing
+  ([measurements](measurements.md#a-game-again-the-gpu-kept-awake-2026-12-25)). With a small load
+  started by hand beside it, three runs of each compositor stay within 3 µs, but for sway on
+  Vulkan; the bench is to start that load itself, once the owner agrees to the method. Before Stage 2a's exit.
 - The bench does not mark as failed a `game` run in which its client showed no frame: one of
   Mutter's three on 2026-12-23. Until it does, a run's frames are read before its figures. Before
   the rivals are next measured, at Stage 2a's exit.

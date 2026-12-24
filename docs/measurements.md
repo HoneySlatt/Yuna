@@ -435,10 +435,10 @@ of three runs.
   by what else drew: for the seven compositors that had both kinds of run, every run where other
   programs used under 0.1 % of the GPU cost more than every run where they used 0.7 % or more.
   Yuna: 291 µs alone, 114 and 126 µs beside others. The shader clock, read each second, stayed
-  between 1,669 and 1,714 MHz in every run that drew, so it does not explain the split; the cause
-  is not found. KWin's three runs, all alone, gave 124 to 138 µs, under half of Yuna's one run
-  alone. `game` is to be run again at the level `high`, where Yuna's and Umbriel's three runs at
-  M1.9 stayed within 5 µs.
+  between 1,669 and 1,714 MHz in every run that drew, so it does not explain the split. KWin's
+  three runs, all alone, gave 124 to 138 µs, under half of Yuna's one run alone. The cause was
+  found on 2026-12-25: the kernel's counter grows when the GPU has a pause between two frames
+  ([below](#a-game-again-the-gpu-kept-awake-2026-12-25)).
 - One of Mutter's three runs showed no frame: mpv, fullscreen, stayed idle for the 10 s. The bench
   did not mark it as failed. Its cause was not looked for; the table leaves the run out.
 
@@ -488,6 +488,60 @@ at most the best peer's lowest run the same day: the CPU a frame, the process's 
 GPU's memory and its growth are met; the process's growth is missed; the GPU a frame is not judged.
 The budgets' figures stay ADR-0077's until an ADR replaces them. The run file is kept locally with
 the bench's others.
+
+### A game again, the GPU kept awake (2026-12-25)
+
+The bench's `game` scenario alone, Yuna `e2d9231` drawing with GLES, its default, the GPU's level
+`high`, the versions of 2026-12-23: 27 cases twice, from 23:06 UTC on 2026-12-24, then from 23:21
+with a small load beside. Each figure is the lowest and highest of three runs.
+
+**Alone, the level `high` was not enough** (seed `1798153591743920577`): the GPU's time a frame
+went from 283 to 323 µs for Yuna and from 319 to 444 µs for Umbriel, against KWin's 119 to 133 µs.
+For sway, dwl and mango, the compositor and mpv together were counted 27 to 30 % of the GPU's time,
+where the card said it was busy 19 to 20 %.
+
+**The cause: a pause between two frames makes the kernel's counter grow.** `drm-engine-gfx`
+([ADR-0030](adr/0030-a-frames-gpu-time-from-the-kernel.md)) runs from the moment a job is handed to
+the GPU's queue to its end (`amdgpu_ctx_fence_time`, Linux 7.3.9), not from its first
+instruction. `yuna-render`'s example `compose`, patched to read the counter beside the GPU's own
+timestamps, drew one 4K window:
+
+| How | Timestamps, µs a frame | Kernel, µs a frame |
+|---|---:|---:|
+| One frame after another | 87–95 | 117–128 |
+| A pause of 3.8 ms before each | 83 | 217–219 |
+| The same pause, another program drawing a little every 0.6 ms | 84–85 | 115–116 |
+
+- So a pause adds about 135 µs, where frames in a row add about 30. That it is the GPU waking up is
+  inferred, not observed. Work queued behind another program's did not make the counter grow.
+- It explains 2026-12-23: the cheap runs were those where another program used the GPU a little.
+
+**The GPU kept awake** (seed `1798154492776162361`), by `compose` changing 256 × 256 pixels, then
+pausing 0.6 ms, the same beside every case: 6.2 to 6.4 % of the GPU, under the bench's 10 % for a
+disturbed run.
+
+| Compositor | Frames a second | CPU a frame, µs | GPU a frame, µs |
+|---|---:|---:|---:|
+| Yuna | 240 | 128–132 | 74–76 |
+| Umbriel | 243–244 | 157–158 | 77–79 |
+| Hyprland | 239–240 | 173–176 | 160–162 |
+| KWin | 240 | 198–201 | 120–122 |
+| Mutter (one run, 164 frames a second) | 164 | 212 | 210 |
+| sway | 244–245 | 116–118 | 76–78 |
+| sway on Vulkan | 244–245 | 120–123 | 219–236 |
+| dwl | 245 | 115–117 | 77–78 |
+| mango | 244–245 | 123–125 | 77–79 |
+
+- **Yuna costs the least of the peers in features, on both**: each of its runs is below the best
+  peer's lowest, Umbriel's 157 and 77 µs. On the GPU the two are 1 µs apart at the nearest, too
+  near to call Yuna's lead more than a tie.
+- KWin's CPU a frame fell from 416–461 µs to 198–201, and sway on Vulkan's from 333–369 to 120–123:
+  the pause weighs on their processor time too. Yuna's did not move much, 130–138 before.
+- Two of Mutter's three runs failed, its clip not starting, and the third lost frames; alone, two
+  of three ran at 54 and 67 frames a second. The cause was not looked for: Mutter is not a peer
+  the budgets are set from.
+- The load is not part of the bench yet: these figures come from a program patched by hand, and
+  cannot be had again from the repository alone ([debt](debt.md)).
 
 ## M2.7b — Captures, the lock and cursors in the scene (2026-12-14)
 
