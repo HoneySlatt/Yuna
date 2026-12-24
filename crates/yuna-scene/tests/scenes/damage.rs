@@ -7,12 +7,12 @@
 
 use std::collections::HashMap;
 
-use yuna_scene::{Damage, NodeId};
+use yuna_scene::{Damage, NodeId, ViewConfig};
 use yuna_types::{BufferRect, BufferSourceRect, PixelRect, Point, Rect, Transform};
 
 use crate::common::{
-    self, Stage, colour, covered, damage_rects, entry_of, give_back, latch, latch_and_return,
-    latch_unchanged, pixels,
+    self, Stage, colour, config, covered, damage_rects, entry_of, give_back, latch,
+    latch_and_return, latch_unchanged, pixels,
 };
 
 #[test]
@@ -328,8 +328,8 @@ fn a_fill_wider_than_64_bits_of_pixels_hides_what_lies_behind_it() {
 fn a_change_of_a_surface_wider_than_64_bits_of_pixels_shows_where_it_is_drawn() {
     let mut stage = Stage::new();
     let root = stage.root;
-    // An 8 by 8 buffer stretched over the cut destination, 2^31 pixels from -2^30: its fifth
-    // column covers the view's first pixels.
+    // An 8 by 8 buffer stretched over 10^19 pixels, half of them left of the view: its fifth column
+    // covers the view, and far more than the 2^30 pixels the destination is cut to.
     let surface = stage.surface(root, far_wider_than_the_view(), 1, (8, 8));
     stage.apply();
     let view = stage.view(64, 64, 120);
@@ -354,6 +354,78 @@ fn a_change_of_a_surface_wider_than_64_bits_of_pixels_shows_where_it_is_drawn() 
     stage.batch.damage_surface(surface, 3, &[change(0)]);
     stage.apply();
     latch_unchanged(&mut stage.scene, view);
+}
+
+/// A surface wider than the device limit shows, on the part of it kept, what it shows there whole:
+/// its source is cut with its destination, through each transform of its buffer.
+#[test]
+fn a_surface_cut_at_the_device_limit_is_not_squeezed() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    // Twice the limit wide, from the view's corner: half of it is kept.
+    let place = Rect::new(0.0, 0.0, f64::from(1_u32 << 31), 8.0);
+    let surface = stage.surface(root, place, 1, (8, 8));
+    stage.apply();
+    let view = stage.view(64, 64, 120);
+    let source = |x, y, w, h| yuna_types::BufferSourceRect { x, y, w, h };
+    // The surface's left half, in the buffer: a quarter turn puts the buffer's top row up the
+    // surface's left side.
+    for (frame, (transform, kept)) in [
+        (Transform::Normal, source(0.0, 0.0, 4.0, 8.0)),
+        (Transform::Rotate90, source(0.0, 0.0, 8.0, 4.0)),
+        (Transform::Rotate180, source(4.0, 0.0, 4.0, 8.0)),
+        (Transform::Rotate270, source(0.0, 4.0, 8.0, 4.0)),
+        (Transform::Flipped, source(4.0, 0.0, 4.0, 8.0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        stage.batch.set_buffer_transform(surface, transform);
+        // So that the first, with no turn, gives a list too.
+        stage.batch.set_opacity(surface, 1.0 - frame as f32 / 100.0);
+        stage.apply();
+        let list = latch(&mut stage.scene, view, 1 + frame as u64);
+        let entry = entry_of(&list, surface).expect("drawn");
+        assert_eq!(entry.destination.width, 1 << 30);
+        let yuna_scene::Content::Buffer { source, .. } = entry.content else {
+            panic!("a buffer's entry");
+        };
+        assert_eq!(source, kept, "{transform:?}");
+        give_back(&mut stage.scene, list);
+    }
+}
+
+/// A surface wider than the device limit hides what lies behind its opaque region alone, and not
+/// where that region would lie on the part of it kept, seen as it is and through a view turned half
+/// round.
+#[test]
+fn a_surface_cut_at_the_device_limit_keeps_its_opaque_region_in_place() {
+    for transform in [Transform::Normal, Transform::Rotate180] {
+        // Four times the limit wide, half of it left of the view.
+        let limit = f64::from(1 << 30);
+        for (opaque, hides) in [
+            // From the view's left edge on, then from a limit right of it on.
+            (Rect::new(2.0 * limit, 0.0, limit, 8.0), true),
+            (Rect::new(3.0 * limit, 0.0, limit, 8.0), false),
+        ] {
+            let mut stage = Stage::new();
+            let root = stage.root;
+            let place = Rect::new(-2.0 * limit, 0.0, 4.0 * limit, 8.0);
+            let surface = stage.surface(root, place, 1, (8, 8));
+            stage.batch.set_opaque_region(surface, &[opaque]);
+            stage.apply();
+            let turned = ViewConfig {
+                transform,
+                ..config(root, 64, 64, 120)
+            };
+            let view = stage.scene.add_view(turned).expect("a view");
+            let list = latch(&mut stage.scene, view, 1);
+            let entry = entry_of(&list, surface).expect("drawn");
+            assert_eq!(entry.opaque, hides, "{transform:?}, {opaque:?}");
+            assert_eq!(entry.destination.width, 1 << 31);
+            give_back(&mut stage.scene, list);
+        }
+    }
 }
 
 /// What a plain bilinear filter reads for `entry`, a buffer `width` by `height` texels: for each

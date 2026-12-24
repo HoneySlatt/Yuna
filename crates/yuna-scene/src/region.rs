@@ -133,14 +133,21 @@ impl Edges {
         }
     }
 
+    /// Whether every side lies within [`DEVICE_LIMIT`] of the view's corner, and none past its
+    /// opposite.
+    #[inline(always)]
+    pub(crate) fn is_within_device_limit(self) -> bool {
+        let inside =
+            |low: i64, high: i64| -DEVICE_LIMIT <= low && low <= high && high <= DEVICE_LIMIT;
+        inside(self.x0, self.x1) && inside(self.y0, self.y1)
+    }
+
     /// Cut to [`DEVICE_LIMIT`] on every side: a node's place as a render list gives it, where the
     /// renderer draws it. Its sides are then at most 2^31, so that subtracting its edges never
     /// overflows.
     pub(crate) fn cut_to_device_limit(self) -> Edges {
         // Most places lie inside the limit, in order: the cut leaves them as they are.
-        let inside =
-            |low: i64, high: i64| -DEVICE_LIMIT <= low && low <= high && high <= DEVICE_LIMIT;
-        if inside(self.x0, self.x1) && inside(self.y0, self.y1) {
+        if self.is_within_device_limit() {
             return self;
         }
         let clamp = |value: i64| value.clamp(-DEVICE_LIMIT, DEVICE_LIMIT);
@@ -169,8 +176,7 @@ impl Edges {
 
 /// How far from the view's top-left pixel a node's place in a render list reaches at most, in
 /// device pixels: 2^30, so that its corner fits an `i32` and its sides a `u32`. Only a node larger
-/// than a billion pixels is cut there. The renderer stretches its content over the place cut, so
-/// the latch works out the node's opaque region and its content's damage on that place too.
+/// than a billion pixels is cut there, and the source of its content with it.
 pub(crate) const DEVICE_LIMIT: i64 = 1 << 30;
 
 /// The pieces a subtraction keeps at most. Past it the subtraction stops, keeping what it has:

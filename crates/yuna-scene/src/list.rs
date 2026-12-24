@@ -123,8 +123,7 @@ pub struct Entry {
     pub content: Content,
     /// Where the content goes, in the view's pixels: the source, turned by `transform`, fills it.
     /// It may start left of or above the view, or pass its far edges, by 2^30 pixels at most from
-    /// the view's top-left pixel: a node larger is cut there, and the scene works out its opaque
-    /// region and its damage on the destination cut.
+    /// the view's top-left pixel: a node larger is cut there, the source of its content with it.
     pub destination: DeviceRect,
     /// How the source is turned onto the destination: the buffer's transform, then the view's.
     pub transform: Transform,

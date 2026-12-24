@@ -57,8 +57,9 @@
 //!   transform and destination, as far as a linear filter spreads it), damages the old place of
 //!   what moved or went, and takes away what opaque entries in front hide, clipped by their
 //!   rounded corners; a group below opacity 1 hides nothing. An entry is unchanged when what the
-//!   renderer is given of it is: a place cut at the device limit that stays the same is not a
-//!   move. A node's damage is its own entry's and its view's: another view never sees it.
+//!   renderer is given of it is: a move that changes neither the pixels a node takes nor the
+//!   part of its buffer shown there is none. A node's damage is its own entry's and its view's:
+//!   another view never sees it.
 //! - **Damage by buffer age.** A list gives what to draw again into a buffer of each age up to
 //!   [`BUFFER_AGES`]; older is drawn whole, as is a view's first list.
 //! - **A view sees its root in the root's own space.** The root's own position is not counted:
@@ -125,8 +126,9 @@
 //!   ([`Placement::X11`]) has its corner rounded so too, and each far edge rounded once from the
 //!   window's corner. Nothing inside a window changes size while it moves. Culling is done in
 //!   floats and 64-bit integers before a place is cut to 32 bits: a node's destination in a list
-//!   reaches at most 2^30 pixels from the view's top-left pixel, and its opaque region and its
-//!   content's damage are worked out on that destination, where the renderer draws it.
+//!   reaches at most 2^30 pixels from the view's top-left pixel, the source it shows cut with it,
+//!   so that what is drawn lies where the whole would. A place past 64 bits of pixels is cut there
+//!   first, its content squeezed into what is left.
 //! - **A group's box bounds what it holds.** A group's position and size are its box: the walk
 //!   skips a group whose box misses the view whole, and nothing below it is drawn outside it.
 //! - **Damage wide enough for a linear filter.** A surface's change covers every pixel whose

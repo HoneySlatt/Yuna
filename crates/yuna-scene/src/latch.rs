@@ -33,7 +33,7 @@
 use std::ops::Range;
 
 use rustc_hash::FxHashMap;
-use yuna_types::{BufferRect, BufferSourceRect, FrameId, Point, Transform};
+use yuna_types::{BufferRect, BufferSourceRect, FrameId, Point, Rect, Size, Transform};
 
 use crate::list::{Content, Entry, RenderList, Through, ThroughRun};
 use crate::nodes::{Drawing, Group, Kind, Marks, Node, NodeStore, changed_since};
@@ -1163,10 +1163,10 @@ impl<'a> Walk<'a> {
         } else {
             map_rect(self.transform, place, width, height)
         };
-        // Where the renderer draws the node: its destination as the list gives it, cut to what 32
-        // bits hold. What depends on where its content lands, its opaque region and its changes,
-        // is worked out on it.
-        let drawn = destination.cut_to_device_limit();
+        if !destination.is_within_device_limit() {
+            self.emit_cut(id, node, place, destination, frame);
+            return;
+        }
         let clip = if normal {
             frame.clip
         } else {
@@ -1213,18 +1213,7 @@ impl<'a> Walk<'a> {
 
         let opaque_start = self.opaque.len();
         if frame.opacity >= 1.0 {
-            // The place drawn, back in the view's image, before its transform.
-            let drawn_place = if normal {
-                drawn
-            } else {
-                map_rect(
-                    inverse(self.transform),
-                    drawn,
-                    self.pixels.x1,
-                    self.pixels.y1,
-                )
-            };
-            self.opaque_pieces(node, drawing, drawn_place, frame.clip, radius);
+            self.opaque_pieces(node, drawing, place, frame.clip, radius);
         }
         let opaque_range = opaque_start..self.opaque.len();
         let opaque = !opaque_range.is_empty() && self.covers(visible, opaque_range.clone());
@@ -1236,7 +1225,7 @@ impl<'a> Walk<'a> {
             entry: Entry {
                 node: id,
                 content,
-                destination: drawn.to_device_rect(),
+                destination: destination.to_device_rect(),
                 transform,
                 opacity: frame.opacity,
                 corner_radius: radius as f32,
@@ -1260,7 +1249,8 @@ impl<'a> Walk<'a> {
                     let old = Some((record.visible(), record.stamp == frame.stamp));
                     (Own::Whole, old, since != generation)
                 } else if since != generation {
-                    let own = self.content_damage(node, since, &content, transform, drawn, visible);
+                    let own =
+                        self.content_damage(node, since, &content, transform, destination, visible);
                     (own, None, true)
                 } else {
                     (Own::Nothing, None, false)
@@ -1283,6 +1273,53 @@ impl<'a> Walk<'a> {
             }
         }
         self.note(index, visible, own, old, opaque_range);
+    }
+
+    /// [`Walk::emit`] for a node whose `destination` passes the device limit: writes the entry of
+    /// the part of it within the limit, as a node of its own that shows what the whole shows there.
+    // Only a node a billion pixels across comes here: apart, so that no other pays for it. It
+    // copies the node, and may allocate.
+    #[cold]
+    #[inline(never)]
+    fn emit_cut(
+        &mut self,
+        id: NodeId,
+        node: &Node,
+        place: Edges,
+        destination: Edges,
+        frame: &Frame,
+    ) {
+        // The part kept, before the view's transform, as `place` is.
+        let kept = map_rect(
+            inverse(self.transform),
+            destination.cut_to_device_limit(),
+            self.pixels.x1,
+            self.pixels.y1,
+        );
+        let part = Part::of(kept, place);
+        // It stands for no node of the store: its place is `kept`, and its size serves its opaque
+        // region alone.
+        let mut cut = node.clone();
+        cut.size = Size { w: 1.0, h: 1.0 };
+        if let Kind::Surface(surface) = &mut cut.kind
+            && let Some(shown) = surface.buffer
+        {
+            let whole = surface.source.unwrap_or(BufferSourceRect {
+                x: 0.0,
+                y: 0.0,
+                w: f64::from(shown.size.width),
+                h: f64::from(shown.size.height),
+            });
+            surface.source = Some(part.source(whole, surface.transform));
+        }
+        if let Some(drawing) = cut.kind.drawing_mut() {
+            for rect in &mut drawing.opaque {
+                *rect = part.opaque(*rect, node.size);
+            }
+        }
+        if let Some(drawing) = cut.kind.drawing() {
+            self.emit(id, &cut, drawing, kept, frame);
+        }
     }
 
     /// Writes, in place of the node `id` and everything it holds, an opaque black fill at
@@ -1419,8 +1456,7 @@ impl<'a> Walk<'a> {
     /// Pushes to `opaque` the pieces of the node's opaque region, in the view's pixels: each
     /// rectangle placed as a fraction of `place`, the box its content is drawn into, rounded
     /// inward; cut by its rounded corners' squares, `radius` device pixels, and by its clip.
-    /// `place` is cut to the device limit, so that its sides, at most 2^31, are subtracted without
-    /// overflow.
+    /// `place` is within the device limit, so that its sides are subtracted without overflow.
     fn opaque_pieces(
         &mut self,
         node: &Node,
@@ -1510,15 +1546,15 @@ impl<'a> Walk<'a> {
     }
 
     /// A surface's damage since the content of generation `since`, mapped to the view's pixels
-    /// through `drawn`, its destination cut to the device limit, pushed to `content`; or the whole
-    /// entry when its history does not reach back that far.
+    /// through `destination`, pushed to `content`; or the whole entry when its history does not reach
+    /// back that far.
     fn content_damage(
         &mut self,
         node: &Node,
         since: u64,
         content: &Content,
         transform: Transform,
-        drawn: Edges,
+        destination: Edges,
         visible: Edges,
     ) -> Own {
         let (Kind::Surface(surface), Content::Buffer { source, .. }) = (&node.kind, content) else {
@@ -1528,7 +1564,8 @@ impl<'a> Walk<'a> {
             Some(None) => Own::Nothing,
             Some(Some(rect)) => {
                 let start = self.content.len();
-                let mapped = map_damage(rect, source, transform, drawn).intersection(&visible);
+                let mapped =
+                    map_damage(rect, source, transform, destination).intersection(&visible);
                 if !mapped.is_empty() {
                     self.content.push(mapped);
                 }
@@ -1536,6 +1573,59 @@ impl<'a> Walk<'a> {
             }
             None => Own::Whole,
         }
+    }
+}
+
+/// A part of a node's box, its edges as fractions of the box's sides.
+struct Part {
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+}
+
+impl Part {
+    /// `kept` in `whole`, which holds it. All of it when `whole` has a side of no length: its sides
+    /// both lie past what 64 bits hold.
+    fn of(kept: Edges, whole: Edges) -> Part {
+        // In floats, since a side may pass 64 bits.
+        let along = |kept: (i64, i64), whole: (i64, i64)| {
+            let start = whole.0 as f64;
+            let length = whole.1 as f64 - start;
+            if length > 0.0 {
+                let fraction = |edge: i64| (edge as f64 - start) / length;
+                (fraction(kept.0), fraction(kept.1))
+            } else {
+                (0.0, 1.0)
+            }
+        };
+        let (x0, x1) = along((kept.x0, kept.x1), (whole.x0, whole.x1));
+        let (y0, y1) = along((kept.y0, kept.y1), (whole.y0, whole.y1));
+        Part { x0, x1, y0, y1 }
+    }
+
+    /// What it shows of a buffer whose `source`, turned by `transform`, fills the box.
+    fn source(&self, source: BufferSourceRect, transform: Transform) -> BufferSourceRect {
+        let (x0, x1, y0, y1) =
+            apply_to_box(inverse(transform), (self.x0, self.x1, self.y0, self.y1));
+        BufferSourceRect {
+            x: source.x + x0 * source.w,
+            y: source.y + y0 * source.h,
+            w: (x1 - x0) * source.w,
+            h: (y1 - y0) * source.h,
+        }
+    }
+
+    /// What it holds of `rect`, a rectangle of the box of `size`, the part's own box being 1 by 1.
+    fn opaque(&self, rect: Rect, size: Size) -> Rect {
+        let along = |start: f64, length: f64, side: f64, (from, to): (f64, f64)| {
+            let within = |at: f64| ((at / side - from) / (to - from)).clamp(0.0, 1.0);
+            let (start, end) = (within(start), within(start + length));
+            (start, end - start)
+        };
+        let (x, w) = along(rect.x, rect.w, size.w, (self.x0, self.x1));
+        let (y, h) = along(rect.y, rect.h, size.h, (self.y0, self.y1));
+        Rect { x, y, w, h }
     }
 }
 
