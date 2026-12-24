@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ash::vk;
 use yuna_colour::steps::BlendFormat;
-use yuna_scene::ViewId;
+use yuna_scene::{SceneId, ViewId};
 
 use crate::error::RenderError;
 use crate::gpu::{Gpu, HostBuffer, Image, Use};
@@ -35,16 +35,14 @@ pub struct Canvas {
     pub(crate) images: Vec<CanvasImage>,
     /// Where the view is blended when its final steps need a pass of their own.
     pub(crate) blended: Option<Blended>,
-    /// The lists it was given, the one being drawn included.
-    pub(crate) lists: u64,
-    /// The view whose lists they are.
-    pub(crate) view: Option<ViewId>,
+    /// The view whose lists it holds.
+    pub(crate) view: Option<(SceneId, ViewId)>,
 }
 
 /// One image of a canvas, and what the frame drawn into it holds until it is done.
 pub(crate) struct CanvasImage {
     pub(crate) image: Image,
-    /// Which list it holds, counted by [`Canvas::lists`]; none when its pixels are not known.
+    /// The number of the list it holds; none when its pixels are not known.
     pub(crate) drawn: Option<u64>,
     /// The last submission that draws or reads it.
     pub(crate) used: u64,
@@ -119,7 +117,6 @@ impl Canvas {
             format,
             images,
             blended: None,
-            lists: 0,
             view: None,
         })
     }
@@ -302,7 +299,9 @@ impl FrameBuffer {
         size: usize,
     ) -> Result<Option<&mut HostBuffer>, RenderError> {
         let held = self.buffer.as_ref().map_or(0, |buffer| buffer.size);
-        self.idle = if size < held / 4 { self.idle + 1 } else { 0 };
+        // Never smaller than a grain: a small frame does not make its buffer anew.
+        let least = size.max(1).next_multiple_of(GRAIN);
+        self.idle = if least < held / 4 { self.idle + 1 } else { 0 };
         if size > held || self.idle > IDLE_FRAMES {
             self.idle = 0;
             // Freed first: the two together may not fit.

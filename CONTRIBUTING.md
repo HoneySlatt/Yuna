@@ -82,8 +82,9 @@ Nix sees only the files git knows: `git add` a new file before `nix develop` rea
 the store.
 
 Without Nix, rustup reads `rust-toolchain.toml` and installs the same toolchain, enough to build,
-run and test Yuna; `yuna-render` also needs glslang to build, and its tests what the shell sets. `scripts/check.sh` still refuses to run outside the shell: there, nothing would
-pin the versions of `cargo deny` and `lychee`, and a check could pass for the wrong reason.
+run and test Yuna; `yuna-render` also needs glslang to build, and its tests what the shell sets.
+`scripts/check.sh` still refuses to run outside the shell: there, nothing would pin the versions of
+`cargo deny` and `lychee`, and a check could pass for the wrong reason.
 
 ## Commands
 

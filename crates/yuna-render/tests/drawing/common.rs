@@ -190,7 +190,7 @@ pub struct Stage {
     names: u64,
 }
 
-/// What no two contents share, as the renderer asks, nor two stages' buffers.
+/// What no two contents share, as the renderer asks, nor two stages' buffers, nor two scenes.
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// A blend target of `format`, its alpha its own.
@@ -216,7 +216,7 @@ impl Stage {
         transform: Transform,
         format: BlendFormat,
     ) -> Stage {
-        let mut scene = Scene::new(SceneId(1));
+        let mut scene = Scene::new(SceneId(NEXT.fetch_add(1, Ordering::Relaxed)));
         let mut effects = Effects::new();
         let mut batch = Batch::new();
         let root = scene.new_node_id(Owner::Yuna);

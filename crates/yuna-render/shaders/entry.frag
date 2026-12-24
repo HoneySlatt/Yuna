@@ -13,7 +13,7 @@ layout(constant_id = 0) const int CONTENTS = 1;
 const int COPY = 1;
 // The sampler's bilinear filter: a buffer drawn larger.
 const int LINEAR = 2;
-// The average of the texels a pixel covers: a buffer drawn smaller (ADR-0068).
+// The average of the texels a pixel covers: a buffer drawn smaller (ADR-0124).
 const int AREA = 3;
 
 // How the pixel joins what is behind it (`Join` in plan.rs).

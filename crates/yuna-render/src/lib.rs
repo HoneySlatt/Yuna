@@ -37,14 +37,16 @@
 //!
 //! # What it promises
 //!
-//! - **A frame drawn from its damage is the frame drawn whole**, bit for bit: a pixel's colour
-//!   depends on its place alone, never on the rectangle it is drawn in.
+//! - **A frame drawn from its damage is the frame drawn whole**, bit for bit, unless it lacked a
+//!   client's pixels ([`Frame::missing`]): a pixel's colour depends on its place alone, never on
+//!   the rectangle it is drawn in.
 //! - **What the list says is opaque hides what is behind it.** An entry's opaque pieces
 //!   ([`RenderList::opaque_pieces`](yuna_scene::RenderList::opaque_pieces)) are drawn at alpha 1,
 //!   whatever their texels', and nothing is drawn, nor copied, behind them.
 //! - **Every pixel is opaque**: what no entry covers is black.
 //! - **Blended in gamma 2.2 as it is encoded**, in 8 bits or 10, with no conversion (ADR-0134). A
-//!   buffer shown pixel for pixel keeps its exact codes.
+//!   buffer shown pixel for pixel keeps its exact codes when its bits, the blend's and the output's
+//!   are as many; blended in 10 bits for an output of 8, a pixel may move by one level.
 //! - **Three ways to read a buffer**: copied, when each texel falls on a pixel; averaged over what
 //!   each pixel covers, when it is drawn smaller; the bilinear filter, when it is drawn larger. No
 //!   texel its source does not touch is read.
@@ -58,32 +60,40 @@
 //!
 //! # What the caller answers for
 //!
-//! - Every list a canvas's view latches is given to `draw`, in order, even one it will refuse:
-//!   the canvas counts them to know its images' ages.
-//! - A buffer's name is never used again for another, and
-//!   [`Renderer::forget`] is called when a client destroys one.
+//! - No two scenes share a [`SceneId`](yuna_scene::SceneId): a canvas knows a list by its scene,
+//!   its view and its number. Lists may be skipped.
+//! - A buffer's name is never used again for another, and [`Renderer::forget`] is called once its
+//!   client destroyed the buffer *and* the scene released its last use: until then it still shows.
+//! - A [`Frame`] is asked about to the renderer that drew it, no other.
 //! - **No two contents share a generation**, across surfaces too: a texture is found by its buffer
 //!   and tells by the generation alone whether it is up to date.
-//! - A list goes back to its scene only once its frame is done.
+//! - A list goes back to its scene only once its frame is done, or the device lost, which reads
+//!   nothing more.
+//! - An image being shown is not known here: nothing keeps `draw` from taking it again
+//!   (M2.8c shows them).
 //!
 //! # When something fails
 //!
 //! Each failure is a [`RenderError`], never a panic. A frame that failed, or lacked a client's
 //! pixels ([`Frame::missing`]), leaves nothing stale: the canvas's next frame is drawn whole. An
 //! entry without its pixels is black where it is opaque, and nothing elsewhere. After
-//! [`RenderError::DeviceLost`] the renderer draws nothing more: its caller opens another. When the
+//! [`RenderError::DeviceLost`] the renderer draws nothing more, and no frame still out ends: its
+//! caller gives their lists back and opens another. When the
 //! GPU hangs, what it may still read is left allocated, never freed under it, and a renderer or a
 //! canvas dropped then waits 5 seconds at most.
 //!
 //! # Its bounds
 //!
 //! - A canvas: 1 to [`CANVAS_IMAGES`] images, each side at most [`Renderer::longest_side`]. With
-//!   every image being drawn, `draw` refuses the frame ([`RenderError::Busy`]) and waits for none.
-//! - What is left to draw is kept as 128 rectangles at most: past them, what an opaque piece hides
-//!   is drawn too, then covered.
+//!   every image being drawn, `draw` refuses the frame ([`RenderError::Busy`]); it never waits for
+//!   the GPU.
+//! - What is left to draw is no longer cut past 128 rectangles, those of the damage aside: what an
+//!   opaque piece hides is then drawn too, and covered.
 //! - A pixel of a buffer drawn smaller averages 4 texels a side at most, its middle ones.
 //! - One texture a buffer, as large as it: what bounds a client's buffers bounds its textures.
 //!   Nothing is thrown out to make room; a texture there is no memory for is a missing buffer.
+//!   Each image and buffer is a piece of memory of its own; past the pieces the device allows, or a
+//!   heap's size, it is refused ([`RenderError::OutOfMemory`]).
 //!
 //! # What it does not do yet
 //!

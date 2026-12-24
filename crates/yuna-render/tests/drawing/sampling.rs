@@ -198,15 +198,17 @@ fn each_format_shows_its_own_colours_and_one_without_alpha_is_opaque() {
         let through = if opaque { 10 } else { 255 };
         assert_eq!(image.at(2, 2), [through, 20, 30, 255], "{format:?}");
     }
-    for format in [
-        DrmFourcc::Argb2101010,
-        DrmFourcc::Xrgb2101010,
-        DrmFourcc::Abgr2101010,
-        DrmFourcc::Xbgr2101010,
+    for (format, alpha) in [
+        (DrmFourcc::Argb2101010, 3),
+        // Its two bits mean nothing.
+        (DrmFourcc::Xrgb2101010, 0),
+        (DrmFourcc::Abgr2101010, 3),
+        (DrmFourcc::Xbgr2101010, 0),
     ] {
         let mut stage = Stage::with((8, 8), 120, Transform::Normal, BlendFormat::Unorm10);
-        let mut buffer = Buffer::of((8, 8), |x, y| [1023 - x as u16, 513, y as u16, 3]);
+        let mut buffer = Buffer::of((8, 8), |x, y| [1023 - x as u16, 513, y as u16, alpha]);
         buffer.format = format;
+        stage.fill(Rect::new(0.0, 0.0, 8.0, 8.0), crate::common::RED);
         stage.surface(Rect::new(0.0, 0.0, 8.0, 8.0), 1, buffer);
         let image = stage.draw(&mut renderer);
         assert_eq!(image.at(5, 6), [1018, 513, 6, 3], "{format:?}");

@@ -63,6 +63,11 @@ fn translucent_entries_and_rounded_corners_are_blended_as_the_list_says() {
         );
         stage.batch.set_corner_radius(surface, 9.0);
         stage.batch.set_opacity(surface, 0.6);
+        // Rounded by about a pixel: the corner's own pixel alone is seen through.
+        for (at, radius) in [(2.0, 0.6), (6.0, 1.0), (10.0, 1.4)] {
+            let small = stage.fill(Rect::new(2.0, 50.0 - at, 5.0, 3.0), RED);
+            stage.batch.set_corner_radius(small, radius);
+        }
         let list = stage.latch().expect("a list");
         let mut canvas = renderer.canvas((80, 60), format, 1).expect("a canvas");
         let (_, image) = draw(&mut renderer, &mut canvas, &list, &mut stage.buffers);

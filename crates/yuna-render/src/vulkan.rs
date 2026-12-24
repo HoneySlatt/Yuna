@@ -114,16 +114,20 @@ impl Vulkan {
             )
             .pfn_user_callback(Some(on_message))
             .user_data(std::ptr::from_ref(messages.as_ref()).cast_mut().cast());
-        // Synchronisation is checked too, which the layer leaves off by default: one boolean, which
-        // the builder would count in bytes.
+        // Synchronisation is checked too, what shaders read included, which the layer leaves off by
+        // default. It misses some waits all the same: between two frames that use one image, before
+        // a frame is read back, and memory freed while a frame reads it.
         let on = vk::TRUE;
-        let mut sync = vk::LayerSettingEXT::default()
-            .layer_name(VALIDATION_LAYER)
-            .setting_name(c"validate_sync")
-            .ty(vk::LayerSettingTypeEXT::BOOL32);
-        sync.value_count = 1;
-        sync.p_values = std::ptr::from_ref(&on).cast();
-        let settings = [sync];
+        let settings = [c"validate_sync", c"syncval_shader_accesses_heuristic"].map(|name| {
+            let mut setting = vk::LayerSettingEXT::default()
+                .layer_name(VALIDATION_LAYER)
+                .setting_name(name)
+                .ty(vk::LayerSettingTypeEXT::BOOL32);
+            // One boolean, which the builder would count in bytes.
+            setting.value_count = 1;
+            setting.p_values = std::ptr::from_ref(&on).cast();
+            setting
+        });
         let mut settings_info = vk::LayerSettingsCreateInfoEXT::default().settings(&settings);
 
         let application = vk::ApplicationInfo::default()

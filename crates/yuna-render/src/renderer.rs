@@ -48,9 +48,9 @@ pub struct Frame {
     /// Whether its list was latched while the scene was locked ([`RenderList::locked`]): what shows
     /// or keeps the image keeps the mark with it.
     pub locked: bool,
-    /// The entries drawn without their buffer, which could not be read or had no memory for its
-    /// texture: black where they are opaque, nothing elsewhere. The canvas's next frame is then
-    /// drawn whole.
+    /// The draws that lacked their buffer, which could not be read or had no memory for its
+    /// texture: black where they are opaque, nothing elsewhere. An entry's opaque pieces and the
+    /// rest of it are two draws. The canvas's next frame is then drawn whole.
     pub missing: usize,
     submission: u64,
 }
@@ -125,7 +125,8 @@ impl Renderer {
         })
     }
 
-    /// Whether its pipelines are compiled, so that a frame waits for none.
+    /// Whether its pipelines are compiled, so that a frame waits for none; or failed to, which
+    /// every frame then says.
     pub fn is_ready(&self) -> bool {
         self.held
             .as_ref()
@@ -137,8 +138,8 @@ impl Renderer {
         self.gpu.longest_side
     }
 
-    /// Makes a canvas of `images` images, from 1 to [`CANVAS_IMAGES`](crate::CANVAS_IMAGES), of
-    /// `size` pixels, as width and height, in `format`.
+    /// Makes a canvas of `images` images, held between 1 and
+    /// [`CANVAS_IMAGES`](crate::CANVAS_IMAGES), of `size` pixels, as width and height, in `format`.
     pub fn canvas(
         &self,
         size: (u32, u32),
@@ -151,19 +152,18 @@ impl Renderer {
     /// Draws `list` into the image of `canvas` drawn the longest ago, and gives it to the GPU,
     /// without waiting for it. `buffers` gives the clients' pixels, copied before this returns.
     ///
-    /// Every list the canvas's view latches is given here, in order, one refused with an error
-    /// included, so that the canvas counts them: it draws again only what changed since the image
-    /// was last drawn. A list of another view draws it whole.
+    /// Only what changed since the image was last drawn is drawn again, by the lists' numbers: a
+    /// list refused, or never given, is made up for by the next. A list of another view, or an
+    /// older one than the image holds, draws it whole.
+    ///
+    /// [`RenderError::Busy`] when no image is free, or when the view blends in another format than
+    /// the frames still being drawn: asked again once one is done, it is drawn.
     pub fn draw(
         &mut self,
         list: &RenderList,
         canvas: &mut Canvas,
         buffers: &mut dyn ClientBuffers,
     ) -> Result<Frame, RenderError> {
-        if canvas.view.replace(list.view()) != Some(list.view()) {
-            canvas.invalidate();
-        }
-        canvas.lists += 1;
         if !Arc::ptr_eq(&self.gpu, &canvas.gpu) {
             return Err(RenderError::Foreign);
         }
@@ -174,13 +174,18 @@ impl Renderer {
             });
         }
         check_steps(list.steps())?;
+        let view = Some((list.scene(), list.view()));
+        if canvas.view != view {
+            canvas.invalidate();
+            canvas.view = view;
+        }
         let done = self.gpu.done()?;
         let (at, _) = canvas
             .images
             .iter()
             .enumerate()
             .filter(|(_, image)| image.used <= done)
-            .min_by_key(|(_, image)| image.drawn)
+            .min_by_key(|(_, image)| image.used)
             .ok_or(RenderError::Busy)?;
         let drawn = self.draw_into(list, canvas, at, done, buffers);
         // What was being drawn into holds part of a frame, or lacks a client's pixels.
@@ -213,21 +218,24 @@ impl Renderer {
         let output_set = pipelines.set(canvas.format)?;
         let blend_set = pipelines.set(blend_format)?;
         let stepped = *list.steps() != FinalSteps::NONE || blend_format != canvas.format;
-        let lists = canvas.lists;
+        // 0, drawn whole, for an image of no known list, or of one that is not older.
         let age = |drawn: Option<u64>| {
-            drawn.map_or(0, |drawn| {
-                usize::try_from(lists - drawn).unwrap_or(usize::MAX)
-            })
+            drawn
+                .and_then(|drawn| list.number().checked_sub(drawn))
+                .map_or(0, |age| usize::try_from(age).unwrap_or(usize::MAX))
         };
-        if stepped
-            && canvas
-                .blended
-                .as_ref()
-                .is_none_or(|blended| blended.format != blend_format)
-        {
-            // Only when a view's steps or target change: the frames that read the last one end first.
-            gpu.wait(canvas.last_used(), LAST_WAIT)?;
-            canvas.blended = None;
+        let wanted = stepped.then_some(blend_format);
+        let held = canvas.blended.as_ref().map(|blended| blended.format);
+        if held.is_some() && held != wanted {
+            // Only when a view's steps or target change. The frames that read it end first; without
+            // steps it can wait for a later frame to let it go.
+            if canvas.last_used() <= done {
+                canvas.blended = None;
+            } else if stepped {
+                return Err(RenderError::Busy);
+            }
+        }
+        if stepped && canvas.blended.is_none() {
             canvas.blended = Some(Blended::new(gpu, pipelines, canvas.size, blend_format)?);
         }
         let (size, canvas_format) = (canvas.size, canvas.format);
@@ -317,9 +325,9 @@ impl Renderer {
         let missing = record().inspect_err(|_| textures.abandon())?;
         *submitted = submission;
         image.used = submission;
-        image.drawn = Some(lists);
+        image.drawn = Some(list.number());
         if let Some(blended) = blended {
-            blended.drawn = Some(lists);
+            blended.drawn = Some(list.number());
         }
         Ok(Frame {
             id: list.frame(),
@@ -330,13 +338,13 @@ impl Renderer {
         })
     }
 
-    /// Whether the GPU is done with `frame`: its list may go back to its scene, its image shows it
-    /// whole.
+    /// Whether the GPU is done with `frame`, one of this renderer's: its list may go back to its
+    /// scene, its image shows it whole.
     pub fn is_done(&self, frame: &Frame) -> Result<bool, RenderError> {
         Ok(self.gpu.done()? >= frame.submission)
     }
 
-    /// Waits until the GPU is done with `frame`, `timeout` at most.
+    /// Waits until the GPU is done with `frame`, one of this renderer's, `timeout` at most.
     pub fn wait(&self, frame: &Frame, timeout: Duration) -> Result<(), RenderError> {
         self.gpu.wait(frame.submission, timeout)
     }
@@ -348,6 +356,9 @@ impl Renderer {
         canvas: &Canvas,
         frame: &Frame,
     ) -> Result<Option<GpuTimes>, RenderError> {
+        if !Arc::ptr_eq(&self.gpu, &canvas.gpu) {
+            return Err(RenderError::Foreign);
+        }
         let Some((period, mask)) = self.gpu.clock else {
             return Ok(None);
         };
@@ -356,8 +367,8 @@ impl Renderer {
             _ => return Ok(None),
         };
         let mut ticks = [0u64; TIMES as usize];
-        // SAFETY: the pool is this canvas's, of `TIMES` times, all written by the frame, which is
-        // done; each is read as one 64-bit number.
+        // SAFETY: the pool is this canvas's, on this device, of `TIMES` times, all written by the
+        // frame, which is done; each is read as one 64-bit number.
         unsafe {
             self.gpu.device.get_query_pool_results(
                 image.commands.times,
@@ -469,8 +480,10 @@ impl Renderer {
         Ok(buffer.bytes().to_vec())
     }
 
-    /// Lets the texture of `buffer` go, once the GPU is done with it: its client destroyed it. The
-    /// name is never used again for another buffer.
+    /// Lets the texture of `buffer` go: at once if the GPU is done with it, else at a later call of
+    /// this or of [`draw`](Renderer::draw). Its client destroyed the buffer, and the scene released
+    /// its last use: destroying a buffer does not change what a surface shows. The name is never
+    /// used again for another buffer.
     pub fn forget(&mut self, buffer: BufferId) {
         if let Some(held) = &mut self.held {
             held.textures.forget(buffer);

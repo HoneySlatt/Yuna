@@ -30,7 +30,7 @@ changes behind them is not in the damage: it would stay there, stale.
   same and is not.
 - **How a buffer is read depends on its size on screen, not on whose it is.** Copied, texel for
   texel, when it is shown at its size on whole pixels; averaged by the area filter of
-  [ADR-0068](0068-x11-windows-drawn-by-yuna-through-an-area-filter.md) when it is drawn smaller on
+  [ADR-0124](0124-x11-windows-across-outputs-of-different-scales.md) when it is drawn smaller on
   both axes, or on one and at its size on the other; the bilinear filter else. The list does not say
   which window is X11's, and a Wayland window drawn smaller gains the same sharpness. The filter
   reads texels by their number, where a sampler's place loses its fractions past 8,000 texels. None
@@ -39,8 +39,9 @@ changes behind them is not in the damage: it would stay there, stale.
   Generations are unique across surfaces, which the caller sees to.
 - **The renderer never touches a client's memory.** Its caller copies what changed into the staging
   buffer it is handed (`ClientBuffers`), and answers there for a client that shrinks its file.
-- **A canvas owns its images and knows their ages**, by counting the lists it is given: a caller
-  cannot give a wrong one.
+- **A canvas owns its images and knows their ages**: the scene numbers the lists a view gives, and
+  an image's age is the difference. A list skipped or refused leaves nothing stale, and a caller has
+  no age to get wrong.
 - **The final pass alone is dithered**, by an ordered dither whose threshold depends on the pixel's
   place, and rounds to the output's codes itself: Vulkan lets a device round to either neighbour.
 - **The pipelines are a closed set**, 13 for each output format (four ways to fill a pixel, three to
@@ -49,20 +50,27 @@ changes behind them is not in the damage: it would stay there, stale.
   ([ADR-0152](0152-the-table-of-tasks-one-spawner-the-x11-manager-inline-at-m2-17.md)).
 - **A buffer whose pixels are missing is drawn black where it is opaque**, and nothing elsewhere;
   the frame says how many, and the next is drawn whole.
-- **Memory is counted, never thrown out**: by use, and by client.
-- **The tests draw on lavapipe with the validation layer**, and fail on any message.
+- **Memory is counted, never thrown out**: by use, and by client. Past a limit of the device's, it
+  is refused.
+- **The tests draw on lavapipe with the validation layer**, and fail on any message. The layer misses
+  some waits: between two frames that use one image, before a frame is read back, and memory freed
+  while a frame reads it. Those are checked by reading.
 
 ## Alternatives considered
 
 - **The latch comparing the pieces themselves**: damages nothing when a region changes by less than
   a pixel, at five times the instructions, and a copy of every piece at each latch.
+- **The region's change stamped on the node as a move is**: 1.5 instructions an entry instead of 12,
+  but what does not show, a window opaque whole that grows by less than a pixel, would be drawn again.
+- **The canvas counting the lists it is given**: nothing to add to the scene, but a list the caller
+  forgets to give leaves stale pixels, and nothing says so.
 - **Only entries opaque whole are drawn opaque**, the others blended: simplest, but leaves the stale
   edges above.
 - **The scene's opaque pieces shrunk by what the filter reaches**: no darker edge, but more drawn
   behind each window at a fractional scale, and the scene would have to know the renderer's filters.
 - **The colour divided by its alpha in the pieces**: no darker edge either, at the cost of a division
   a pixel for every window, for a line one pixel wide.
-- **The area filter for X11 windows alone**, as ADR-0068 has it: the list would need to say so, and
+- **The area filter for X11 windows alone**, as ADR-0124 has it: the list would need to say so, and
   two windows drawn smaller by as much would look different.
 - **The dither as noise that changes at each frame**: hides better, but every frame would differ and
   nothing could rest.
@@ -71,10 +79,8 @@ changes behind them is not in the damage: it would stay there, stale.
 
 ## Consequences
 
-- The scene's latch costs about 1 % more instructions, 12 an entry drawn
-  ([measurements](../measurements.md)): the parity baseline moves with this decision
-  ([ADR-0142](0142-parity-a-pinned-baseline-figures-in-classes-three-verdicts.md)). It still
-  allocates nothing.
+- The scene's latch costs about 1 % more instructions than before, 12 an entry drawn, still less
+  than the parity baseline's ([measurements](../measurements.md)). It allocates nothing.
 - Two debts are paid: the area filter past 8,000 texels, for the Vulkan path, and the see-through
   edges.
 - lavapipe compiles a pipeline to machine code only when it is first drawn with, whatever was
@@ -92,7 +98,8 @@ changes behind them is not in the damage: it would stay there, stale.
 Evidence: over random sequences of changes, at scales 1, 1.25 and 1.5, in 8 bits and 10, with and
 without final steps, a frame drawn from its damage equals the frame drawn whole; both follow a model
 in 64-bit floats; a ramp keeps each code of its source in each band of luminance. Faults put in by
-hand made these tests fail. Figures in the [measurements](../measurements.md). Not verified: what
-the edges look like on a real screen, and a GPU's pixels against lavapipe's. Proposed again if the
+hand made these tests fail, but for the waits said above. Figures in the [measurements](../measurements.md). Not verified: what
+the edges look like on a real screen, a GPU's pixels against lavapipe's, and what happens when a device is lost, hangs or
+runs out of memory. Proposed again if the
 darker edge shows to the eye, or if one texture a buffer costs a client with several buffers too
 much memory at M2.8c.

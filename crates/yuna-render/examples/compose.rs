@@ -23,9 +23,9 @@
 //!
 //! Frames are drawn one at a time, each waited for, the two formats and the cases in turn, so that
 //! a burst of load falls on all alike. Before them it times what a start costs: the device opened,
-//! the pipelines compiled, each case's first frame against its second. After them it prints the memory held and what the
-//! machine's other programs used meanwhile, read by `yuna_bench::machine`, and whether that
-//! disturbed the run.
+//! the pipelines compiled, each case's first frame against its second. After them it prints the
+//! memory held and what the machine's other programs used meanwhile, of the processor and of the
+//! GPU, read by `yuna_bench::machine`, and whether that disturbed the run.
 
 use std::error::Error;
 use std::process::ExitCode;
@@ -128,7 +128,8 @@ impl Bench {
         renderer: &Renderer,
         buffers: &mut u64,
     ) -> Result<Bench, Box<dyn Error>> {
-        let mut scene = Scene::new(SceneId(1));
+        // Each case takes one buffer's name at least: no two scenes have the same.
+        let mut scene = Scene::new(SceneId(*buffers));
         let mut effects = Effects::new();
         let mut batch = Batch::new();
         let root = scene.new_node_id(Owner::Yuna);
@@ -414,11 +415,14 @@ fn measure(device: usize, size: (u32, u32), frames: usize) -> Result<(), Box<dyn
     println!();
     println!("Memory, every case at once: {:?}", renderer.memory());
     println!("The GPU's clock, read ten times over the run: {clocks:?} MHz");
-    let cores = |cores: Option<f64>| cores.map_or("?".to_owned(), |cores| format!("{cores:.2}"));
+    let known = |value: Option<f64>| value.map_or("?".to_owned(), |value| format!("{value:.2}"));
     println!(
-        "Other programs: {} cores on average, {} at most: {}",
-        cores(load.others_cpu_cores_mean),
-        cores(load.others_cpu_cores_max),
+        "Other programs: {} cores on average, {} at most; {} % of the GPU's time on average, {} % at \
+         most: {}",
+        known(load.others_cpu_cores_mean),
+        known(load.others_cpu_cores_max),
+        known(load.others_gpu_percent_mean),
+        known(load.others_gpu_percent_max),
         match load.disturbed {
             Some(true) => "disturbed",
             Some(false) => "quiet",
@@ -454,6 +458,9 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
     if let [left] = rest {
         return Err(format!("{left} takes a value").into());
+    }
+    if size.0 < 640 || size.1 < 400 {
+        return Err("a size of 640x400 at least, which holds the small commit".into());
     }
     measure(device, size, frames)
 }

@@ -121,6 +121,8 @@ jobs:
       # Built, then run from an empty environment as a consumer's CI would: it must find its own
       # Mesa and Xwayland, print its socket, and stop cleanly on SIGTERM.
       - run: nix build --no-update-lock-file --print-build-logs .#yuna
+      # What the owner runs to time the renderer (docs/owner-runs.md).
+      - run: nix build --no-update-lock-file --print-build-logs --no-link .#compose
       - run: |
           runtime=$(mktemp -d)
           env -i XDG_RUNTIME_DIR="$runtime" result/bin/yuna --headless --agent-seat \

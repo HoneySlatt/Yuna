@@ -20,7 +20,7 @@ pub(crate) enum Contents {
     /// A buffer drawn larger, on one axis at least: the bilinear filter.
     Linear = 2,
     /// A buffer drawn smaller: the area filter
-    /// ([ADR-0068](../../../docs/adr/0068-x11-windows-drawn-by-yuna-through-an-area-filter.md)).
+    /// ([ADR-0124](../../../docs/adr/0124-x11-windows-across-outputs-of-different-scales.md)).
     Area = 3,
 }
 

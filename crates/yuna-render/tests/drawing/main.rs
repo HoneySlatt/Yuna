@@ -2,6 +2,7 @@
 //! layer on, never on a GPU, and their pixels read back.
 
 mod blending;
+mod canvas;
 mod common;
 mod damage;
 mod frames;

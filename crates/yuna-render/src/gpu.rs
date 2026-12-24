@@ -8,7 +8,7 @@
 
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use ash::vk;
@@ -35,6 +35,12 @@ pub(crate) struct Gpu {
     physical: vk::PhysicalDevice,
     memory_types: vk::PhysicalDeviceMemoryProperties,
     counted: [AtomicU64; 3],
+    /// The pieces of memory held.
+    pieces: AtomicU32,
+    /// The most pieces the device allows at once.
+    most_pieces: u32,
+    /// The bytes of the largest buffer the device makes.
+    largest_buffer: u64,
 }
 
 /// What a piece of memory holds: how it is counted.
@@ -61,16 +67,19 @@ impl Gpu {
         let mut features = vk::PhysicalDeviceFeatures2::default()
             .push_next(&mut features12)
             .push_next(&mut features13);
+        let mut properties13 = vk::PhysicalDeviceVulkan13Properties::default();
+        let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut properties13);
         // SAFETY: `physical` comes from this instance, alive; the calls fill structures and a vector
         // they size, those of Vulkan 1.3, which `Vulkan::devices` checked it speaks.
-        let (properties, memory_types, families) = unsafe {
+        let (memory_types, families) = unsafe {
             instance.get_physical_device_features2(physical, &mut features);
+            instance.get_physical_device_properties2(physical, &mut properties);
             (
-                instance.get_physical_device_properties(physical),
                 instance.get_physical_device_memory_properties(physical),
                 instance.get_physical_device_queue_family_properties(physical),
             )
         };
+        let limits = properties.properties.limits;
         if features12.timeline_semaphore == vk::FALSE {
             return Err(RenderError::Lacking("timeline semaphores"));
         }
@@ -117,7 +126,7 @@ impl Gpu {
         let clock = match family.timestamp_valid_bits {
             0 => None,
             bits => Some((
-                f64::from(properties.limits.timestamp_period),
+                f64::from(limits.timestamp_period),
                 u64::MAX >> (64 - bits.min(64)),
             )),
         };
@@ -126,16 +135,18 @@ impl Gpu {
             queue,
             queue_family,
             timeline,
-            longest_side: properties
-                .limits
+            longest_side: limits
                 .max_image_dimension2_d
-                .min(properties.limits.max_framebuffer_width)
-                .min(properties.limits.max_framebuffer_height)
+                .min(limits.max_framebuffer_width)
+                .min(limits.max_framebuffer_height)
                 .min(u32::from(u16::MAX)),
             clock,
             physical,
             memory_types,
             counted: Default::default(),
+            pieces: AtomicU32::new(0),
+            most_pieces: limits.max_memory_allocation_count,
+            largest_buffer: properties13.max_buffer_size,
             vulkan,
         })
     }
@@ -196,16 +207,27 @@ impl Gpu {
                 needs.memory_type_bits & (1 << index) != 0 && kind.property_flags.contains(flags)
             })
         };
-        let (index, _) = wanted
+        let (index, kind) = wanted
             .iter()
             .find_map(|&flags| fits(flags))
             .ok_or(RenderError::Lacking("a kind of memory Yuna needs"))?;
+        let heaps = self.memory_types.memory_heaps_as_slice();
+        let heap = heaps.get(kind.heap_index as usize);
+        // Past either limit Vulkan promises no error: the program may do anything.
+        if heap.is_none_or(|heap| needs.size > heap.size)
+            || !take_one(&self.pieces, self.most_pieces)
+        {
+            return Err(RenderError::OutOfMemory);
+        }
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(needs.size)
             .memory_type_index(index);
-        // SAFETY: the device is alive; the type is one of its own, `info` lives for the call.
-        let handle = unsafe { self.device.allocate_memory(&info, None) }
-            .map_err(RenderError::at("allocate memory"))?;
+        // SAFETY: the device is alive; the type is one of its own, whose heap is as large as asked
+        // for, and the device allows one more piece; `info` lives for the call.
+        let handle = unsafe { self.device.allocate_memory(&info, None) }.map_err(|result| {
+            self.pieces.fetch_sub(1, Ordering::Relaxed);
+            RenderError::at("allocate memory")(result)
+        })?;
         self.counted[held as usize].fetch_add(needs.size, Ordering::Relaxed);
         Ok(Memory {
             gpu: Arc::clone(self),
@@ -214,6 +236,14 @@ impl Gpu {
             held,
         })
     }
+}
+
+/// Counts one more in `held`, unless it holds `most` already.
+fn take_one(held: &AtomicU32, most: u32) -> bool {
+    held.try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+        (held < most).then_some(held + 1)
+    })
+    .is_ok()
 }
 
 impl Drop for Gpu {
@@ -241,6 +271,7 @@ impl Drop for Memory {
         // SAFETY: the image or buffer bound to it was destroyed just before (`Image`, `HostBuffer`),
         // once the GPU was done with it; freeing mapped memory unmaps it.
         unsafe { self.gpu.device.free_memory(self.handle, None) };
+        self.gpu.pieces.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -391,11 +422,15 @@ impl HostBuffer {
         usage: vk::BufferUsageFlags,
         read: bool,
     ) -> Result<HostBuffer, RenderError> {
+        if size as u64 > gpu.largest_buffer {
+            return Err(RenderError::OutOfMemory);
+        }
         let device = &gpu.device;
         let info = vk::BufferCreateInfo::default()
             .size(size as u64)
             .usage(usage);
-        // SAFETY: the device is alive, `info` lives for the call, no size here is 0.
+        // SAFETY: the device is alive, `info` lives for the call, the size is within the device's
+        // limit, and none here is 0.
         let handle = unsafe { device.create_buffer(&info, None) }
             .map_err(RenderError::at("make a buffer"))?;
         // SAFETY: the buffer was just made on this device.
@@ -462,5 +497,21 @@ impl Drop for HostBuffer {
         // SAFETY: the owner drops a buffer once the GPU is done with it; its memory, a field, is
         // freed after this.
         unsafe { self.memory.gpu.device.destroy_buffer(self.handle, None) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_more_pieces_of_memory_are_taken_than_the_device_allows() {
+        let held = AtomicU32::new(0);
+        assert!(take_one(&held, 2));
+        assert!(take_one(&held, 2));
+        assert!(!take_one(&held, 2));
+        assert_eq!(held.load(Ordering::Relaxed), 2);
+        held.fetch_sub(1, Ordering::Relaxed);
+        assert!(take_one(&held, 2));
     }
 }

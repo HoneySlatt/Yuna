@@ -2,9 +2,11 @@
 //! and 1.5, a frame drawn from the ones before with the damage the scene found equals the same
 //! frame drawn whole, bit for bit, and both are what the list says within the filters' fractions.
 
+use std::str::FromStr;
+
 use proptest::prelude::*;
 use proptest::sample::Index;
-use proptest::test_runner::FileFailurePersistence;
+use proptest::test_runner::{FileFailurePersistence, RngSeed};
 use yuna_colour::steps::{AffineFilter, BlendFormat, ChannelGains, FinalSteps, Gain};
 use yuna_render::RenderError;
 use yuna_scene::{Colour, NodeId, Owner, Placement, ZOrder};
@@ -311,7 +313,8 @@ fn steps(number: u8) -> FinalSteps {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: cases(48),
+        cases: from_environment("PROPTEST_CASES", 48),
+        rng_seed: RngSeed::Fixed(from_environment("PROPTEST_RNG_SEED", 1)),
         max_shrink_iters: 2_000,
         failure_persistence: Some(Box::new(FileFailurePersistence::WithSource(
             "proptest-regressions",
@@ -377,10 +380,11 @@ proptest! {
     }
 }
 
-/// The cases a property test runs: `PROPTEST_CASES` if set, or `default`.
-fn cases(default: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
+/// The number the variable `name` holds, or `default`: the same cases at each run, unless asked for
+/// more or for others.
+fn from_environment<T: FromStr>(name: &str, default: T) -> T {
+    std::env::var(name)
         .ok()
-        .and_then(|cases| cases.parse().ok())
+        .and_then(|value| value.parse().ok())
         .unwrap_or(default)
 }

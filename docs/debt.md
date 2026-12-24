@@ -1309,10 +1309,21 @@ feeds it and draws it from M2.8c.
   Paid at M2.8c, which measures the memory a window, and hands a texture from one buffer to the next
   if the budget asks.
 - The staging buffer of a large upload shrinks after a few frames that need less: a view that draws
-  no more keeps it, 32 MiB for a whole 4K buffer. Paid at M2.8c, against the budget at rest.
-- Each image is an allocation of its own, and a device may allow no more than 4,096: past them a
-  texture is missing, and its entry drawn black or not at all. Paid at M2.8c, against the bound on a
-  client's buffers.
+  no more keeps it, 32 MiB for a whole 4K buffer, in each image of its canvas; so does a texture
+  forgotten while its frame was drawn, until the next one. Paid at M2.8c, against the budget at rest.
+- Each image and buffer is an allocation of its own, and a device may allow no more than 4,096: past
+  them the renderer makes no more, and an entry without its texture is drawn black or not at all.
+  Paid at M2.8c, against the bound on a client's buffers.
+- A buffer that cannot be read is tried again at each frame, and each frame is drawn whole while it
+  shows. Paid at M2.8c, which knows which buffers its clients broke.
+- Without memory for a frame's staging buffer, every buffer it copies is missing, not the largest
+  alone. Paid at M2.8c, against the bound on a client's buffers.
+- Two surfaces that show one buffer at two generations have it copied whole at each frame, since a
+  texture knows one generation alone. Paid at M2.8c, with the generations counted for the process.
+- No test sees a wait missing between two frames that use one image, or before one is read back, nor
+  memory freed a frame early: the validation layer says nothing, and lavapipe draws right. Nor does
+  one fail a frame half way, lose the device, hang it or exhaust its memory. Paid at M2.10 (captures
+  and the GPU's loss), which loses the GPU on demand.
 - lavapipe turns a pipeline into machine code when it is first drawn with: 60 to 300 ms a pipeline on
   a loaded machine, a few milliseconds once its cache on disk holds it
   ([measurements](measurements.md)). An agent's Yuna given an empty cache pays it at its first frame.
