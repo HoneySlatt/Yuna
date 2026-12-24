@@ -121,7 +121,9 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and
   damage; the GPU lost on demand; amdgpu's hang of another device, an owner's run. *Done when* a
   capturing agent loses no frame against Stage 1's 6 % and a capture fails retryably on a loss.
-- **M2.11 uwui hosted, against a stub.** Yuna's side of ADR-0106. *Done when* a stub client's
+- **M2.11 uwui hosted, against a stub.** Yuna's side of ADR-0106. Starts once the owner has validated
+  the contract, uwui's Y0 ([uwui#3](https://github.com/HoneySlatt/uwui/issues/3)), whose conformance
+  test the stub runs; if it comes up first, tell the owner. *Done when* a stub client's
   images, semaphores, timeout, panic, hang and GPU budget are tested.
 - **M2.12 Seats and input.** One seat per Yuna, `seat create` starting a sibling Yuna, its front's
   ADR put to the owner first
