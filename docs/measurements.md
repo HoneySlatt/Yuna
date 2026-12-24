@@ -9,6 +9,45 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.8c — Yuna drawing with Vulkan, on the processor (2026-12-24)
+
+`yuna --headless`, built for release at `c33627f`, with `--renderer=gles` then `vulkan`, on Mesa
+26.3.2's llvmpipe and lavapipe, on the high tier's desktop (Ryzen 7 7800X3D). **The times are
+disturbed**, but for the first pair: other sessions built throughout, a load average of 6 to 67.
+
+- **A frame**, `examples/frame_time.rs`, two `vkcube` that fill the output, each frame drawn whole:
+
+  | Output | | GLES | Vulkan |
+  |---|---|---:|---:|
+  | 3840 × 2160 at 240 Hz, scale 1.5 | processor time a frame, 4 runs | 55.0–61.7 ms | 62.1–65.6 ms |
+  | | drawing, median, the first pair (load 3.4) | 5.3 ms | 7.2 ms |
+  | | frames a second, the first pair | 117 | 107 |
+  | 1920 × 1080 at 60 Hz, scale 1 | processor time a frame, 8 runs | 14.9–16.8 ms | 16.8–20.0 ms |
+
+  Lavapipe costs 9 % more processor than llvmpipe at 4K, 15 % more at 1080p, on average. At 1080p
+  the drawing's median went from 2.9 to 19.6 ms with GLES and from 11.9 to 23.2 with Vulkan, as the
+  load did: it compares nothing. Neither holds 240 Hz at 4K. The processor tier's budget is M2.9's.
+- **A start**, from the command to the socket printed, 12 each in turn, load 20: median 102 ms with
+  GLES (52 to 182), 88 ms with Vulkan (35 to 131), lavapipe's pipelines on disk already.
+- **Memory**, one output of 3840 × 2160 at scale 1.5, `/proc/<pid>/smaps_rollup`, in MiB:
+
+  | | GLES, whole | anonymous | Vulkan, whole | anonymous |
+  |---|---:|---:|---:|---:|
+  | no window | 89.5 | 58.5 | 91.0 | 22.2 |
+  | 1 `vkcube` | 98.3 | 66.1 | 102.3 | 22.6 |
+  | 2 | 111.8 | 73.1 | 121.3 | 22.8 |
+  | both closed | 98.2 | 66.3 | 106.0 | 22.8 |
+
+  Lavapipe keeps its images in shared memory, which the kernel does not call anonymous. A client's
+  own buffers count by half, shared with it. Once the windows close, Vulkan keeps 13.5 MiB of
+  staging memory, the size of the last large upload ([debt](debt.md#the-vulkan-renderer)).
+- **At rest**, 0 ms of processor in 3 s with either, windows shown or closed.
+- **An hour of a session**, Vulkan at 1920 × 1080, 60 Hz and scale 1.25: 576 times one of `vkcube`,
+  Alacritty, GTK 4's and GTK 3's demos opened, 1 to 4 at once, and killed 8 to 20 s later. None left
+  by itself, Yuna logged no warning, held 26 descriptors throughout and stopped cleanly. Its memory
+  went between 33 and 91 MiB without growing, 36.5 MiB at the end; the builds beside had part of it
+  swapped out, which this does not count.
+
 ## M2.8b — The Vulkan renderer, alone (2026-12-24)
 
 `yuna-render` with no compositor, on the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT, Linux

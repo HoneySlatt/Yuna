@@ -34,6 +34,9 @@ read again.
   panic of its state, and wrap in a release build, where EGL then refuses the buffer. Seen with
   a test client, in a test not kept since it panics; its fix is a patch to the fork, not made
   yet.
+- A client that resizes its `wl_shm` pool to 0 ends Yuna, with either renderer: Smithay posts the
+  error, then goes on and panics (`src/wayland/shm/handlers.rs`). Its fix is a patch to the fork, not
+  made yet ([#26](https://github.com/HoneySlatt/Yuna/issues/26)).
 
 ## The layout model
 
@@ -372,8 +375,8 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   is its windows'; revisited when the X11 manager becomes a task, at Stage 2a, M2.17.
 - Damage is not followed by client: a commit counts among a frame's causes when it brought a
   buffer, whatever part of the frame it damaged. Kept: the frame record names each commit's
-  window, and damage is per output, in Smithay's tracker and in the scene's lists; looked at again at Stage 2a, M2.9,
-  once the scene alone draws.
+  window, and damage is per output, in Smithay's tracker and in the scene's lists; looked at again
+  at Stage 2a, M2.9, once the scene alone draws.
 - Each client costs Yuna a second descriptor, so a seat's socket runs out of descriptors at about
   half the clients it did. A client whose second descriptor cannot be made is served unnamed,
   counted among the unnamed wakes. Kept: the limit is raised at start; the pidfd taken at accept
@@ -1194,9 +1197,9 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
 - The bench does not mark as failed a `game` run in which its client showed no frame: one of
   Mutter's three on 2026-12-23. Until it does, a run's frames are read before its figures. Before
   the rivals are next measured, at Stage 2a's exit.
-- GLES types reach three modules beside `render.rs`: `state.rs` holds the renderer, `output.rs`
-  each output's buffer and damage tracker, `dmabuf.rs` the import. Stage 2's Vulkan renderer
-  replaces all four. Paid at Stage 2a, M2.9 (Vulkan the default).
+- GLES types are named by `render.rs`, `render/gles.rs`, `render/x11_surface.rs`, `dmabuf.rs` and
+  `scene/read.rs`, which asks whether GLES imported a buffer. Yuna's Vulkan renderer replaces them.
+  Paid at Stage 2a, M2.9 (Vulkan the default).
 - Yuna's writes of agents' selections live in the shared `State`, beside Smithay's selection
   state (`Selections` in `crates/yuna/src/selection.rs`: the writes, their next key, those to
   start, and the keys their sources note), since Smithay hands a client's read of a selection
@@ -1251,8 +1254,8 @@ program with `--renderer=vulkan`
   its siblings: a client that shuffles thousands of subsurfaces at each commit costs the square of
   their number. ADR-0164 bounds them at 4,096. Paid, if a measure shows a cost, at M2.15 (budgets
   per client).
-- Reading an output's popups allocates at each frame: Smithay lists them in a vector. Nothing of
-  it runs in the program. Paid at M2.9, whose target is no allocation a frame.
+- Reading an output's popups allocates at each frame: Smithay lists them in a vector. The
+  program does so with Vulkan alone. Paid at M2.9, whose target is no allocation a frame.
 - A buffer its client turned by a quarter, and cut by its window or its viewport, shows its
   opposite part through GLES: Smithay takes the turn the other way round, for a surface's damage
   too. The scene is fed the right part, and such a buffer's damage whole. No program is known to
@@ -1263,6 +1266,12 @@ program with `--renderer=vulkan`
   is told opaque (alpha 159 and 223 seen, where 255 is right). `yuna-render` draws them opaque
   ([ADR-0206](adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)).
   Paid at M2.9 (Vulkan the default), where GLES goes.
+- A window that goes from a format without alpha to one with alpha, at one size, stays opaque
+  through GLES: Smithay keeps its first texture. Vulkan is right. Paid at M2.9 (Vulkan the default),
+  where GLES goes.
+- Beside a surface its viewport crops, the scene may damage one column of pixels too many: drawn for
+  nothing, never wrong. The check against GLES then fails where Smithay finds nothing to draw, seen
+  in random stories of M2.8c's closing review alone. Paid at M2.9, where that check goes.
 - The scene is fed no colour description: every surface is taken as sRGB, as GLES draws it. Paid
   at Stage 5.
 - The scene trusts the core with the lock: a client's node the core puts under a group marked
@@ -1304,7 +1313,8 @@ and Yuna drawing with it
 
 - The staging buffer of a large upload shrinks after a few frames that need less: a view that draws
   no more keeps it, 32 MiB for a whole 4K buffer, in each image of its canvas; so does a texture
-  forgotten while its frame was drawn, until the next one. Paid at M2.8c, against the budget at rest.
+  forgotten while its frame was drawn, until the next one. 13.5 MiB seen at rest at M2.8c
+  ([measurements](measurements.md)). Paid at M2.9 (Vulkan the default), against the budget at rest.
 - Each image and buffer is an allocation of its own, and a device may allow no more than 4,096: past
   them the renderer makes no more, and an entry without its texture is drawn black or not at all.
   lavapipe sets no such bound. Paid at M2.8d (the GPU's buffers), which first draws on a device
@@ -1315,9 +1325,18 @@ and Yuna drawing with it
 - Without memory for a frame's staging buffer, every buffer it copies is missing, not the largest
   alone. Paid at M2.10 (captures and the GPU's loss), which exhausts the memory on demand.
 - Yuna's loop waits for each frame, as with GLES: a slow one holds the input and the clients for as
-  long. Paid at M2.8e (time), which weighs drawing off the loop.
-- No test has a frame pass its 5 seconds, nor one fail in Yuna: that the output then waits, keeps its
-  list and is drawn whole after is checked by reading. Paid at M2.10, with the GPU lost on demand.
+  long, up to 3.7 s seen once with `--gpu` and GLES
+  ([#25](https://github.com/HoneySlatt/Yuna/issues/25), its cause not known). Paid at M2.8e (time),
+  which weighs drawing off the loop.
+- After a frame that failed or came late, the output shows nothing new until something changes or is
+  captured: nothing draws it again by itself, with GLES either. A test has one late, by a wait of
+  nothing; none has the renderer refuse one in Yuna. Paid at M2.10, with the GPU lost on demand.
+- A buffer with a side past the renderer's longest, 16,384 pixels on the processor, is not drawn,
+  and nothing says so to the log. Paid at M2.8d (the GPU's buffers), whose drivers have other
+  limits.
+- A surface hidden keeps the buffer it showed last, one, its pool mapped, though its client
+  destroyed it: the feed reads what shows alone. Paid at M2.16 (the store, wired), which owns the
+  buffers.
 - A snapshot would freeze the name of a surface's shared memory, whose pixels go on changing under it
   (ADR-0208): the feed must then name the surface's content afresh. Nothing takes snapshots yet. Paid
   at Stage 6, with the effects.

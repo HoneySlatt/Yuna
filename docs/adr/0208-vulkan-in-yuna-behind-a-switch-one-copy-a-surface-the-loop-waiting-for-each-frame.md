@@ -11,9 +11,9 @@ Yuna's own Vulkan renderer
 and the scene it draws
 ([ADR-0205](0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)) were each built and
 tested alone. The program must now draw with them, while GLES stays the default until M2.9, so that
-each can be compared with the other. The whole was too large for one milestone: this one draws what
-clients share through memory (`wl_shm`); the GPU's buffers come at M2.8d, and drawing on time at
-M2.8e.
+each can be compared with the other. The whole was too large for one milestone, and the owner agreed
+to split it on 2026-12-24: this one draws what clients share through memory (`wl_shm`); the GPU's
+buffers come at M2.8d, and drawing on time at M2.8e.
 
 Three choices were open. A client that draws from memory uses two to four buffers in turn: with one
 texture a buffer, as ADR-0205 and ADR-0206 have it, Yuna would hold as many copies of each window
@@ -41,11 +41,15 @@ ADR may lengthen.
   weighed at M2.8e, on figures.
 - **After a frame that failed or lacked a client's pixels, the next is drawn whole**, changed or not:
   the scene gives a whole list when asked (`Scene::draw_whole`).
-- **The pipelines are compiled at the start**, before the socket is printed: no frame waits for them.
-  What a start may cost with Vulkan is held to its budget at M2.9.
-- **Every test that runs a whole Yuna runs with each renderer**: the step `tests-vulkan` of
-  `scripts/check.sh`, a job of its own in CI. Where the two draw differently on purpose, Vulkan has
-  an image of its own (`crates/yuna/tests/captures/vulkan/`), each named in this ADR's consequences.
+- **The pipelines are made at the start**, before the socket is printed: no frame waits for Vulkan
+  to make one. Lavapipe still turns each into machine code when it is first drawn with, unless its
+  cache on disk holds it ([debt](../debt.md#the-vulkan-renderer)). What a start may cost with Vulkan
+  is held to its budget at M2.9.
+- **The headless stories run with each renderer, and so do those of the program**: its command line,
+  `yuna mcp`, the real applications and the consumers. It is the step `tests-vulkan` of
+  `scripts/check.sh`, a job of its own in CI. Opium's weekly story and WLCS stay with GLES until
+  M2.9. Where the two draw differently on purpose, Vulkan has an image of its own
+  (`crates/yuna/tests/captures/vulkan/`), each named in this ADR's consequences.
 - **The crate map's lists**: `render/gles.rs` takes over `render.rs`'s `unsafe` and its static, and
   goes at M2.9. `scene/copies.rs` holds one `unsafe` block, the copy out of a client's pool, by
   pointer, since the client may write to it meanwhile. `render/gles.rs`, `render/vulkan.rs` and
@@ -78,15 +82,21 @@ ADR may lengthen.
   on changing: when the first effect uses snapshots, at Stage 6, the feed must give the surface a new
   name once the old one is frozen.
 - GPU clients draw in memory with Vulkan until M2.8d.
-- What a client keeps in a buffer it destroyed still shows until its next commit, as with GLES.
+- After a frame that failed or came late, the output holds no image, where GLES keeps the one
+  before: an agent's capture then has the output drawn again.
+- A surface that goes from a format without alpha to one with alpha, at one size, shows what is
+  behind it; GLES keeps it opaque.
 - The staging memory of the largest recent upload stays with the image at rest
   ([debt](../debt.md#the-vulkan-renderer)).
 
 ## Validation and reconsideration
 
-Evidence: the headless stories, `yuna mcp`'s, the real applications' and the consumers' pass with
-both renderers; the images held for parity, but for the two above, are GLES's; figures in the
-[measurements](../measurements.md). What it asks of the driver, on any maker's GPU: Vulkan 1.3, as
-ADR-0206; nothing is deduced from the maker. Not verified: any real GPU, a frame past its 5 seconds,
-a device lost (M2.10). Proposed again if a client is found whose buffers, in one name, cost more to
-copy than a texture each, or if waiting on the loop costs an input its budget at M2.8e.
+Evidence: the stories above pass with both renderers, a late frame among them; the images held for
+parity, but for the two above, are GLES's; the hour of a real session that ADR-0205 left to this
+milestone was run, 576 programs opened and closed, with no fault, no warning and no growth of its
+memory; random stories of the closing review, each frame compared with one drawn afresh, found no
+wrong pixel; figures in the [measurements](../measurements.md). What it asks of the driver, on any
+maker's GPU: Vulkan 1.3, as ADR-0206; nothing is deduced from the maker. Not verified: any real GPU,
+a drawing that hangs, a device lost (M2.10). Proposed again if a client is found whose buffers, in
+one name, cost more to copy than a texture each, or if waiting on the loop costs an input its budget
+at M2.8e.

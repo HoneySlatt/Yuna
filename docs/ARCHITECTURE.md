@@ -423,8 +423,10 @@ has `yuna-render` draw, on Mesa's lavapipe. GLES is the default until M2.9. At a
    frame is late is kept, and the output draws nothing until the renderer has done with it;
 4. forgets the textures of what nothing shows any more.
 
-A frame that failed, or lacked a client's pixels, has the next one drawn whole. Captures read the
-output's image back, as with GLES (`SessionRenderer::read_pixels`). No `linux-dmabuf` is offered yet.
+A frame that lacked a client's pixels has the next one drawn whole. After one that failed or came
+late, the image holds none: the next change, or an agent's capture, has it drawn whole. Captures
+read the image back, as with GLES (`SessionRenderer::read_pixels`). No `linux-dmabuf` is offered
+yet.
 
 ### A window's life
 
@@ -636,8 +638,9 @@ above S. The pointer on an X11 window is measured from where this element draws 
 Clients' buffers come through `wl_shm` or `linux-dmabuf`
 ([`dmabuf.rs`](../crates/yuna/src/dmabuf.rs),
 [ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)).
-`linux-dmabuf` is offered only when the renderer imports a format, which the Vulkan one does not yet, with feedback that names one
-main device: the render node with `--gpu`; on llvmpipe, no device (`dev_t` 0), since llvmpipe
+`linux-dmabuf` is offered only when the renderer imports a format, which the Vulkan one does not
+yet, with feedback that names one main device: the render node with `--gpu`; on llvmpipe, no device
+(`dev_t` 0), since llvmpipe
 reads a buffer with the processor, through a mapping of its file. Mesa's clients on the processor
 then draw through `wl_shm`, and a GPU client shares buffers llvmpipe can map, or has its buffer
 refused.
@@ -1292,11 +1295,12 @@ To add a test:
 
 ## The tools around the code
 
-- `flake.nix`: the development shell, and Yuna's package. The package wraps `bin/yuna` so that
-  Yuna draws with the package's own Mesa and finds Xwayland and `dbus-daemon`, for Yuna alone:
-  the caller's own `PATH`, `LD_LIBRARY_PATH`, `__EGL_VENDOR_LIBRARY_FILENAMES` and
-  `VK_DRIVER_FILES` are kept in `YUNA_CALLER_*`, which `yuna mcp`'s programs get back (`mcp/programs/environment.rs`). Its
-  `bench` shell holds what the rivals' bench runs. `rust-toolchain.toml` pins the toolchain
+- `flake.nix`: the development shell, and Yuna's package. The package wraps `bin/yuna` so that Yuna
+  draws with the package's own Mesa and finds Xwayland and `dbus-daemon`, for Yuna alone: the
+  caller's own `PATH`, `LD_LIBRARY_PATH`, `__EGL_VENDOR_LIBRARY_FILENAMES`, `VK_DRIVER_FILES` and
+  `VK_LOADER_LAYERS_DISABLE` are kept in `YUNA_CALLER_*`, which `yuna mcp`'s programs get back
+  (`mcp/programs/environment.rs`). Its `bench` shell holds what the rivals' bench runs.
+  `rust-toolchain.toml` pins the toolchain
   ([ADR-0125](adr/0125-the-rust-toolchain-an-exact-stable-version-a-nightly-for-fuzzing.md)).
 - `scripts/check.sh`: every automated check, which CI runs (`.github/workflows/ci.yml`);
   `docs.yml` runs its document checks alone. `slimeengine.yml` runs SlimeEngine's examples, and
