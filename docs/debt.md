@@ -908,6 +908,11 @@ Yuna's code were not traced.
   in the elements' path ([ADR-0140](adr/0140-rust-1-100s-features-what-yuna-takes.md)). The target
   is none on a still or a moving frame, checked by DHAT in the parity script (ADR-0143). Paid at Stage 2a,
   M2.9 (Vulkan the default).
+- The parity script's "context switches at rest" is not free of the machine's load, though its
+  threshold rests on a spread of 0: on 2026-12-24, beside other builds, 4 runs of 17 read 3 in
+  place of 2, the pinned baseline's `idle` among them, and the verdict was "worse". Repeated 7
+  times, 42 runs of 42 read 2, on both sides. Such a verdict is measured again with `--repeat`
+  before it is believed; the threshold stays. Paid at M2.9, which moves the baseline.
 
 ## XWayland
 
