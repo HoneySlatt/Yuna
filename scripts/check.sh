@@ -80,11 +80,12 @@ check_tests() {
 }
 
 # The tests that run a whole Yuna, once more with its Vulkan renderer (ADR-0208), on Mesa's driver
-# for the CPU: the step above draws them with GLES, the default. Yuna's other tests draw nothing,
-# or name their renderer.
+# for the CPU and without the machine's own Vulkan layers: the step above draws them with GLES, the
+# default. Yuna's other tests draw nothing, or with GLES alone (Opium's, tests/opium.rs).
 check_tests_vulkan() {
     step "Yuna's tests, drawn with Vulkan"
     YUNA_TEST_RENDERER=vulkan VK_DRIVER_FILES="$YUNA_LAVAPIPE_ICD" \
+        VK_LOADER_LAYERS_DISABLE='~implicit~' \
         cargo test --locked --package yuna --test headless --test mcp --test applications \
         --test consumers --test command_line
 }

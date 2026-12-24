@@ -7,6 +7,8 @@
 
 #[path = "common/folders.rs"]
 mod folders;
+#[path = "common/renderer.rs"]
+mod renderer;
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -21,12 +23,14 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use folders::fresh_folder;
+use renderer::{draw_with_test_renderer, test_renderer};
 use rustix::process::{Pid, Resource, Rlimit, Signal, getrlimit, kill_process, setrlimit};
 use wayland_client::protocol::{
     wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use yuna::RendererKind;
 
 fn run_yuna(arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_yuna"))
@@ -185,7 +189,8 @@ fn start_headless(
     start_headless_with(name, arguments, |_| {})
 }
 
-/// As [`start_headless`], its command changed by `change` first.
+/// As [`start_headless`], its command changed by `change` first. It draws with the tests' renderer,
+/// unless `arguments` name one.
 fn start_headless_with(
     name: &str,
     arguments: &[&str],
@@ -205,6 +210,12 @@ fn start_headless_with(
         .env("YUNA_LOG", "info")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if !arguments
+        .iter()
+        .any(|argument| argument.starts_with("--renderer"))
+    {
+        draw_with_test_renderer(&mut command);
+    }
     change(&mut command);
     let child = command.spawn().expect("the yuna binary runs");
     let mut running = Running {
@@ -332,19 +343,21 @@ fn headless_serves_its_globals_and_stops_on_sigterm() {
         .expect("its log reads");
     let dmabuf_offered = log.contains("linux-dmabuf offered");
     assert!(
-        dmabuf_offered || log.contains("the renderer imports no dmabuf"),
+        dmabuf_offered || log.contains("renderer imports no dmabuf"),
         "the log does not say whether linux-dmabuf is offered: {log}"
     );
     eprintln!("linux-dmabuf offered on the software device: {dmabuf_offered}");
-    // Read once, when the renderer is made (ADR-0155).
-    let priority = log
-        .lines()
-        .find(|line| line.contains("the renderer's GPU priority"));
-    assert!(
-        priority.is_some(),
-        "the log does not tell the GPU priority granted: {log}"
-    );
-    eprintln!("{}", priority.unwrap_or_default());
+    // Read once, when GLES's renderer is made (ADR-0155); Vulkan's asks for none before M2.8e.
+    if test_renderer() == RendererKind::Gles {
+        let priority = log
+            .lines()
+            .find(|line| line.contains("the renderer's GPU priority"));
+        assert!(
+            priority.is_some(),
+            "the log does not tell the GPU priority granted: {log}"
+        );
+        eprintln!("{}", priority.unwrap_or_default());
+    }
     assert_eq!(
         globals.interfaces.contains("zwp_linux_dmabuf_v1"),
         dmabuf_offered,

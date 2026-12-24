@@ -1,7 +1,8 @@
-# Runs scripts/check.sh, every automated check of the definition of done (AGENTS.md), in the same Nix
-# development shell that agents and the owner use (ADR-0036), its steps in two jobs; beside it,
-# the parity script and WLCS's whole suite; and builds Yuna's Nix package, a contract the owner's
-# other projects use (ADR-0058, ADR-0089). Actions are pinned to commit SHAs, their release in a comment.
+# Runs scripts/check.sh, every automated check of the definition of done (AGENTS.md), in the same
+# Nix development shell that agents and the owner use (ADR-0036), its steps in two jobs; beside
+# it, the parity script and WLCS's whole suite; and builds Yuna's Nix package, a contract the
+# owner's other projects use (ADR-0058, ADR-0089). Actions are pinned to commit SHAs, their release
+# in a comment.
 name: CI
 
 on:

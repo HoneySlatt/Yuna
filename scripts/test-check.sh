@@ -64,7 +64,7 @@ expect_stopped rules "a test naming Smithay through an alias" "name Smithay" \
 expect_stopped rules "WLCS's shim naming Smithay" "name Smithay" \
     "printf 'use smithay::utils::Rectangle;\\n' >> crates/yuna-wlcs/src/lib.rs"
 expect_stopped tests-vulkan "what Vulkan draws held against GLES's image, which it does not match" "FAILED" \
-    "git rm -q -r crates/yuna/tests/captures/vulkan"
+    "rm -r crates/yuna/tests/captures/vulkan"
 expect_stopped wlcs "a WLCS test expected to pass that fails" "\\[pass\\] BadBufferTest" \
     "sed -i 's/^fail BadBufferTest.test_truncated_shm_file$/pass BadBufferTest.test_truncated_shm_file/' crates/yuna-wlcs/expected.txt"
 expect_stopped wlcs "WLCS's outcomes recorded for another version" "\\[version\\]" \

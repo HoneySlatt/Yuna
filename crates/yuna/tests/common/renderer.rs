@@ -16,7 +16,7 @@ pub fn test_renderer() -> RendererKind {
 
 /// Has `yuna`, a command that starts `yuna --headless` or `yuna mcp`, draw with
 /// [`test_renderer`]: its option, and for Vulkan its driver, the shell's lavapipe and no other, so
-/// that no driver opens a GPU.
+/// that no driver opens a GPU, with none of the machine's own Vulkan layers.
 #[allow(
     dead_code,
     reason = "a test binary that starts no yuna only reads the renderer"
@@ -26,6 +26,7 @@ pub fn draw_with_test_renderer(yuna: &mut Command) {
         let lavapipe = std::env::var("YUNA_LAVAPIPE_ICD")
             .unwrap_or_else(|_| panic!("YUNA_LAVAPIPE_ICD: run inside `nix develop`"));
         yuna.arg("--renderer=vulkan")
-            .env("VK_DRIVER_FILES", lavapipe);
+            .env("VK_DRIVER_FILES", lavapipe)
+            .env("VK_LOADER_LAYERS_DISABLE", "~implicit~");
     }
 }
