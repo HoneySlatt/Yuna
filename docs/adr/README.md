@@ -223,3 +223,5 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0200](0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md) | The high tier moves to a Ryzen 7 7800X3D and an RX 9070 XT | Accepted; supersedes 0006 |
 | [0201](0201-the-gpu-that-gpu-draws-on-the-one-named-else-the-primary.md) | The GPU `--gpu` draws on: the one named, else the primary one | Accepted |
 | [0202](0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md) | Snapshots and previews as built: a frozen copy walked as its window, Yuna's own bounds | Accepted |
+| [0203](0203-the-vulkan-binding-ash.md) | The Vulkan binding: `ash` | Accepted |
+| [0204](0204-the-shaders-in-glsl-compiled-by-glslang.md) | The shaders in GLSL, compiled by glslang | Accepted |

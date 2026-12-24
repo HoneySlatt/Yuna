@@ -180,6 +180,7 @@ audit.
 | Stage 2's core | A queue of pending commits, one owner of the state, crates with checked dependencies, a table of tasks, output changes tested whole, one path for pause and loss, the lock kept through a restart, one input chain, a frame's identity, every public contract versioned, client identity from the connection ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)) |
 | Scene | Retained in a pure crate, changed by batches; each view finds its damage at each latch by comparing render lists; the lock a state of the scene ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)) |
 | Blending | Gamma 2.2 everywhere; SDR in 10 or 8 bits straight into the output's buffer, HDR in 16-bit floats with a final pass; the shader's final pass the reference ([ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)) |
+| The Vulkan renderer's tools | `ash` ([ADR-0203](adr/0203-the-vulkan-binding-ash.md)); shaders in GLSL, compiled by glslang ([ADR-0204](adr/0204-the-shaders-in-glsl-compiled-by-glslang.md)) |
 | Priority against a game | Agents at normal priority; no privilege by default; on AMD the DRM master's override, turned on at 2b on a measure; the KMS thread at a high nice ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)) |
 | A client that stops reading | 1 MiB of buffer; its pointer motion merged while congested; never ended by motion ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)) |
 | Planes | Yuna's own allocator at Stage 4; direct scanout of a fullscreen surface and the cursor plane at 2b ([ADR-0137](adr/0137-planes-yunas-own-allocator-scanout-and-the-cursor-plane-at-2b.md)) |
@@ -193,7 +194,6 @@ audit.
 | The games' band: its floor and smoothing | Stage 4, on the light sensor's figures |
 | How a film's rate is known | Stage 5 |
 | The session's Yuna's priority turned on or not | Stage 2b, on its measure ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)) |
-| Stage 2a's new dependencies: WLCS, the Vulkan binding, the shader compiler | the milestone that needs each ([ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)) |
 | The boundary's contract over the surfaces | Stage 2a's boundary milestone ([ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)) |
 | `yuna mcp` as a front for one Yuna per seat | Stage 2a's seats and input milestone ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)) |
 | The blend primaries in SDR on a wide-gamut profile | Stage 5 ([ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)) |
