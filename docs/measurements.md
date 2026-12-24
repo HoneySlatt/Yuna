@@ -13,55 +13,60 @@ measured on one is never compared with a time measured on the other.
 
 `yuna-render` with no compositor, on the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT, Linux
 7.3.9, Mesa 26.3.2, rustc 1.100.1). **Every time below is disturbed**: other sessions built
-throughout, 6 to 8 cores on average and 13 to 15 at most, as each run itself read.
+throughout. The first run of each device had 6 to 8 cores of theirs beside it on average, 13 to 15 at
+most, their share of the GPU not read; the second 5 to 8, 12 at most, and 3 to 5 % of the GPU.
 
-- **A frame of 3840 × 2160**, `examples/compose.rs`, one frame at a time, waited for; the median of
-  each case's drawing in µs, by the device's own timestamps. The RX 9070 XT at the level `auto`, its
-  clock read between 610 and 1,690 MHz; the processor's own GPU at 2,200 MHz. 500, 100 and 30 rounds.
+- **A frame of 3840 × 2160**, `examples/compose.rs`, one frame at a time, waited for: each case's
+  median drawing, by the device's own timestamps, in the two runs. The RX 9070 XT at the level `auto`,
+  its clock read between 610 and 1,716 MHz, 500 rounds; the processor's own GPU at 2,200 MHz, 100;
+  lavapipe, 30.
 
   | Case | RX 9070 XT, 8 bits | 10 bits | Its processor's GPU, 8 bits | 10 bits | lavapipe, 8 bits | 10 bits |
   |---|---:|---:|---:|---:|---:|---:|
-  | 1 window | 117 | 117 | 1,249 | 1,397 | 5,980 | 6,158 |
-  | 6 windows | 116 | 116 | 1,254 | 1,376 | 6,352 | 6,426 |
-  | 15 windows | 117 | 117 | 1,200 | 1,275 | 6,172 | 6,590 |
-  | 15 translucent | 144 | 144 | 1,829 | 1,844 | 7,437 | 9,260 |
-  | 15 drawn smaller, area filter | 200 | 190 | 6,798 | 6,724 | 24,208 | 23,471 |
-  | 15 drawn larger, bilinear | 119 | 118 | 1,291 | 1,341 | 5,734 | 6,250 |
-  | 15 through the final steps | 234 | 234 | 2,594 | 2,738 | 12,775 | 12,817 |
-  | 256 × 256 of one window changed | 14 | 14 | 11 | 14 | 307 | 306 |
+  | 1 window | 95–117 µs | 102–117 µs | 1.1–1.2 ms | 1.2–1.4 ms | 6.0–10.0 ms | 6.2–10.1 ms |
+  | 6 windows | 107–116 µs | 108–116 µs | 1.2–1.3 ms | 1.3–1.4 ms | 6.4–9.5 ms | 6.4–10.9 ms |
+  | 15 windows | 112–117 µs | 111–117 µs | 1.2 ms | 1.3 ms | 6.2–9.8 ms | 6.6–11.0 ms |
+  | 15 translucent | 138–144 µs | 135–144 µs | 1.8–1.9 ms | 1.8–1.9 ms | 7.4–12.6 ms | 9.3–14.7 ms |
+  | 15 drawn smaller, area filter | 200–202 µs | 182–190 µs | 6.6–6.8 ms | 6.6–6.7 ms | 24.2–35.0 ms | 23.5–35.4 ms |
+  | 15 drawn larger, bilinear | 84–119 µs | 84–118 µs | 1.3 ms | 1.3 ms | 5.7–9.5 ms | 6.2–11.3 ms |
+  | 15 through night light | 182–234 µs | 184–234 µs | 2.6–2.7 ms | 2.7–3.0 ms | 12.8–21.5 ms | 12.8–21.8 ms |
+  | 256 × 256 of one window changed | 5–14 µs | 5–14 µs | 11 µs | 14 µs | 307–515 µs | 306–488 µs |
 
-  **`A2B10G10R10` costs the desktop's GPU nothing more than 8 bits**, its processor's GPU up to
-  12 %, lavapipe mostly up to 9 %, and 25 % in the translucent case, too disturbed there to tell. An
-  hour before, at a clock of 1,604 to 1,691 MHz but for one reading, 1,000 rounds gave 95 to 111 µs
-  for 1 to 15 windows, 10 bits within 8 % of 8. Set against M1.9's 54 to 60 µs, these are another
-  scene on another GPU at a lower clock: they compare nothing.
-- **The 99th percentile**: at most 243 µs on the RX 9070 XT, 7.9 ms on the processor's GPU. On
-  lavapipe it is the longest of 30, 26 to 101 ms: the builds beside held its threads.
-- **`Renderer::draw`'s time on the processor**: 24 to 44 µs at the median for the RX 9070 XT. Copying
-  a whole 4K buffer adds 1.1 ms to it, and 1.3 ms of the GPU's own time.
-- **A start**, with the driver's cache on disk warm: the device opened in 42 ms, the 26 pipelines of
-  both formats compiled in 6 ms, 62 ms with the cache empty. On lavapipe, 66 and 15 ms, then each
-  pipeline's first frame 27 to 118 ms, against 6 to 27 for its second; with the cache empty, 60 to
-  300 ms at 640 × 400.
+  **`A2B10G10R10` costs the desktop's GPU as much as 8 bits**, within the spread of the runs; its
+  processor's GPU up to 12 % more over a whole frame. On lavapipe the load moves a figure by more than the format does,
+  up to 25 %: to be timed again at rest. No budget is judged on these, nor M1.9's figures compared:
+  another scene, another GPU, another clock.
+- **The 99th percentile**: at most 243 µs on the RX 9070 XT, 9.0 ms on the processor's GPU. On lavapipe
+  it is the longest of 30, up to 101 ms: the builds beside held its threads.
+- **`Renderer::draw`'s time on the processor**: 24 to 45 µs at the median for the RX 9070 XT. Copying
+  a whole 4K buffer adds 1.1 ms to it, and 1.2 to 1.3 ms of the GPU's own time.
+- **A start**, with the driver's cache on disk warm: the device opened in 42 to 51 ms, the 26
+  pipelines of both formats compiled in 3 to 6 ms, 62 ms with the cache empty. On lavapipe, 63 to 66
+  and 15 to 23 ms, then each pipeline's first frame 27 to 152 ms, against 6 to 40 for its second;
+  with the cache empty, 60 to 300 ms at 640 × 400.
 - **Memory**, all nine cases in both formats at once: 678 MB of textures, 668 MB of images drawn into,
   67 MB of transfers.
-- **The laptop is not measured**: no agent reaches it. It is the owner's run
+- **The laptop, the lowest tier, is not measured**: no agent reaches it. It is the owner's run
   ([owner runs](owner-runs.md)).
-- **The pixel test**: 2,400 random sequences on lavapipe, 12 processes of 200, 38 s: each frame drawn
-  from its damage is the frame drawn whole, bit for bit, and both follow the model. It found a
-  fault of the scene, an opaque region changed alone and not damaged.
-- **That the tests see faults**: twelve put in the renderer by hand, all caught, some only after
-  two tests were added for them.
+- **The pixel test**: 2,400 random sequences on lavapipe, 12 processes of 200, each its own seed: each
+  frame drawn from its damage is the frame drawn whole, bit for bit, and both follow the model. It
+  found a fault of the scene, an opaque region changed alone and not damaged. The closing review drew
+  32,243 frames more, of wider scenes, snapshots among them, and found none.
+- **That the tests see faults**: of 41 the closing review put in by hand, 25 were caught, 13 passed
+  and 3 changed nothing. Tests written since, and the layer's check of what shaders read, catch the
+  others but for two kinds: some missing waits, and a frame that fails half way
+  ([debt](debt.md#the-vulkan-renderer)). Six put in the code changed after it are caught.
 - **The scene's latch** now looks at each entry's opaque region: 12 instructions an entry more, by
-  callgrind, 20 repeats a case, built as the parity script builds it. Nothing changed costs the same
-  120, and a latch still allocates nothing. Comparing the rectangles themselves cost 3 to 6 %.
+  callgrind, 20 repeats a case, built as the parity script builds it. Still, no case is worse than
+  the parity baseline, `2546881`: 0.3 to 1.8 % fewer instructions, and 5 more, of 120, when nothing
+  changed. A latch allocates nothing. Comparing the rectangles themselves cost 3 to 6 %.
 
-  | Case | Before | After | |
+  | Case | Baseline | `8d7e3fb`, before | After |
   |---|---:|---:|---:|
-  | `grid-15/commit` | 46,861 | 47,247 | +0.82 % |
-  | `grid-1500/commit` | 3,437,431 | 3,473,454 | +1.05 % |
-  | `grid-1500/camera` | 6,875,500 | 6,908,535 | +0.48 % |
-  | `strip-10000/column`, the most | 55,524 | 56,209 | +1.23 % |
+  | `grid-15/commit` | 47,760 | 46,861 | 47,264 |
+  | `grid-1500/commit` | 3,533,358 | 3,437,431 | 3,473,471 |
+  | `grid-1500/camera` | 7,019,511 | 6,875,500 | 6,908,540 |
+  | `strip-10000/column` | 56,467 | 55,524 | 56,202 |
 - **The parity script's timed tier was not run**: the machine never rested, and nothing in the `yuna`
   program draws with the crate; the tests alone feed the scene.
 
