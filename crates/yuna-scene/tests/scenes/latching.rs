@@ -5,10 +5,12 @@
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
-use yuna_scene::{Axis, Effects, Latch, NodeId};
+use yuna_scene::{Axis, Damage, Effects, Latch, NodeId};
 use yuna_types::{FrameId, Point, Rect, Size};
 
-use crate::common::{self, Stage, colour, give_back, latch, latch_unchanged};
+use crate::common::{
+    self, Stage, colour, give_back, latch, latch_and_return, latch_unchanged,
+};
 
 #[test]
 fn nothing_changed_returns_unchanged_without_walking() {
@@ -53,6 +55,63 @@ fn a_view_with_its_frames_in_flight_out_is_busy() {
         stage.scene.latch(view, FrameId(3), &mut effects),
         Ok(Latch::List(_))
     ));
+}
+
+#[test]
+fn a_view_to_be_drawn_whole_gives_a_whole_list_though_nothing_changed() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let fill = stage.fill(root, Rect::new(0.0, 0.0, 10.0, 10.0));
+    stage.apply();
+    let view = stage.view(20, 20, 120);
+    latch_and_return(&mut stage.scene, view, 1);
+    latch_unchanged(&mut stage.scene, view);
+
+    stage.scene.draw_whole(view).expect("the view is there");
+    let whole = latch(&mut stage.scene, view, 2);
+    assert!(matches!(whole.damage(1), Damage::Whole));
+    give_back(&mut stage.scene, whole);
+    // Once: the next latch finds nothing changed again.
+    latch_unchanged(&mut stage.scene, view);
+
+    // Its ages start again there: a buffer two lists old holds a drawing from before it.
+    stage.batch.set_colour(fill, colour(3));
+    stage.apply();
+    let next = latch(&mut stage.scene, view, 3);
+    assert!(matches!(next.damage(1), Damage::Rects(_)));
+    assert!(matches!(next.damage(2), Damage::Whole));
+    give_back(&mut stage.scene, next);
+}
+
+#[test]
+fn a_view_to_be_drawn_whole_while_its_list_is_out_waits_for_it() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    stage.fill(root, Rect::new(0.0, 0.0, 10.0, 10.0));
+    stage.apply();
+    let view = stage.view(20, 20, 120);
+    let out = latch(&mut stage.scene, view, 1);
+    stage.scene.draw_whole(view).expect("the view is there");
+    let mut effects = Effects::new();
+    assert!(matches!(
+        stage.scene.latch(view, FrameId(2), &mut effects),
+        Ok(Latch::Busy)
+    ));
+    give_back(&mut stage.scene, out);
+    let whole = latch(&mut stage.scene, view, 3);
+    assert!(matches!(whole.damage(1), Damage::Whole));
+    give_back(&mut stage.scene, whole);
+}
+
+#[test]
+fn no_view_is_drawn_whole_once_removed() {
+    let mut stage = Stage::new();
+    let view = stage.view(20, 20, 120);
+    stage
+        .scene
+        .remove_view(view)
+        .expect("the view is there");
+    assert!(stage.scene.draw_whole(view).is_err());
 }
 
 #[test]

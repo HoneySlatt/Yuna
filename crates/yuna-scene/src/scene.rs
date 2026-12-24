@@ -238,6 +238,17 @@ impl Scene {
         Ok(())
     }
 
+    /// Has the next latch of `view` give a list drawn whole, whether what it shows changed or not:
+    /// what holds the view's image lost it, a new buffer or a drawing that failed. Its lists' ages
+    /// start again from that list, as from a first one.
+    pub fn draw_whole(&mut self, view: ViewId) -> Result<(), UnknownView> {
+        let place = self.view_place(view).ok_or(UnknownView)?;
+        if let Some(view) = &mut place.view {
+            view.draw_whole();
+        }
+        Ok(())
+    }
+
     /// Removes a view: an output turned off. Its lists at home go; those out stay counted until
     /// the renderer returns them, which still releases their buffers.
     pub fn remove_view(&mut self, view: ViewId) -> Result<(), UnknownView> {

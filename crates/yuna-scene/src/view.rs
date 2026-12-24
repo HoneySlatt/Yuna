@@ -229,8 +229,8 @@ pub(crate) struct View {
     /// The damage of each of the last lists after the first, newest at `ring_head`.
     pub(crate) ring: Vec<DamageSet>,
     pub(crate) ring_head: usize,
-    /// The lists latched since the view was added, or since a change of its configuration drew
-    /// it whole: 0 before its first, which is drawn whole.
+    /// The lists latched since the view was added, or since it was last to be drawn whole
+    /// ([`View::draw_whole`]): 0 before its first, which is drawn whole.
     pub(crate) lists_since_whole: u64,
     /// The lists it gave since it was added: the last one's number.
     pub(crate) lists: u64,
@@ -312,10 +312,8 @@ impl View {
         let old = self.config;
         self.config = config;
         self.configured = self.configured.wrapping_add(1);
-        // Drawn whole, its next list starts its ages again: no later list reads the damage of an
-        // older one, of its old size or not.
         if config.redraws_from(&old) {
-            self.lists_since_whole = 0;
+            self.draw_whole();
         }
         if config.frames_in_flight != old.frames_in_flight {
             self.fill_pool(scene, id);
@@ -324,6 +322,14 @@ impl View {
         if config != old {
             self.latched_revision = None;
         }
+    }
+
+    /// Has its next latch walk, and give a list drawn whole.
+    pub(crate) fn draw_whole(&mut self) {
+        // Its ages start again: no later list reads the damage of an older one, of its old size or
+        // not.
+        self.lists_since_whole = 0;
+        self.latched_revision = None;
     }
 
     /// The lists out with the renderer.

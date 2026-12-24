@@ -229,7 +229,8 @@ impl Scene {
     /// entry's damage and the view's for each buffer age. Returns [`Latch::Unchanged`] at once
     /// when no batch applied since its last latch, and after the walk when nothing it shows
     /// changed; [`Latch::Busy`] when as many lists as its frames in flight are out. A view's first
-    /// list draws it whole.
+    /// list draws it whole, as does the one after [`Scene::draw_whole`], given though nothing
+    /// changed.
     ///
     /// While the scene is locked, the view draws only its root, if it is marked shown while
     /// locked, or else its root's children so marked; then its filter leaves out what it acts on

@@ -115,9 +115,11 @@
 //!   new root, origin, filter or view to copy is found by comparison. New frames in flight hold
 //!   from its next latch, its lists out still counted against them. Its lists out keep what they
 //!   were latched with.
+//! - **A view drawn whole when asked** ([`Scene::draw_whole`]), for a buffer that lost its image:
+//!   its next latch gives a list though nothing changed.
 //! - **Nothing changed, nothing done.** A latch with no batch applied since the view's last
 //!   returns [`Latch::Unchanged`] at once, and one whose walk finds nothing it shows changed
-//!   returns it too.
+//!   returns it too, unless the view is to be drawn whole.
 //! - **Placement** (ADR-0187), as today's path places windows, which the held captures pin. Per
 //!   view, a group that snaps its corner, a window's, is placed at its position summed down the
 //!   tree in `f64`, snapped once to the view's pixels, halves going up (an exact half at a
