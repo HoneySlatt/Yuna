@@ -9,6 +9,62 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.8b — The Vulkan renderer, alone (2026-12-24)
+
+`yuna-render` with no compositor, on the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT, Linux
+7.3.9, Mesa 26.3.2, rustc 1.100.1). **Every time below is disturbed**: other sessions built
+throughout, 6 to 8 cores on average and 13 to 15 at most, as each run itself read.
+
+- **A frame of 3840 × 2160**, `examples/compose.rs`, one frame at a time, waited for; the median of
+  each case's drawing in µs, by the device's own timestamps. The RX 9070 XT at the level `auto`, its
+  clock read between 610 and 1,690 MHz; the processor's own GPU at 2,200 MHz. 500, 100 and 30 rounds.
+
+  | Case | RX 9070 XT, 8 bits | 10 bits | Its processor's GPU, 8 bits | 10 bits | lavapipe, 8 bits | 10 bits |
+  |---|---:|---:|---:|---:|---:|---:|
+  | 1 window | 117 | 117 | 1,249 | 1,397 | 5,980 | 6,158 |
+  | 6 windows | 116 | 116 | 1,254 | 1,376 | 6,352 | 6,426 |
+  | 15 windows | 117 | 117 | 1,200 | 1,275 | 6,172 | 6,590 |
+  | 15 translucent | 144 | 144 | 1,829 | 1,844 | 7,437 | 9,260 |
+  | 15 drawn smaller, area filter | 200 | 190 | 6,798 | 6,724 | 24,208 | 23,471 |
+  | 15 drawn larger, bilinear | 119 | 118 | 1,291 | 1,341 | 5,734 | 6,250 |
+  | 15 through the final steps | 234 | 234 | 2,594 | 2,738 | 12,775 | 12,817 |
+  | 256 × 256 of one window changed | 14 | 14 | 11 | 14 | 307 | 306 |
+
+  **`A2B10G10R10` costs the desktop's GPU nothing more than 8 bits**, its processor's GPU up to
+  12 %, lavapipe mostly up to 9 %, and 25 % in the translucent case, too disturbed there to tell. An
+  hour before, at a clock of 1,604 to 1,691 MHz but for one reading, 1,000 rounds gave 95 to 111 µs
+  for 1 to 15 windows, 10 bits within 8 % of 8. Set against M1.9's 54 to 60 µs, these are another
+  scene on another GPU at a lower clock: they compare nothing.
+- **The 99th percentile**: at most 243 µs on the RX 9070 XT, 7.9 ms on the processor's GPU. On
+  lavapipe it is the longest of 30, 26 to 101 ms: the builds beside held its threads.
+- **`Renderer::draw`'s time on the processor**: 24 to 44 µs at the median for the RX 9070 XT. Copying
+  a whole 4K buffer adds 1.1 ms to it, and 1.3 ms of the GPU's own time.
+- **A start**, with the driver's cache on disk warm: the device opened in 42 ms, the 26 pipelines of
+  both formats compiled in 6 ms, 62 ms with the cache empty. On lavapipe, 66 and 15 ms, then each
+  pipeline's first frame 27 to 118 ms, against 6 to 27 for its second; with the cache empty, 60 to
+  300 ms at 640 × 400.
+- **Memory**, all nine cases in both formats at once: 678 MB of textures, 668 MB of images drawn into,
+  67 MB of transfers.
+- **The laptop is not measured**: no agent reaches it. It is the owner's run
+  ([owner runs](owner-runs.md)).
+- **The pixel test**: 2,400 random sequences on lavapipe, 12 processes of 200, 38 s: each frame drawn
+  from its damage is the frame drawn whole, bit for bit, and both follow the model. It found a
+  fault of the scene, an opaque region changed alone and not damaged.
+- **That the tests see faults**: twelve put in the renderer by hand, all caught, some only after
+  two tests were added for them.
+- **The scene's latch** now looks at each entry's opaque region: 12 instructions an entry more, by
+  callgrind, 20 repeats a case, built as the parity script builds it. Nothing changed costs the same
+  120, and a latch still allocates nothing. Comparing the rectangles themselves cost 3 to 6 %.
+
+  | Case | Before | After | |
+  |---|---:|---:|---:|
+  | `grid-15/commit` | 46,861 | 47,247 | +0.82 % |
+  | `grid-1500/commit` | 3,437,431 | 3,473,454 | +1.05 % |
+  | `grid-1500/camera` | 6,875,500 | 6,908,535 | +0.48 % |
+  | `strip-10000/column`, the most | 55,524 | 56,209 | +1.23 % |
+- **The parity script's timed tier was not run**: the machine never rested, and nothing in the `yuna`
+  program draws with the crate; the tests alone feed the scene.
+
 ## M2.8a2 — Who makes a client late at 240 Hz (2026-12-24)
 
 SlimeEngine's `window` example, Vulkan on lavapipe, one window of 1280 × 720, 600 frames asked at 240
