@@ -126,7 +126,7 @@
         # Yuna's own PATH in those tests: Xwayland alone, which it looks for there (ADR-0067).
         YUNA_XWAYLAND_PATH = pkgs.lib.makeBinPath [ pkgs.xwayland ];
         # Mesa's Vulkan driver for the CPU, lavapipe, the only one Vulkan's loader is let load.
-        YUNA_LAVAPIPE_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
+        YUNA_LAVAPIPE_ICD = lavapipe;
         # Khronos' validation layer, which checks each Vulkan call of yuna-render's tests
         # (ADR-0203). Not in Vulkan's own variable: only those tests turn it on.
         YUNA_VULKAN_LAYERS = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
@@ -154,6 +154,8 @@
           pkgs.fontconfig
         ];
       };
+      # Mesa's Vulkan driver for the CPU, by the file Vulkan's loader reads.
+      lavapipe = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
       toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
       rustPlatform = pkgs.makeRustPlatform {
         cargo = toolchain;
@@ -163,10 +165,11 @@
       # Yuna's package (ADR-0058, ADR-0089): `yuna`, and `yuna-init` beside it, the init of its
       # agents' seats (ADR-0175), which Yuna finds beside its own executable, the wrapped one,
       # built with the pinned toolchain from the workspace's sources; `yuna` is wrapped to draw
-      # with the package's own Mesa through libglvnd, as the shell does, and to find Xwayland: it
-      # runs the same on NixOS, on another distribution with Nix and in a CI on Ubuntu. Its outputs
-      # are a contract (CONTRIBUTING.md). The tests run in scripts/check.sh, not here: they need
-      # the shell's applications.
+      # with the package's own Mesa, through libglvnd as the shell does and through Vulkan's
+      # loader, given Mesa's driver for the CPU alone, and to find Xwayland: it runs the same on
+      # NixOS, on another distribution with Nix and in a CI on Ubuntu. Its outputs are a contract
+      # (CONTRIBUTING.md). The tests run in scripts/check.sh, not here: they need the shell's
+      # applications.
       yuna = rustPlatform.buildRustPackage {
         pname = "yuna";
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
@@ -202,7 +205,11 @@
         # reference to it comes back.
         env.RUSTFLAGS = "--remap-path-prefix=${toolchain}=/rust";
         disallowedReferences = [ toolchain ];
-        nativeBuildInputs = [ pkgs.makeWrapper ];
+        nativeBuildInputs = [
+          pkgs.makeWrapper
+          # Compiles yuna-render's shaders (ADR-0204).
+          pkgs.glslang
+        ];
         buildInputs = [ pkgs.libxkbcommon ];
         # The variables set here are Yuna's alone: the programs `yuna mcp` starts get the caller's
         # own values back, kept in YUNA_CALLER_<name> (crates/yuna/src/mcp/programs/environment.rs).
@@ -211,9 +218,11 @@
             --run 'if [ -n "''${PATH+x}" ]; then export YUNA_CALLER_PATH="$PATH"; fi' \
             --run 'if [ -n "''${LD_LIBRARY_PATH+x}" ]; then export YUNA_CALLER_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"; fi' \
             --run 'if [ -n "''${__EGL_VENDOR_LIBRARY_FILENAMES+x}" ]; then export YUNA_CALLER___EGL_VENDOR_LIBRARY_FILENAMES="$__EGL_VENDOR_LIBRARY_FILENAMES"; fi' \
-            --set YUNA_WRAPPED_VARIABLES "PATH LD_LIBRARY_PATH __EGL_VENDOR_LIBRARY_FILENAMES" \
-            --prefix LD_LIBRARY_PATH : ${pkgs.libglvnd}/lib \
+            --run 'if [ -n "''${VK_DRIVER_FILES+x}" ]; then export YUNA_CALLER_VK_DRIVER_FILES="$VK_DRIVER_FILES"; fi' \
+            --set YUNA_WRAPPED_VARIABLES "PATH LD_LIBRARY_PATH __EGL_VENDOR_LIBRARY_FILENAMES VK_DRIVER_FILES" \
+            --prefix LD_LIBRARY_PATH : ${pkgs.libglvnd}/lib:${pkgs.vulkan-loader}/lib \
             --set __EGL_VENDOR_LIBRARY_FILENAMES ${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json \
+            --set VK_DRIVER_FILES ${lavapipe} \
             --set YUNA_DBUS_DAEMON ${pkgs.dbus}/bin/dbus-daemon \
             --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.xwayland ]}
         '';
@@ -237,7 +246,6 @@
           "--example"
           "compose"
         ];
-        nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.glslang ];
         installPhase = ''
           install -D "$(find target -path '*/release/examples/compose')" $out/bin/compose
         '';
