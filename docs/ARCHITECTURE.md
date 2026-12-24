@@ -399,8 +399,8 @@ until then the tests feed it beside GLES and compare the two
 2. `tree.rs` compares the picture with the output's last one and gives the scene one batch of what
    changed. A batch refused costs this output its nodes, and the picture is fed again whole.
 3. The output's view latches, and `check.rs` compares its render list with Smithay's elements, one
-   by one, and its damage with the pixels that changed since the output's last frame. A
-   difference panics: the test fails.
+   by one, their buffers included, and its damage with the pixels that changed since the output's
+   last frame. A difference panics: the test fails.
 
 Only `read.rs` and `check.rs` name Smithay. The program leaves `check_scene` off: it makes no scene
 and pays nothing.

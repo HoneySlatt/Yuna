@@ -4,31 +4,46 @@
 //! At each refresh of an output:
 //!
 //! 1. every element Smithay drew has its entry, in the same order, at the same pixels, showing the
-//!    same part of its buffer, turned the same way, at the same opacity, and no entry is left over;
+//!    same part of its buffer, turned the same way, at the same opacity, as opaque, and no entry is
+//!    left over; each entry names the buffer its surface holds, at its size, by a name no other
+//!    buffer has, and its content's generation grows with each change; where the scene found
+//!    nothing changed, what shows of Smithay's elements is what showed at the last frame;
 //! 2. every pixel that changed since the output's last frame lies in the list's damage;
 //! 3. a frame in which Smithay found nothing to draw gives no list, but where nodes went, slid off
 //!    the output or moved in the stack, all behind opaque ones: the scene draws the old place of a
 //!    node it no longer draws again without looking whether it showed.
 //!
 //! The scene's damage is not compared with Smithay's rectangle by rectangle: Smithay also draws
-//! again what only slid in the stack, and joins rectangles, where the scene does not.
+//! again what only slid in the stack, and joins rectangles, where the scene does not. So damage that
+//! is too large passes: drawn for nothing, never wrong.
 //!
-//! A subsurface whose edge falls on an exact half pixel left of or above the output is a pixel larger
-//! in Smithay, which rounds it away from zero, and the scene up (ADR-0187): what it shows of its
-//! buffer is then compared to a pixel.
+//! Smithay and the scene differ in two places, where the scene is right:
 //!
-//! One thing is not checked: a surface farther than [`FAR`] from its window's corner, which the
-//! GLES path places wrongly, its pixels saturating at 32 bits, and the scene rightly. The frame that
-//! shows one is not checked, and the next one's damage is not either: the last frames differed.
+//! - a subsurface whose edge falls, on the output, on an exact half pixel left of or above its
+//!   corner is a pixel larger in Smithay, which rounds away from zero, and the scene up (ADR-0187):
+//!   what it shows of its buffer is then compared to a pixel;
+//! - a buffer turned by a quarter, flipped or not, and shown in part: Smithay takes the turn the
+//!   other way round to find the part, and shows the opposite one, turned by half in the buffer.
+//!   It is compared so.
+//!
+//! A frame is not checked, nor the next one's damage, the last frames differing, when it shows:
+//!
+//! - a surface farther than [`FAR`] from its window's corner, which the GLES path places wrongly,
+//!   its pixels saturating at 32 bits, and the scene rightly;
+//! - a node past one of the scene's bounds, which Smithay draws and the scene does not.
 
 use std::collections::HashMap;
 
 use smithay::backend::renderer::element::{Element, Id};
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::utils::{CommitCounter, with_renderer_surface_state};
+use smithay::backend::renderer::{buffer_dimensions, buffer_has_alpha};
 use smithay::utils::{Buffer, Physical, Rectangle};
+use wayland_server::Resource;
+use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
-use yuna_scene::{Content, Damage, Entry, Latch, NodeId, Placement, RenderList};
-use yuna_types::{OutputId, PixelRect, Transform};
+use yuna_scene::{BufferSize, Content, Damage, Entry, Latch, NodeId, Placement, RenderList};
+use yuna_types::{BufferId, OutputId, PixelRect, Transform};
 
 use super::read::onto_surface;
 use super::tree::OutputTree;
@@ -45,12 +60,24 @@ const OPACITY_SLACK: f32 = 1e-6;
 /// How far from its window's corner a surface may lie, in pixels, for the GLES path to place it.
 const FAR: f64 = (1 << 30) as f64;
 
-/// The last frame drawn on each output.
+/// The last frame drawn on each output, and what the lists named.
 #[derive(Debug, Default)]
 pub(super) struct FrameCheck {
     drawn: HashMap<OutputId, Image>,
+    /// What showed of Smithay's elements at each output's last frame.
+    showing: HashMap<OutputId, Vec<Showing>>,
     /// The nodes of each output's last list.
     listed: HashMap<OutputId, Vec<NodeId>>,
+    contents: Contents,
+}
+
+/// What a frame shows, and what the check needs of the feed that wrote its list.
+pub(super) struct Checked<'a> {
+    pub tree: &'a OutputTree,
+    /// The surfaces of the picture fed, in its order.
+    pub surfaces: &'a [WlSurface],
+    /// Whether a node of it is past one of the scene's bounds.
+    pub past_bounds: bool,
 }
 
 /// An output's pixels, 4 bytes each, row by row from the top.
@@ -58,6 +85,24 @@ pub(super) struct FrameCheck {
 struct Image {
     width: usize,
     bytes: Vec<u8>,
+}
+
+/// An element of Smithay's on an output.
+#[derive(Debug)]
+struct Drawn {
+    surface: Id,
+    shown: Shown,
+    /// Its opaque pixels.
+    opaque: Vec<Rectangle<i32, Physical>>,
+}
+
+/// What shows of an element: the pixels no opaque one in front covers.
+#[derive(Debug)]
+struct Showing {
+    surface: Id,
+    pixels: Vec<Rectangle<i32, Physical>>,
+    /// The box that holds them, and what it shows.
+    shown: Shown,
 }
 
 /// What a surface shows on an output.
@@ -76,17 +121,17 @@ struct Shown {
 impl FrameCheck {
     pub(super) fn output_removed(&mut self, output: OutputId) {
         self.drawn.remove(&output);
+        self.showing.remove(&output);
         self.listed.remove(&output);
     }
 
-    /// Checks `latch`, what `tree`'s view gave, `surfaces` being the surfaces of the picture it
-    /// was fed, against `elements`, Smithay's, front to back, and `drawing`, what drawing them
-    /// on `output` gave.
+    /// Checks `latch`, what the view of `checked`'s tree gave, against `elements`, Smithay's, front
+    /// to back, and `drawing`, what drawing them on `output` gave.
     pub(super) fn check(
         &mut self,
         renderer: &mut GlesRenderer,
         output: &mut VirtualOutput,
-        (tree, surfaces): (&OutputTree, &[WlSurface]),
+        checked: &Checked,
         latch: &Latch,
         elements: &[WindowElement],
         drawing: &Result<Option<usize>, Error>,
@@ -98,16 +143,31 @@ impl FrameCheck {
         };
         let node_left = list.is_some_and(|list| self.node_left(output.id, list));
         let far = FAR / output.mode.scale().get();
-        if tree.surfaces().any(|(shown, _)| {
+        let is_far = checked.tree.surfaces().any(|(shown, _)| {
             let corner = shown.place.corner;
             corner.x.abs() >= far || corner.y.abs() >= far
-        }) {
+        });
+        if is_far || checked.past_bounds {
             self.drawn.remove(&output.id);
+            self.showing.remove(&output.id);
             return;
         }
-        if let Some(list) = list {
-            check_places(output, (tree, surfaces), list, elements);
+        let elements = drawn_on(output, checked, elements);
+        let showing = showing(&elements);
+        match list {
+            Some(list) => check_places(output, checked, list, &elements, &mut self.contents),
+            None => {
+                if let Some(last) = self.showing.get(&output.id) {
+                    assert!(
+                        same_showing(last, &showing),
+                        "output {}: the scene found nothing changed, but what showed was {last:#?} \
+                         and is {showing:#?}",
+                        output.id.0
+                    );
+                }
+            }
         }
+        self.showing.insert(output.id, showing);
         match drawing {
             Ok(Some(_)) => self.check_pixels(renderer, output, list),
             Ok(None) => {
@@ -115,7 +175,7 @@ impl FrameCheck {
                 // what Smithay did.
                 if let Some(list) = list.filter(|_| self.drawn.contains_key(&output.id)) {
                     assert!(
-                        (tree.rearranged() || node_left) && is_behind_opaque(list),
+                        (checked.tree.rearranged() || node_left) && is_behind_opaque(list),
                         "output {}: Smithay found nothing to draw, the scene {:?} of {:#?}",
                         output.id.0,
                         list.damage(1),
@@ -235,27 +295,26 @@ fn is_behind_opaque(list: &RenderList) -> bool {
     left.iter().all(Rectangle::is_empty)
 }
 
-/// Checks that `list` draws what `elements` do, over the background.
+/// Checks that `list` draws what `elements` do, over the background, `contents` being what the
+/// lists before it named.
 fn check_places(
     output: &VirtualOutput,
-    (tree, surfaces): (&OutputTree, &[WlSurface]),
+    checked: &Checked,
     list: &RenderList,
-    elements: &[WindowElement],
+    elements: &[Drawn],
+    contents: &mut Contents,
 ) {
-    let scale = output.mode.scale().get();
-    let whole =
-        Rectangle::from_size((to_i32(output.mode.width()), to_i32(output.mode.height())).into());
     let mut entries = list.entries().iter();
     let background = entries.next();
     assert!(
-        background.is_some_and(|entry| tree.is_background(entry.node)
+        background.is_some_and(|entry| checked.tree.is_background(entry.node)
             && entry.opaque
-            && pixel_rect(entry.visible) == whole),
+            && pixel_rect(entry.visible) == pixels_of(output)),
         "output {}'s background is not whole under its windows: {background:?}",
         output.id.0
     );
-    let mut pictured = tree.surfaces().zip(surfaces);
-    let in_scene: Vec<(Id, Shown)> = entries
+    let mut pictured = checked.tree.surfaces().zip(checked.surfaces);
+    let in_scene: Vec<(Id, Shown, bool)> = entries
         .map(|entry| {
             // The list draws the picture's surfaces in the picture's order.
             let surface = pictured.by_ref().find_map(|((shown, node), surface)| {
@@ -264,28 +323,139 @@ fn check_places(
             let Some((placement, surface)) = surface else {
                 panic!("the list draws a node out of the picture's order: {entry:?}");
             };
+            contents.check(entry, surface);
             (
                 Id::from_wayland_resource(surface),
                 entry_shown(entry, placement),
+                entry.opaque,
             )
         })
         .collect();
-    let drawn: Vec<(Id, Shown)> = elements
-        .iter()
-        .rev()
-        .filter_map(|element| Some((element.id().clone(), element_shown(element, scale, whole)?)))
-        .collect();
-    let same = in_scene.len() == drawn.len()
+    let same = in_scene.len() == elements.len()
         && in_scene
             .iter()
-            .zip(&drawn)
-            .all(|((scene, entry), (smithay, element))| scene == smithay && entry.is(element));
+            .zip(elements)
+            .all(|((surface, shown, opaque), element)| {
+                *surface == element.surface
+                    && shown.is(&element.shown)
+                    && *opaque == covers(&element.opaque, element.shown.pixels)
+            });
     assert!(
         same,
-        "output {} at scale {scale}: Smithay and the scene draw different things.\n\
-         Smithay, back to front: {drawn:#?}\nThe scene: {in_scene:#?}",
-        output.id.0
+        "output {} at scale {}: Smithay and the scene draw different things.\n\
+         Smithay, back to front: {elements:#?}\nThe scene, and whether opaque: {in_scene:#?}",
+        output.id.0,
+        output.mode.scale().get()
     );
+}
+
+/// The buffers and generations the lists named, and the clients' objects they stand for.
+#[derive(Debug, Default)]
+struct Contents {
+    /// Each buffer's name, and the buffer each name was given to.
+    names: HashMap<ObjectId, BufferId>,
+    buffers: HashMap<BufferId, ObjectId>,
+    /// What each surface held when a list last drew it: its buffer, Smithay's count of its
+    /// changes, and the generation the list gave.
+    surfaces: HashMap<ObjectId, (ObjectId, CommitCounter, u64)>,
+}
+
+impl Contents {
+    /// Checks that `entry` draws the buffer `surface` holds, by a name that is its own, at a
+    /// generation that grew if its content changed since a list last drew it.
+    fn check(&mut self, entry: &Entry, surface: &WlSurface) {
+        let Content::Buffer {
+            buffer: name,
+            size,
+            generation,
+            ..
+        } = entry.content
+        else {
+            panic!("an entry of a surface draws no buffer: {entry:?}");
+        };
+        let held = with_renderer_surface_state(surface, |data| {
+            let buffer = data.buffer()?;
+            let size = buffer_dimensions(buffer)?;
+            Some((buffer.id(), buffer.is_alive(), size, data.current_commit()))
+        });
+        let Some((buffer, is_alive, held_size, commit)) = held.flatten() else {
+            panic!("{surface:?} holds no buffer, and the scene draws one: {entry:?}");
+        };
+        assert_eq!(
+            (to_i32(size.width), to_i32(size.height)),
+            (held_size.w, held_size.h),
+            "the size of {buffer:?}, which {surface:?} holds"
+        );
+        let first = self.buffers.entry(name).or_insert_with(|| buffer.clone());
+        assert_eq!(
+            *first, buffer,
+            "{name:?} draws the first for {surface:?}, which holds the second"
+        );
+        // One destroyed and still shown has lost its name: another surface gives it a new one.
+        if is_alive {
+            let known = *self.names.entry(buffer.clone()).or_insert(name);
+            assert_eq!(known, name, "{buffer:?} changed its name");
+        }
+        let now = (buffer, commit, generation);
+        if let Some(last) = self.surfaces.insert(surface.id(), now.clone()) {
+            let changed = (&last.0, last.1) != (&now.0, now.1);
+            assert!(
+                now.2 > last.2 || (now.2 == last.2 && !changed),
+                "{surface:?}'s content went from {last:?} to {now:?}"
+            );
+        }
+    }
+}
+
+/// The pixels of `output`.
+fn pixels_of(output: &VirtualOutput) -> Rectangle<i32, Physical> {
+    Rectangle::from_size((to_i32(output.mode.width()), to_i32(output.mode.height())).into())
+}
+
+/// Whether `rects` cover `pixels` whole.
+fn covers(rects: &[Rectangle<i32, Physical>], pixels: Rectangle<i32, Physical>) -> bool {
+    pixels.subtract_rects(rects.iter().copied()).is_empty()
+}
+
+/// What shows of `elements`, given back to front.
+fn showing(elements: &[Drawn]) -> Vec<Showing> {
+    let mut in_front: Vec<Rectangle<i32, Physical>> = Vec::new();
+    let mut showing = Vec::new();
+    for element in elements.iter().rev() {
+        let pixels = element
+            .shown
+            .pixels
+            .subtract_rects(in_front.iter().copied());
+        if let Some(bounds) = pixels.iter().copied().reduce(Rectangle::merge) {
+            let whole = &element.shown;
+            showing.push(Showing {
+                surface: element.surface.clone(),
+                pixels,
+                shown: Shown {
+                    pixels: bounds,
+                    source: source_of(whole.source, whole.transform, whole.pixels, bounds),
+                    slack: (SOURCE_SLACK, SOURCE_SLACK),
+                    ..whole.clone()
+                },
+            });
+        }
+        in_front.extend_from_slice(&element.opaque);
+    }
+    showing
+}
+
+/// Whether the same shows of the same surfaces, in whatever order: two that lie apart may change
+/// places in the stack.
+fn same_showing(last: &[Showing], now: &[Showing]) -> bool {
+    last.len() == now.len()
+        && now.iter().all(|now| {
+            last.iter().any(|last| {
+                last.surface == now.surface
+                    && last.shown.is(&now.shown)
+                    && last.pixels.iter().all(|&rect| covers(&now.pixels, rect))
+                    && now.pixels.iter().all(|&rect| covers(&last.pixels, rect))
+            })
+        })
 }
 
 impl Shown {
@@ -303,11 +473,70 @@ impl Shown {
     }
 }
 
-/// What `element` shows on an output of `scale` whose pixels are `whole`; none if nothing.
+/// What `elements`, Smithay's, front to back, show on `output`: back to front, without those that
+/// show nothing.
+fn drawn_on(output: &VirtualOutput, checked: &Checked, elements: &[WindowElement]) -> Vec<Drawn> {
+    let pictured: HashMap<Id, (Placement, BufferSize, &WlSurface)> = checked
+        .tree
+        .surfaces()
+        .zip(checked.surfaces)
+        .map(|((shown, _), surface)| {
+            (
+                Id::from_wayland_resource(surface),
+                (shown.placement, shown.buffer.size, surface),
+            )
+        })
+        .collect();
+    let scale = output.mode.scale().get();
+    elements
+        .iter()
+        .rev()
+        .filter_map(|element| {
+            let surface = pictured.get(element.id());
+            let size = surface.map(|&(_, size, _)| size);
+            let shown = element_shown(element, scale, pixels_of(output), size)?;
+            let opaque = match surface {
+                // Yuna's X11 elements tell no opaque region, which costs GLES a little drawing.
+                Some(&(Placement::X11, _, surface)) => {
+                    let opaque = shown.opacity >= 1.0 && holds_no_alpha(surface);
+                    opaque.then_some(shown.pixels).into_iter().collect()
+                }
+                _ => opaque_on(element, scale),
+            };
+            Some(Drawn {
+                surface: element.id().clone(),
+                shown,
+                opaque,
+            })
+        })
+        .collect()
+}
+
+/// The opaque pixels of `element` on an output of `scale`.
+fn opaque_on(element: &WindowElement, scale: f64) -> Vec<Rectangle<i32, Physical>> {
+    let corner = element.geometry(scale.into()).loc;
+    let regions = element.opaque_regions(scale.into());
+    regions
+        .into_iter()
+        .map(|region| Rectangle::new(region.loc + corner, region.size))
+        .collect()
+}
+
+/// Whether the buffer `surface` holds has a format without alpha.
+fn holds_no_alpha(surface: &WlSurface) -> bool {
+    let alpha = with_renderer_surface_state(surface, |data| {
+        data.buffer().and_then(|buffer| buffer_has_alpha(buffer))
+    });
+    alpha.flatten() == Some(false)
+}
+
+/// What `element` shows on an output of `scale` whose pixels are `whole`, its buffer being of
+/// `size`, if known; none if nothing.
 fn element_shown(
     element: &WindowElement,
     scale: f64,
     whole: Rectangle<i32, Physical>,
+    size: Option<BufferSize>,
 ) -> Option<Shown> {
     let geometry = element.geometry(scale.into());
     let pixels = geometry
@@ -317,9 +546,18 @@ fn element_shown(
         return None;
     }
     let transform = onto_surface(element.transform());
+    let mut source = element.src();
+    if let Some(size) = size.filter(|_| transform.swaps_axes()) {
+        // Smithay's part is the opposite one: turned by half in the buffer, it is the right one.
+        source.loc = (
+            f64::from(size.width) - source.loc.x - source.size.w,
+            f64::from(size.height) - source.loc.y - source.size.h,
+        )
+            .into();
+    }
     Some(Shown {
         pixels,
-        source: source_of(element.src(), transform, geometry, pixels),
+        source: source_of(source, transform, geometry, pixels),
         transform,
         opacity: element.alpha(),
         slack: (0.0, 0.0),
@@ -415,9 +653,9 @@ fn back(transform: Transform, x: f64, y: f64) -> (f64, f64) {
         Transform::Rotate180 => (1.0 - x, 1.0 - y),
         Transform::Rotate270 => (y, 1.0 - x),
         Transform::Flipped => (1.0 - x, y),
-        Transform::Flipped90 => (1.0 - y, 1.0 - x),
+        Transform::Flipped90 => (y, x),
         Transform::Flipped180 => (x, 1.0 - y),
-        Transform::Flipped270 => (y, x),
+        Transform::Flipped270 => (1.0 - y, 1.0 - x),
     }
 }
 
@@ -485,6 +723,9 @@ mod tests {
         assert_eq!(corner(Transform::Rotate180), (50.0, 20.0));
         assert_eq!(corner(Transform::Rotate270), (0.0, 20.0));
         assert_eq!(corner(Transform::Flipped), (50.0, 0.0));
+        // Flipped, then turned: its top-left corner stays where it was.
+        assert_eq!(corner(Transform::Flipped90), (0.0, 0.0));
         assert_eq!(corner(Transform::Flipped180), (0.0, 20.0));
+        assert_eq!(corner(Transform::Flipped270), (50.0, 20.0));
     }
 }

@@ -13,9 +13,9 @@ use yuna_scene::{
     Batch, Colour, Effects, Filter, NodeId, NodeState, Owner, Refusal, Scene, ViewConfig, ViewId,
     ViewRefusal, ZOrder,
 };
-use yuna_types::{BufferRect, Point, Rect, Scale, Size, SurfaceId, Transform};
+use yuna_types::{Point, Rect, Scale, Size, SurfaceId, Transform};
 
-use super::picture::{GroupKey, Picture, Place, ShownSurface};
+use super::picture::{GroupKey, Picture, Place, ShownSurface, whole_of};
 
 /// An output's pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,6 +133,16 @@ impl OutputTree {
     pub(super) fn surfaces(&self) -> impl Iterator<Item = (&ShownSurface, NodeId)> {
         let nodes = self.built.iter().flat_map(|built| &built.surfaces);
         self.last.surfaces.iter().zip(nodes.copied())
+    }
+
+    /// Every node of it, once fed.
+    pub(super) fn nodes(&self) -> impl Iterator<Item = NodeId> {
+        self.built.iter().flat_map(|built| {
+            let shown = built.groups.iter().chain(&built.surfaces);
+            [built.root, built.background]
+                .into_iter()
+                .chain(shown.copied())
+        })
     }
 
     /// Whether the last feed created or destroyed nodes, or moved some in the stack.
@@ -400,12 +410,7 @@ fn write_surface(
     if old.generation == surface.generation {
         return;
     }
-    let whole = [BufferRect {
-        x: 0,
-        y: 0,
-        width: surface.buffer.size.width,
-        height: surface.buffer.size.height,
-    }];
+    let whole = [whole_of(surface.buffer.size)];
     let damage = picture
         .damage_since(surface, old.generation)
         .unwrap_or(&whole);

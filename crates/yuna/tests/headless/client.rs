@@ -26,8 +26,8 @@ use std::time::Duration;
 use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_seat, wl_shm,
-    wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_region, wl_registry, wl_seat,
+    wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
@@ -670,6 +670,23 @@ impl Client {
             .set_window_geometry(x, y, w, h);
     }
 
+    /// Says what of the window's surface is opaque, for the next commit, in logical units: one
+    /// rectangle `(x, y, width, height)`, or nothing.
+    pub fn set_opaque_region(&mut self, window: usize, rect: Option<(i32, i32, i32, i32)>) {
+        let qh = self.queue.handle();
+        let compositor = self.state.compositor.as_ref().expect("wl_compositor");
+        let surface = &self.state.windows[window].surface;
+        let region = rect.map(|(x, y, width, height)| {
+            let region = compositor.create_region(&qh, ());
+            region.add(x, y, width, height);
+            region
+        });
+        surface.set_opaque_region(region.as_ref());
+        if let Some(region) = region {
+            region.destroy();
+        }
+    }
+
     /// Asks for fullscreen, or to leave it.
     pub fn set_fullscreen(&mut self, window: usize, fullscreen: bool) {
         let toplevel = &self.state.windows[window].toplevel;
@@ -943,6 +960,7 @@ impl Feedback {
 }
 
 delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
+delegate_noop!(ClientState: ignore wl_region::WlRegion);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(ClientState: ignore wl_subsurface::WlSubsurface);

@@ -4,7 +4,7 @@ use proptest::prelude::*;
 use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::BlendFormat;
 use yuna_scene::{BufferSize, Content, Damage, Latch, NewBuffer, Placement, RenderList, SceneId};
-use yuna_types::{BufferId, ClientId, DeviceRect, FrameId, PixelRect, WindowId};
+use yuna_types::{BufferId, BufferRect, ClientId, DeviceRect, FrameId, PixelRect, WindowId};
 
 use super::*;
 use crate::scene::picture::ShownGroup;

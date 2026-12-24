@@ -15,12 +15,14 @@ Counts, which no load moves, on the high tier's desktop (Ryzen 7 7800X3D, 32 GB,
 rustc 1.100.1), other projects' builds running beside.
 
 - **What the check saw** ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)):
-  every frame of the 624 headless tests and of WLCS's 149, and of 3,600 random sequences of
-  requests beyond the tests' own (`PROPTEST_CASES=450`, each of the four tests twice): no
-  difference left. On the way it found one bug of the scene, a node past the device limit
-  squeezed, and several of the feed.
-- **That it sees faults**: each of four put in the feed by hand, then the headless tests without
-  the random ones, stopped at 280 s:
+  every frame of the 629 headless tests, those that run the `yuna` program apart, and of WLCS's
+  149, and of 800 more random sequences: no difference left. Its first version saw 3,600 random sequences of requests beyond
+  the tests' own (`PROPTEST_CASES=450`, each of the four tests twice). On the way it found one bug
+  of the scene, a node past the device limit squeezed, and several of the feed.
+- **That it sees faults**: each put in the feed by hand, then tests run. The first four against the
+  headless tests without the random ones, stopped at 280 s; the others, which the closing review
+  found the first version blind to, against 85 to 86 of them (`surface_state`, `scale`, `outputs`,
+  `popups`, `x11_menus`, `traces`, `dmabuf`, and the sequences found before):
 
   | Fault | Tests failed |
   |---|---:|
@@ -28,6 +30,17 @@ rustc 1.100.1), other projects' builds running beside.
   | a popup a pixel to the right | 16 |
   | a group's change of opacity not sent | 3 |
   | the groups never restacked | 40 |
+  | a new buffer of the same size not told | 8 |
+  | every buffer under one name | 27 |
+  | every surface told opaque | 42 |
+  | a change of the part shown not sent | 2 |
+  | a change of turn not sent | 1 |
+  | a change of opaque region not sent | 1 |
+  | a quarter turn taken the other way round, for the turn | 3 |
+  | the same, for the part shown | 1 |
+  | an output that went kept in the scene | 1 |
+  | a surface's name kept past its life | 5 |
+  | a buffer's name kept past its life | 4 |
 
 - **What it costs the tests**: with and without the check, side by side on a loaded machine, 342 s
   against 331 s for 619 headless tests. The program, which leaves it off, pays nothing.
@@ -46,6 +59,16 @@ rustc 1.100.1), other projects' builds running beside.
 
   Some 38 fewer an entry. The first build, which cut the source inside `emit`, cost 36 more an
   entry, and the parity script refused it.
+- **Parity** ([ADR-0142](adr/0142-parity-a-pinned-baseline-figures-in-classes-three-verdicts.md))
+  against the baseline `2546881`, at `1c40bb1`: `idle` (10 runs) and `operations` (348 runs) hold,
+  no figure worse, the latch's instructions 0.8 to 2.9 % fewer. The other scenarios are left to
+  CI.
+- **The latch's time was not measured at rest: other programs disturbed every run** (0.3 to 7 cores
+  busy). Over three runs of 2,000 rounds, a moving camera at 1,500 windows took 394.5 to 398.6 µs
+  at the median and 484 to 604 µs at the 99th percentile, past ADR-0133's 417 µs, which it met on
+  2026-12-23 (405 µs). Before and after the change, four runs each side by side, medians of 375.9
+  to 389.8 and 381.6 to 422.2 µs: no difference to be told from the noise. To time again on a
+  quiet machine.
 
 ## M2.7c — Snapshots and previews in the scene (2026-12-24)
 

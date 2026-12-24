@@ -882,11 +882,10 @@ Yuna's code were not traced.
   budget is judged on an empty `TMPDIR` (the owner's choice, 2026-11-21), where the longest of 20
   was 82.6 to 96.0 ms. To look into by a timed run at the owner's go, now that each wake is
   named and each frame recorded (M2.4d); followed by Stage 2a, M2.18a (the programs contained).
-- The parity script has no scenario for popups, X11 windows, captures or subsurfaces, and the held
-  captures take no X11 window: their *filtered* class tests the renderer's bilinear filter, not
-  X11's area filter. Paid before the milestones that rewrite them: subsurfaces at M2.16 (the
-  store, wired), X11 windows and the area filter at M2.8c (the renderer in Yuna), captures at M2.10,
-  popups at M2.13.
+- The parity script has no scenario for popups, X11 windows, captures or subsurfaces; the held
+  captures (`captures_held/`) hold how they look, not what they cost. Paid before the milestones
+  that rewrite them: subsurfaces at M2.16 (the store, wired), X11 windows at M2.8c (the renderer in
+  Yuna), captures at M2.10, popups at M2.13.
 - The parity script's "allocations a frame through Yuna's binary" counts the blocks whose stack,
   within DHAT's 12 frames, passes through Yuna's binary, Mesa's allocations called from Yuna
   included; ADR-0140's target needs the innermost frame outside the allocator. Paid at
@@ -1252,6 +1251,15 @@ feeds it and draws it from M2.8c.
   per client).
 - Reading an output's popups allocates at each frame: Smithay lists them in a vector. Nothing of
   it runs in the program. Paid at M2.9, whose target is no allocation a frame.
+- A buffer its client turned by a quarter, and cut by its window or its viewport, shows its
+  opposite part through GLES: Smithay takes the turn the other way round, for a surface's damage
+  too. The scene is fed the right part, and such a buffer's damage whole. No program is known to
+  turn its buffers here, no output being turned. Paid at M2.9 (Vulkan the default), where Smithay
+  draws no more; the damage read as given, at M2.16 (the store, wired).
+- The scene cannot be asked for a whole list: a view whose picture did not change gives none, even
+  when the buffer to draw in is new (an output configured there and back between two frames) or
+  lost its content (a drawing that failed). GLES draws whole there. Nothing draws from the scene
+  yet. Paid at M2.8c (the renderer in Yuna).
 - The scene is fed no colour description: every surface is taken as sRGB, as GLES draws it. Paid
   at Stage 5.
 - The scene trusts the core with the lock: a client's node the core puts under a group marked

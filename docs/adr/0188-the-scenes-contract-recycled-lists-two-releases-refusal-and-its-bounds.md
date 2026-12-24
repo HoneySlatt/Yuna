@@ -1,6 +1,6 @@
 # 0188. The scene's contract: recycled lists, two releases, refusal, and its bounds
 
-- Status: Accepted
+- Status: Accepted; superseded in part by 0205 (what a refused batch rebuilds)
 - Date: 2026-12-14
 
 ## Context

@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use yuna_scene::{NewBuffer, Owner, Placement};
+use yuna_scene::{BufferSize, NewBuffer, Owner, Placement};
 use yuna_types::{
     BufferRect, BufferSourceRect, Point, Rect, Scale, Size, SurfaceId, Transform, WindowId,
 };
@@ -95,6 +95,16 @@ impl Picture {
         generation: u64,
     ) -> Option<&[BufferRect]> {
         (surface.damaged_since == generation).then(|| &self.damage[surface.damage.clone()])
+    }
+}
+
+/// The whole of a buffer of `size`.
+pub(super) fn whole_of(size: BufferSize) -> BufferRect {
+    BufferRect {
+        x: 0,
+        y: 0,
+        width: size.width,
+        height: size.height,
     }
 }
 

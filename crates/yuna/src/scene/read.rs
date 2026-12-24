@@ -25,7 +25,9 @@ use yuna_types::{
     BufferId, BufferRect, BufferSourceRect, ClientId, Point, Rect, Size, SurfaceId, Transform,
 };
 
-use super::picture::{Bounds, GroupKey, Picture, Place, ShownGroup, ShownSurface, popup_place};
+use super::picture::{
+    Bounds, GroupKey, Picture, Place, ShownGroup, ShownSurface, popup_place, whole_of,
+};
 use crate::output::VirtualOutput;
 use crate::render;
 use crate::state::{State, client_number};
@@ -74,6 +76,15 @@ struct ReadContent {
 }
 
 impl Reader {
+    /// Whether every surface and buffer it names still exists, `is_alive` telling whether an object
+    /// does: a name kept past its object's life would be kept for ever.
+    pub(super) fn names_only_live(&self, is_alive: impl Fn(&ObjectId) -> bool) -> bool {
+        self.surfaces
+            .keys()
+            .chain(self.buffers.keys())
+            .all(is_alive)
+    }
+
     pub(super) fn surface_destroyed(&mut self, surface: &WlSurface) {
         self.surfaces.remove(&surface.id());
     }
@@ -261,9 +272,11 @@ impl Reader {
         let view = data.view()?;
         let content = self.read_content(surface, &data, picture)?;
         let size = content.buffer.new.size;
+        // The way back from the surface to the buffer. Smithay's own elements take a quarter turn
+        // the other way round, and show another part of the buffer (`check.rs`).
         let source = view.src.to_buffer(
             f64::from(data.buffer_scale()),
-            data.buffer_transform(),
+            data.buffer_transform().invert(),
             &data.buffer_size()?.to_f64(),
         );
         let opaque = picture.opaque.len();
@@ -384,12 +397,18 @@ impl Reader {
         if same_buffer.is_none() || seen != Some(now) {
             read.generation += 1;
             let size = buffer.new.size;
-            let changed = data.damage_since(seen);
-            picture.damage.extend(
-                changed
-                    .into_iter()
-                    .filter_map(|rect| changed_in(rect, size)),
-            );
+            if onto_surface(data.buffer_transform()).swaps_axes() {
+                // Smithay turns the damage a client gives on its surface the wrong way round, and
+                // mixes it with what it gives on its buffer: where it lies is not known.
+                picture.damage.push(whole_of(size));
+            } else {
+                let changed = data.damage_since(seen);
+                picture.damage.extend(
+                    changed
+                        .into_iter()
+                        .filter_map(|rect| changed_in(rect, size)),
+                );
+            }
             read.content = Some((object, buffer, now));
         }
         Some(ReadContent {
@@ -548,4 +567,41 @@ fn changed_in(rect: Rectangle<i32, Buffer>, size: BufferSize) -> Option<BufferRe
         width,
         height,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `wl_surface.set_buffer_transform` names the turn a client gave its content. Put back on its
+    /// surface, each corner of the content is where it was.
+    #[test]
+    fn a_buffer_turned_by_its_client_is_turned_back() {
+        // The turns as `yuna_scene`'s documentation gives them, on coordinates from 0 to 1.
+        let turn = |transform: Transform, (a, b): (i32, i32)| match transform {
+            Transform::Normal => (a, b),
+            Transform::Rotate90 => (b, 1 - a),
+            Transform::Rotate180 => (1 - a, 1 - b),
+            Transform::Rotate270 => (1 - b, a),
+            Transform::Flipped => (1 - a, b),
+            Transform::Flipped90 => (b, a),
+            Transform::Flipped180 => (a, 1 - b),
+            Transform::Flipped270 => (1 - b, 1 - a),
+        };
+        for (client, same) in [
+            (ClientTransform::Normal, Transform::Normal),
+            (ClientTransform::_90, Transform::Rotate90),
+            (ClientTransform::_180, Transform::Rotate180),
+            (ClientTransform::_270, Transform::Rotate270),
+            (ClientTransform::Flipped, Transform::Flipped),
+            (ClientTransform::Flipped90, Transform::Flipped90),
+            (ClientTransform::Flipped180, Transform::Flipped180),
+            (ClientTransform::Flipped270, Transform::Flipped270),
+        ] {
+            for corner in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let in_buffer = turn(same, corner);
+                assert_eq!(turn(onto_surface(client), in_buffer), corner, "{client:?}");
+            }
+        }
+    }
 }

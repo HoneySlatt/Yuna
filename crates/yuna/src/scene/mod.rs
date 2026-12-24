@@ -26,7 +26,7 @@ use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget};
 use yuna_motion::Drawn;
-use yuna_scene::{Batch, Effects, Inert, Latch, Scene, SceneId};
+use yuna_scene::{Batch, Effects, Inert, Latch, NodeState, Scene, SceneId};
 use yuna_types::OutputId;
 
 use crate::Error;
@@ -35,7 +35,7 @@ use crate::render::{self, WindowElement};
 use crate::state::State;
 use crate::xwayland::ShownMenus;
 
-use check::FrameCheck;
+use check::{Checked, FrameCheck};
 use read::Reader;
 use tree::{Fed, OutputTree, Shape};
 
@@ -128,20 +128,38 @@ impl SceneFeed {
             id.0
         );
         self.log_past_bounds(state);
+        assert!(
+            self.reader
+                .names_only_live(|object| state.display_handle.object_info(object.clone()).is_ok()),
+            "a surface or a buffer kept its name past its life"
+        );
         let Some(tree) = self.trees.get(&id) else {
             return;
         };
+        assert!(
+            self.trees
+                .keys()
+                .all(|id| state.outputs.iter().any(|output| output.id == *id))
+                && self.scene.view_count() == self.trees.len(),
+            "an output that went kept its place in the scene"
+        );
         let latch = tree
             .view()
             .and_then(|view| self.scene.latch(view, frame, &mut self.effects).ok());
         let Some(latch) = latch else {
             panic!("output {} has no view in the scene", id.0);
         };
-        let output = &mut state.outputs[index];
+        let checked = Checked {
+            tree,
+            surfaces: &self.surfaces,
+            past_bounds: tree
+                .nodes()
+                .any(|node| self.scene.node_state(node) == NodeState::Inert),
+        };
         self.check.check(
             &mut state.renderer,
-            output,
-            (tree, &self.surfaces),
+            &mut state.outputs[index],
+            &checked,
             &latch,
             elements,
             drawing,

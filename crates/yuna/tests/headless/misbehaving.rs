@@ -741,3 +741,28 @@ fn a_toplevel_on_a_destroyed_surface_is_ignored() {
     drop(client);
     the_others_go_on(&mut compositor, start, &mut sentinel);
 }
+
+/// A client's window holds more subsurfaces than the scene keeps nodes for one client (4,096):
+/// those past it are not drawn from the scene, and the others go on, before it leaves and after.
+#[test]
+fn more_subsurfaces_than_the_scene_keeps_take_nothing_down() {
+    let mut compositor = manual_compositor();
+    let start = compositor.now();
+    let mut sentinel = sentinel(&mut compositor, start);
+    let mut client = Client::connect(&mut compositor);
+    let w = open_and_commit(&mut compositor, &mut client, BLUE);
+    for index in 0..4_200 {
+        client.add_subsurface_at(w, (index % 1_000, 10));
+        if index % 500 == 0 {
+            client.roundtrip(&mut compositor);
+        }
+    }
+    client.commit(w);
+    client.roundtrip(&mut compositor);
+    advance_to(&mut compositor, &mut client, boundary(start, 3));
+    // The last subsurface, green, at logical (199, 10) of a window at pixel 1932.
+    assert_eq!(pixel(&mut compositor, 2240, 45), GREEN_PIXEL);
+
+    drop(client);
+    the_others_go_on(&mut compositor, start, &mut sentinel);
+}

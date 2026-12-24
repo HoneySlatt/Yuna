@@ -208,7 +208,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0185](0185-the-dispatch-answers-what-a-command-made.md) | The dispatch answers what a command made | Accepted; supersedes in part 0146 |
 | [0186](0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md) | `yuna-colour` made at M2.7a: image descriptions and the final steps' shape | Accepted |
 | [0187](0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md) | Coordinate spaces: a window's corner snapped once, the scale in 120ths | Accepted; supersedes in part 0157 |
-| [0188](0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md) | The scene's contract: recycled lists, two releases, refusal, and its bounds | Accepted |
+| [0188](0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md) | The scene's contract: recycled lists, two releases, refusal, and its bounds | Accepted; superseded in part by 0205 |
 | [0189](0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md) | The latch measured: ordered groups, counts at each push, timed on the owner's go | Accepted; superseded in part by 0194 |
 | [0190](0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md) | Accessibility: a session bus beside each seat's, Chromium woken, nothing awake at rest | Accepted; supersedes 0094; superseded in part by 0196 |
 | [0191](0191-accessibilitys-rectangles-units-found-from-the-window-node-right-or-null.md) | Accessibility's rectangles: units found from the window node, right or null | Superseded by 0195 |
@@ -225,4 +225,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0202](0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md) | Snapshots and previews as built: a frozen copy walked as its window, Yuna's own bounds | Accepted |
 | [0203](0203-the-vulkan-binding-ash.md) | The Vulkan binding: `ash` | Accepted |
 | [0204](0204-the-shaders-in-glsl-compiled-by-glslang.md) | The shaders in GLSL, compiled by glslang | Accepted |
-| [0205](0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md) | The scene fed from each frame, and checked against Smithay's | Accepted; supersedes in part 0193 |
+| [0205](0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md) | The scene fed from each frame, and checked against Smithay's | Accepted; supersedes in part 0188 and 0193 |
