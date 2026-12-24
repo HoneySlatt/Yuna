@@ -106,6 +106,11 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
   *Done when* the headless tests pass on both renderers and an agent's script finds RADV and
   lavapipe alike.
+- **M2.8d Late frames at 240 Hz**, asked by SlimeEngine ([needs](client-needs.md)), before its new
+  machine is calibrated. *Done when* measures say whether Yuna, the client, lavapipe or the
+  runner is late, Weston and Yuna run on the same code and machine, and the fault is fixed if it is
+  Yuna's, told to the owner if not. Then, without a date: data control on agents' seats, before
+  SlimeEngine's M6d.8; the client's own frame in a test.
 - **M2.9 Vulkan the default.** GLES, EGL and their globals removed. *Done when* the processor
   tier meets its budget, Yuna's own code allocates nothing a frame, and the start budget holds.
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and
