@@ -376,6 +376,9 @@ fn a_surface_cut_at_the_device_limit_is_not_squeezed() {
         (Transform::Rotate180, source(4.0, 0.0, 4.0, 8.0)),
         (Transform::Rotate270, source(0.0, 4.0, 8.0, 4.0)),
         (Transform::Flipped, source(4.0, 0.0, 4.0, 8.0)),
+        (Transform::Flipped90, source(0.0, 0.0, 8.0, 4.0)),
+        (Transform::Flipped180, source(0.0, 0.0, 4.0, 8.0)),
+        (Transform::Flipped270, source(0.0, 4.0, 8.0, 4.0)),
     ]
     .into_iter()
     .enumerate()

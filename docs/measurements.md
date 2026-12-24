@@ -16,9 +16,15 @@ rustc 1.100.1), other projects' builds running beside.
 
 - **What the check saw** ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)):
   every frame of the 629 headless tests, those that run the `yuna` program apart, and of WLCS's
-  149, and of 800 more random sequences: no difference left. Its first version saw 3,600 random sequences of requests beyond
-  the tests' own (`PROPTEST_CASES=450`, each of the four tests twice). On the way it found one bug
-  of the scene, a node past the device limit squeezed, and several of the feed.
+  149, and of 800 more random sequences of requests (`PROPTEST_CASES=200`): no difference left.
+  Its first version saw 3,600 more. On the way it found one bug of the scene, a node past the
+  device limit squeezed, and several of the feed. By hand, with the check turned on in the `yuna`
+  program: the 81 tests of `applications`, `consumers` and `mcp`, and the accessibility job's six
+  stories of Chromium, on Wayland and X11, and egui, all pass.
+- **The cut at the device limit**: over 60,000 random nodes, 40,830 of them cut, through each turn
+  of the buffer and of the view, snapshots and previews, at four scales, each pixel sampled shows
+  what the whole node would, no region is told opaque wrongly, and every changed pixel is in the
+  damage (the closing review's own test, not kept: 22 s).
 - **That it sees faults**: each put in the feed by hand, then tests run. The first four against the
   headless tests without the random ones, stopped at 280 s; the others, which the closing review
   found the first version blind to, against 85 to 86 of them (`surface_state`, `scale`, `outputs`,

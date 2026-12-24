@@ -4,7 +4,9 @@ use proptest::prelude::*;
 use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::BlendFormat;
 use yuna_scene::{BufferSize, Content, Damage, Latch, NewBuffer, Placement, RenderList, SceneId};
-use yuna_types::{BufferId, BufferRect, ClientId, DeviceRect, FrameId, PixelRect, WindowId};
+use yuna_types::{
+    BufferId, BufferRect, BufferSourceRect, ClientId, DeviceRect, FrameId, PixelRect, WindowId,
+};
 
 use super::*;
 use crate::scene::picture::ShownGroup;
@@ -30,6 +32,7 @@ struct Fixture {
 struct Window {
     number: u64,
     at: (u32, u32),
+    opacity: f32,
     surfaces: Vec<Surface>,
 }
 
@@ -39,17 +42,30 @@ struct Surface {
     number: u64,
     at: (u32, u32),
     generation: u64,
+    /// Which of [`LOOKS`] it has.
+    look: usize,
 }
+
+/// How a surface is shown: its buffer's turn, the side of the square of it shown, and whether it is
+/// opaque.
+const LOOKS: [(Transform, Option<f64>, bool); 4] = [
+    (Transform::Normal, None, false),
+    (Transform::Normal, Some(5.0), true),
+    (Transform::Flipped90, None, true),
+    (Transform::Rotate90, Some(5.0), false),
+];
 
 fn window(number: u64, at: (u32, u32)) -> Window {
     let surface = Surface {
         number: number * 10,
         at: (0, 0),
         generation: 1,
+        look: 0,
     };
     Window {
         number,
         at,
+        opacity: 1.0,
         surfaces: vec![surface],
     }
 }
@@ -69,6 +85,11 @@ fn write(picture: &mut Picture, windows: &[Window]) {
         let start = picture.surfaces.len();
         for surface in &window.surfaces {
             let damage = picture.damage.len();
+            let opaque = picture.opaque.len();
+            let (transform, part, is_opaque) = LOOKS[surface.look];
+            if is_opaque {
+                picture.opaque.push(Rect::new(0.0, 0.0, 10.0, 10.0));
+            }
             // The pixel changed says which generation changed it.
             picture.damage.push(BufferRect {
                 x: u32::try_from(surface.generation % 10).expect("a digit"),
@@ -80,9 +101,14 @@ fn write(picture: &mut Picture, windows: &[Window]) {
                 id: SurfaceId(surface.number),
                 place: place(surface.at, 10.0),
                 placement: Placement::Edges,
-                source: None,
-                transform: Transform::Normal,
-                opaque: 0..0,
+                source: part.map(|side| BufferSourceRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: side,
+                    h: side,
+                }),
+                transform,
+                opaque: opaque..picture.opaque.len(),
                 buffer: NewBuffer {
                     // Two contents in a row lie in the same buffer, then in another.
                     id: BufferId(surface.number * 1000 + surface.generation / 2),
@@ -101,7 +127,7 @@ fn write(picture: &mut Picture, windows: &[Window]) {
             key: GroupKey::Window(WindowId(window.number)),
             owner: CLIENT,
             place: place(window.at, 40.0),
-            opacity: 1.0,
+            opacity: window.opacity,
             surfaces: start..picture.surfaces.len(),
         });
     }
@@ -154,9 +180,10 @@ impl Fixture {
         Some(damage)
     }
 
-    /// What a list shows of `windows` once fed: each entry's place and content, back to front.
+    /// What a list shows of `windows` once fed: each entry's place, content, turn, opacity and
+    /// whether it is opaque, back to front.
     /// The view is moved and back, so that it gives a list even where nothing changed.
-    fn drawn(&mut self) -> Vec<(DeviceRect, Content)> {
+    fn drawn(&mut self) -> Vec<(DeviceRect, Content, Transform, f32, bool)> {
         let view = self.tree.view().expect("a view");
         let config = *self.scene.view_config(view).expect("its configuration");
         for width in [SHAPE.width + 1, SHAPE.width] {
@@ -168,7 +195,15 @@ impl Fixture {
         let drawn = list
             .entries()
             .iter()
-            .map(|entry| (entry.destination, entry.content))
+            .map(|entry| {
+                (
+                    entry.destination,
+                    entry.content,
+                    entry.transform,
+                    entry.opacity,
+                    entry.opaque,
+                )
+            })
             .collect();
         self.scene.return_list(list, &mut self.effects);
         drawn
@@ -237,6 +272,7 @@ fn a_surface_in_another_group_gets_a_new_node() {
         number: 99,
         at: (20, 20),
         generation: 1,
+        look: 0,
     };
     windows[0].surfaces.push(moved);
     fixture.show(&windows);
@@ -345,27 +381,34 @@ fn an_output_removed_leaves_nothing_in_the_scene() {
     assert_eq!(scene.view_count(), 0);
 }
 
-/// Windows in any order, each with any of its three surfaces in any order.
+/// Windows in any order, each at any opacity with any of its three surfaces in any order, each
+/// with any look.
 fn any_windows() -> impl Strategy<Value = Vec<Window>> {
     let surfaces = Just(vec![0_u64, 1, 2]).prop_shuffle();
     let window = (surfaces, 1..=3_usize, (0..200_u32, 0..100_u32), 0..20_u32);
+    let looks = (proptest::array::uniform3(0..LOOKS.len()), 1..=2_u8);
+    let window = (window, looks);
     let order = Just((1..=6_u64).collect::<Vec<_>>()).prop_shuffle();
     (order, proptest::collection::vec(window, 0..=6)).prop_map(|(order, windows)| {
         order
             .into_iter()
             .zip(windows)
-            .map(|(number, (surfaces, count, at, offset))| Window {
-                number,
-                at,
-                surfaces: surfaces[..count]
-                    .iter()
-                    .map(|&surface| Surface {
-                        number: number * 10 + surface,
-                        at: (offset, 5 * u32::try_from(surface).expect("a digit")),
-                        generation: 1,
-                    })
-                    .collect(),
-            })
+            .map(
+                |(number, ((surfaces, count, at, offset), (looks, opacity)))| Window {
+                    number,
+                    at,
+                    opacity: f32::from(opacity) / 2.0,
+                    surfaces: surfaces[..count]
+                        .iter()
+                        .map(|&surface| Surface {
+                            number: number * 10 + surface,
+                            at: (offset, 5 * u32::try_from(surface).expect("a digit")),
+                            generation: 1,
+                            look: looks[usize::try_from(surface).expect("a digit")],
+                        })
+                        .collect(),
+                },
+            )
             .collect()
     })
 }

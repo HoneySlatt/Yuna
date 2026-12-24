@@ -4,7 +4,7 @@
 //! The GLES path draws every frame; the scene draws nothing yet. With
 //! [`Config::check_scene`](crate::Config::check_scene), which the tests turn on, each output's
 //! refresh also feeds the scene what the output shows, latches it, and checks the render list
-//! against the frame GLES drew. Off, as in the program, none of this exists or costs anything.
+//! against the frame GLES drew. Off, as in the program, no scene is made.
 //!
 //! - `picture.rs`: what one output shows, in plain values;
 //! - `read.rs`: writes that picture from Yuna's state and Smithay's;
@@ -134,7 +134,10 @@ impl SceneFeed {
             "a surface or a buffer kept its name past its life"
         );
         let Some(tree) = self.trees.get(&id) else {
-            return;
+            panic!(
+                "output {} was just fed, and has no place in the scene",
+                id.0
+            );
         };
         assert!(
             self.trees

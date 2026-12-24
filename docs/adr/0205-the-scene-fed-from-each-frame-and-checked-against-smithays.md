@@ -86,15 +86,16 @@ Made at M2.8a, within ADR-0133 and
 
 ## Consequences
 
-- Every test that starts a compositor also tests the scene; so will each new one, through the one
-  configuration the tests share (`checked()`).
+- Every headless test that starts a compositor in its own process also tests the scene, through the
+  one configuration those tests share (`checked()`); a new test starts from it.
 - The check has its exceptions, each named where it is made (`check.rs`). Two frames are not
   checked, nor the damage of the one after: one with a surface farther than 2³⁰ pixels from its
   window, which Smithay places wrongly, and one with a node past the scene's bounds, which the
   scene leaves out. Where a subsurface's edge falls on an exact half pixel left of or above the
   output, Smithay rounds the other way
   ([ADR-0187](0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md)), and
-  the part of its buffer is compared to a pixel.
+  the part of its buffer is compared to a pixel. After a drawing that failed, the pixels are not
+  compared, the buffer holding part of a frame.
 - Smithay shows the wrong part of a buffer its client turned by a quarter, once cut by its window or
   its viewport: it takes the turn the other way round. The scene shows the right one, and the check
   compares it with Smithay's turned by half. GLES draws the wrong part until it goes
@@ -107,8 +108,9 @@ Made at M2.8a, within ADR-0133 and
 
 ## Validation and reconsideration
 
-Evidence: the headless tests and WLCS's pass with the check on; each fault put in the feed by hand made
-tests fail; figures in the [measurements](../measurements.md). Not verified: a GPU
-client's buffers (llvmpipe alone draws in tests), and what a real session of an hour feeds, which
+Evidence: the headless tests and WLCS's pass with the check on, and so did, by hand, those that run
+the `yuna` program with real applications; each fault put in the feed by hand made tests fail;
+figures in the [measurements](../measurements.md). Not verified: a GPU client's buffers (llvmpipe
+alone draws in tests), and what a real session of an hour feeds, which
 M2.8c runs. Proposed again if feeding whole frames costs a frame its budget once the program does
 it.
