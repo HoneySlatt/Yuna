@@ -20,9 +20,10 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -463,8 +464,12 @@ fn kill_minus_one_in_a_namespace_seat_spares_what_is_outside_it() {
     let outside_pidfd = pidfd(outside.id().cast_signed()).expect("its pidfd");
     // Ended here, should the test fail first.
     let _outside = KillOnDrop(vec![outside_pidfd.try_clone().expect("a copy")]);
-    let (write, _read) = output();
-    let started = spawn(&mut seat, "sleep 1000 & kill -9 -1", write.as_fd());
+    // Told to go once its guardian has said that it started: killed before that, the guardian leaves
+    // a start that failed.
+    let (mut go, theirs) = UnixStream::pair().expect("a socket pair");
+    let script = "sleep 1000 & read -r go <&1; kill -9 -1";
+    let started = spawn(&mut seat, script, theirs.as_fd());
+    go.write_all(b"go\n").expect("the program reads");
     // The program's guardian is among those killed: the init says its program ended.
     reports_until(&mut seat, |report| {
         *report
