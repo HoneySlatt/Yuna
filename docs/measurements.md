@@ -11,8 +11,8 @@ measured on one is never compared with a time measured on the other.
 
 ## M2.7c — Snapshots and previews in the scene (2026-12-24)
 
-Counts, which no load moves, on the high tier's desktop (Ryzen 7 7800X3D, 32 GB, Linux 7.3.9,
-rustc 1.100.1).
+Counts, which no load moves, but for the latch's time, on the high tier's desktop (Ryzen 7 7800X3D,
+32 GB, Linux 7.3.9, rustc 1.100.1).
 
 - **The latch's instructions**, a repeat of each case of `crates/yuna-scene/examples/latch.rs`,
   built and counted as M2.7b's below. Before: `3a2f314`; after: M2.7c's code. No scene of the
@@ -36,6 +36,13 @@ rustc 1.100.1).
   through an intersection with its own box.
 - **Parity**, `parity run --scenario operations` against `2546881`: it holds, no figure worse over
   348 runs, the latch's cases, their allocations and the compositor's operations.
+- **The latch's time, disturbed**: `latch --time`, `3a2f314` and M2.7c's code run in turn, 1,500
+  windows, in µs. At the quietest, 1,000 rounds each, the other programs using 0.34 and 0.29 cores:
+  a commit 228.7 → 229.4 at the median, the camera 382.9 → 377.4. Over eight runs each of 500
+  rounds, beside 0.35 to 4.8 cores: a commit 232.6 → 239.6, the camera 389.7 → 390.3, the medians
+  of the runs' medians. The 99th percentile judges nothing here: the camera's, 479 → 456 at the
+  quietest, passes ADR-0133's 417 before the change as after, where the quiet machine of the
+  section below gave 405. That bound is to be timed again on a machine at rest.
 - **An entry drawn through a preview** costs some 420 instructions more than one drawn from its own
   place: 4,161 against 3,739 in the latch alone, over 10 latches of a full list, 16,384 entries,
   whose every surface committed (`crates/yuna-scene/examples/bounds.rs`, `one-preview` and

@@ -766,6 +766,11 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   alone. Opium, built from its own nixpkgs, loads the development shell's Mesa, which holds while
   that Mesa needs no newer glibc than Opium's nixpkgs gives (`tests/opium.rs`). Kept: it is weekly,
   off the push's path.
+- SlimeEngine's windowed lifecycle test, which the SlimeEngine workflow runs in Yuna, compares two
+  readings of the clock taken one after the other: a runner that stalls between them fails it, as on
+  2026-12-24, 117 ms measured where the frame said 17, with a `yuna` whose code had passed the day
+  before. The repair is SlimeEngine's, put to the owner; until then such a failure is read before it
+  is run again.
 
 ## WLCS
 
@@ -850,6 +855,10 @@ Yuna's code were not traced.
 
 ## Tests and examples
 
+- `yuna-bench`'s test `jobs_run_their_batches_at_once` tells that three batches run together by
+  their time, under 2 s where one after another takes 3: on a machine whose processor or disk other
+  builds fill it takes 3 to 11 s, and `scripts/check.sh` fails, as on 2026-12-24. Paid when the WLCS
+  runner's code is next touched, by checking that the three batches overlap rather than their time.
 - A move of the parity baseline whose check fails, or is cancelled, has no repair path: a move is
   never changed or dropped, a second move to the same commit is refused, and a move to another
   commit is checked only against the failed one. Its repair, moving back to the old baseline first
