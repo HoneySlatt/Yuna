@@ -84,6 +84,9 @@ check_tests() {
 # default. Yuna's other tests draw nothing, or with GLES alone (Opium's, tests/opium.rs).
 check_tests_vulkan() {
     step "Yuna's tests, drawn with Vulkan"
+    # The programs that `yuna mcp` starts need it beside Yuna; the step above builds it too, but
+    # this one may run alone, as in CI.
+    cargo build --locked --package yuna-process --bin yuna-init
     YUNA_TEST_RENDERER=vulkan VK_DRIVER_FILES="$YUNA_LAVAPIPE_ICD" \
         VK_LOADER_LAYERS_DISABLE='~implicit~' \
         cargo test --locked --package yuna --test headless --test mcp --test applications \
