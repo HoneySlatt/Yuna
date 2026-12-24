@@ -768,12 +768,13 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   alone. Opium, built from its own nixpkgs, loads the development shell's Mesa, which holds while
   that Mesa needs no newer glibc than Opium's nixpkgs gives (`tests/opium.rs`). Kept: it is weekly,
   off the push's path.
-- SlimeEngine's windowed lifecycle test, which the SlimeEngine workflow runs in Yuna, compares two
-  readings of the clock taken one after the other: a runner that stalls between them fails it, as on
-  2026-12-24, 117 ms measured where the frame said 17, with a `yuna` whose code had passed the day
-  before. It failed again that day with the same two figures, on frame 1: 100 ms too many twice is
-  not a chance stall, and its cause is not known. The repair is SlimeEngine's, put to the owner;
-  until then such a failure is read before it is run again.
+- SlimeEngine's windowed lifecycle test, which the SlimeEngine workflow runs in Yuna, judges by the
+  clock and fails now and then: a frame that says 17 ms where 117 were measured, 100 too many each
+  time, or frames slower than it allows. It did three times on GitHub on 2026-12-24, then passed
+  on the same commit. On the owner's desktop, on two or four of its processors, it failed 4 runs of
+  54 with the `yuna` from before M2.8c and none of 54 with M2.8c's. Where the 100 ms come from is
+  not known. The repair is SlimeEngine's, put to the owner; until then such a failure is read before
+  it is run again.
 
 ## WLCS
 
