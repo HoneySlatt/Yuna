@@ -23,7 +23,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   the budgets' new figures, in place of ADR-0077's. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
 - **M2.7c** and **M2.8a** done on 2026-12-24 (ADR-0202 to ADR-0205); M2.8 split in three.
-  **Next: M2.8b**, on the owner's go.
+  **Next: M2.8a2**, then M2.8b, on the owner's go.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -94,6 +94,11 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)). *Done when*,
   on every headless and WLCS test, the scene draws what Smithay draws and its damage holds every
   pixel that changed.
+- **M2.8a2 Late frames at 240 Hz**, asked by SlimeEngine ([needs](client-needs.md)), before its new
+  machine is calibrated. *Done when* measures say whether Yuna, the client, lavapipe or the
+  runner is late, Weston and Yuna run on the same code and machine, and the fault is fixed if it is
+  Yuna's, told to the owner if not. Then, without a date: data control on agents' seats, before
+  SlimeEngine's M6d.8; the client's own frame in a test.
 - **M2.8b The Vulkan renderer, alone.** `yuna-render`, from render lists, with no compositor:
   blends as
   [ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md) says,
@@ -106,11 +111,6 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
   *Done when* the headless tests pass on both renderers and an agent's script finds RADV and
   lavapipe alike.
-- **M2.8d Late frames at 240 Hz**, asked by SlimeEngine ([needs](client-needs.md)), before its new
-  machine is calibrated. *Done when* measures say whether Yuna, the client, lavapipe or the
-  runner is late, Weston and Yuna run on the same code and machine, and the fault is fixed if it is
-  Yuna's, told to the owner if not. Then, without a date: data control on agents' seats, before
-  SlimeEngine's M6d.8; the client's own frame in a test.
 - **M2.9 Vulkan the default.** GLES, EGL and their globals removed. *Done when* the processor
   tier meets its budget, Yuna's own code allocates nothing a frame, and the start budget holds.
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and
@@ -154,7 +154,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8a, M2.18a to M2.18d done; M2.8b next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8a, M2.18a to M2.18d done; M2.8a2 next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas
