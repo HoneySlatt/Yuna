@@ -59,6 +59,7 @@ fn a_clients_node_past_its_bound_is_inert_undrawn_and_the_rest_applies() {
                 width: 4,
                 height: 4,
             },
+            bytes: 64,
         }),
         1,
         &[],

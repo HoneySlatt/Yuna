@@ -84,13 +84,18 @@ pub struct BufferSize {
     pub height: u32,
 }
 
-/// A buffer a surface shows: its id, named by the core, and its size.
+/// A buffer a surface shows: its id, named by the core, its size and the memory it takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NewBuffer {
     /// The buffer.
     pub id: BufferId,
     /// Its size in pixels, each side at least 1.
     pub size: BufferSize,
+    /// The bytes of memory it takes, at least 1: a dmabuf's planes, or Yuna's own copy of a
+    /// shared-memory buffer. The scene knows no format, so the core gives it; snapshots are bounded
+    /// by it ([`Batch::create_snapshot`]). One buffer has one figure: while the scene uses it, the
+    /// first given holds.
+    pub bytes: u64,
 }
 
 /// The kinds of node a batch creates.
@@ -99,6 +104,10 @@ pub(crate) enum NewKind {
     Group,
     Surface,
     Fill,
+    /// Of this group.
+    Snapshot(NodeId),
+    /// Of this group.
+    Preview(NodeId),
 }
 
 /// One operation of a batch. The scene checks every operation of a batch before it applies any.
@@ -233,7 +242,8 @@ impl Op {
 /// corner radius, no clip, no opaque region and no colour description; a surface with no buffer,
 /// the whole buffer as its source, no transform and placed by its edges; a fill transparent
 /// black; a group neither ordered nor snapping its corner. A group's box bounds what it holds
-/// ([`Scene`](crate::Scene)'s documentation): set its size.
+/// ([`Scene`](crate::Scene)'s documentation): set its size, and a snapshot's or a preview's, which
+/// its window is stretched to.
 #[derive(Debug, Default)]
 pub struct Batch {
     pub(crate) ops: Vec<Op>,
@@ -323,6 +333,58 @@ impl Batch {
     /// Creates a solid fill: a node of one colour. As [`Batch::create_group`].
     pub fn create_fill(&mut self, node: NodeId, parent: Option<NodeId>, z: ZOrder) {
         self.create(node, parent, z, NewKind::Fill);
+    }
+
+    /// Creates a snapshot of `window`, a group: a node that keeps drawing what the group draws at
+    /// this point of the batch, whatever becomes of it: a closed window's last image, the old
+    /// image under a resize's crossfade
+    /// ([ADR-0198](../../../docs/adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md)).
+    /// As [`Batch::create_group`] for `node`, `parent` and `z`.
+    ///
+    /// It freezes every surface and fill below the group, where and how each is drawn, with a use
+    /// of each buffer, held until the snapshot is destroyed or made inert; the group's own size, opacity, clip
+    /// and whether it snaps its corner; and the marks of the group and of those above it, so that
+    /// a capture blanks it as it blanked the window. It freezes no snapshot and no preview below
+    /// the group. It copies them at once: the cost of the group's nodes. A group no output could
+    /// draw, under an inert node or an id past a bound, freezes as nothing.
+    ///
+    /// It draws them stretched from the group's size to its own: set its size, the group's to
+    /// draw it as it was. At the group's place and size, under the same parent, it draws exactly
+    /// what the group drew. It shows nothing while the scene is locked.
+    ///
+    /// It counts against the bounds of the owner of `node`: the window's client for its window, or
+    /// Yuna for what is Yuna's own. Past one it is inert ([`Bound`](crate::Bound)), holding
+    /// nothing, and so is one moved too deep. The scene ends no other: destroy it when its effect
+    /// ends.
+    pub fn create_snapshot(
+        &mut self,
+        node: NodeId,
+        parent: Option<NodeId>,
+        z: ZOrder,
+        window: NodeId,
+    ) {
+        self.create(node, parent, z, NewKind::Snapshot(window));
+    }
+
+    /// Creates a preview of `window`, a group: a node that draws the live group again, stretched
+    /// from its size to the preview's own, as the overview and Alt-Tab show windows
+    /// ([ADR-0198](../../../docs/adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md)).
+    /// As [`Batch::create_group`] for `node`, `parent` and `z`.
+    ///
+    /// It holds no buffer: it draws what the group holds at each latch, its commits and its
+    /// changes with it. It shows the group in the group's own space, as a view rooted at it does:
+    /// the group's size, opacity and clip count, its place does not. It snaps its corner. It draws
+    /// no snapshot and no preview below the group. Marks cover it: a capture that blanks the
+    /// window blanks its preview. It draws nothing once its window is destroyed, while no output
+    /// could draw the window, nor while the scene is locked.
+    pub fn create_preview(
+        &mut self,
+        node: NodeId,
+        parent: Option<NodeId>,
+        z: ZOrder,
+        window: NodeId,
+    ) {
+        self.create(node, parent, z, NewKind::Preview(window));
     }
 
     fn create(&mut self, node: NodeId, parent: Option<NodeId>, z: ZOrder, kind: NewKind) {
@@ -447,7 +509,8 @@ impl Batch {
     /// Sets the buffer a surface shows, or none, as its content of `generation`, which must be
     /// greater than the surface's last. `damage` is what changed since its last content, in buffer
     /// pixels, cut to the buffer; a buffer of another size, or the first after none, changes it
-    /// whole. The scene holds a use of the buffer until it is replaced or its node destroyed.
+    /// whole. The scene holds a use of the buffer until it is replaced or its node destroyed; a
+    /// snapshot made meanwhile holds its own.
     pub fn set_buffer(
         &mut self,
         node: NodeId,

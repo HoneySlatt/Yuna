@@ -13,6 +13,12 @@
 //! - `one-view`: `nodes`, and one view of two frames in flight with two full lists out, 16,384
 //!   entries each, its records and damage rings full;
 //! - `views`: `nodes`, and the 16 views a scene holds, each as `one-view`'s;
+//! - `one-preview`: `one-view`, its view rooted at a preview of the root: every entry of its lists
+//!   is drawn through the preview, and recorded so;
+//! - `windows`: 16 clients of 2,048 nodes each, a group holding surfaces with a buffer, the base
+//!   to subtract from `snapshots`;
+//! - `snapshots`: `windows`, and every node the snapshots may freeze: 32 snapshots of 2,048 nodes
+//!   owned by the clients (65,536 nodes), and as many Yuna's own;
 //! - `desktop`: a usual desktop: 150 windows of a surface and a subsurface on one view.
 
 use std::process::ExitCode;
@@ -26,6 +32,9 @@ use yuna_types::{BufferId, ClientId, FrameId, Point, Rect, Scale, Size, Transfor
 /// The clients that fill the clients' bound, each to its own bound.
 const CLIENTS: u64 = (yuna_scene::CLIENT_NODES / yuna_scene::NODES_PER_CLIENT) as u64;
 
+/// Half the nodes one client may hold.
+const HALF_A_CLIENT: usize = yuna_scene::NODES_PER_CLIENT / 2;
+
 fn main() -> ExitCode {
     let part = std::env::args().nth(1).unwrap_or_default();
     let mut bench = Bench::new();
@@ -34,21 +43,34 @@ fn main() -> ExitCode {
         "nodes" => bench.fill_nodes(),
         "one-view" => {
             bench.fill_nodes();
-            bench.full_views(1);
+            bench.full_views(bench.root, 1);
+        }
+        "one-preview" => {
+            bench.fill_nodes();
+            let preview = bench.preview_of_all();
+            bench.full_views(preview, 1);
+        }
+        "windows" => bench.windows(),
+        "snapshots" => {
+            bench.windows();
+            bench.full_snapshots();
         }
         "views" => {
             bench.fill_nodes();
-            bench.full_views(yuna_scene::VIEWS);
+            bench.full_views(bench.root, yuna_scene::VIEWS);
         }
         "desktop" => bench.desktop(),
         _ => {
-            eprintln!("usage: bounds empty|nodes|one-view|views|desktop");
+            eprintln!(
+                "usage: bounds empty|nodes|one-view|views|one-preview|windows|snapshots|desktop"
+            );
             return ExitCode::from(2);
         }
     }
     println!(
-        "{part}: {} nodes, {} views, {} lists out",
+        "{part}: {} nodes, {} frozen, {} views, {} lists out",
         bench.nodes,
+        bench.scene.client_snapshots().nodes + bench.scene.snapshots_of(Owner::Yuna).nodes,
         bench.views.len(),
         bench.out.len()
     );
@@ -106,6 +128,7 @@ impl Bench {
                 width: 4,
                 height: 4,
             },
+            bytes: 64,
         }
     }
 
@@ -143,16 +166,62 @@ impl Bench {
         self.group_of(Owner::Yuna, yuna_scene::YUNA_NODES - 2, 0);
     }
 
-    /// `count` views of the whole grid, 512 × 640 pixels at scale 1 for 256 columns of 2 units:
+    /// A preview of the root in the root, its size: what draws every surface through one.
+    fn preview_of_all(&mut self) -> NodeId {
+        // Its node is one of Yuna's, all taken: one is given back first.
+        let groups: Vec<NodeId> = self.scene.children(self.root).collect();
+        let own = groups.last().and_then(|&group| {
+            let mut held = self.scene.children(group);
+            held.next()
+        });
+        self.batch.destroy(own.expect("a surface of Yuna's own"));
+        self.apply();
+        let preview = self.scene.new_node_id(Owner::Yuna);
+        let root = self.root;
+        self.batch
+            .create_preview(preview, Some(root), ZOrder::Top, root);
+        self.batch.set_size(preview, Size { w: 1.0e6, h: 1.0e6 });
+        self.apply();
+        preview
+    }
+
+    /// Clients that hold half their nodes each, as many as the snapshots' bound takes twice over.
+    fn windows(&mut self) {
+        let surfaces = HALF_A_CLIENT - 1;
+        for client in 0..CLIENTS {
+            let owner = Owner::Client(ClientId(client + 1));
+            self.group_of(owner, surfaces, client as usize * surfaces);
+        }
+    }
+
+    /// Snapshots of the clients' groups up to the bound on the nodes frozen: the clients', then
+    /// Yuna's own.
+    fn full_snapshots(&mut self) {
+        self.scene.set_snapshot_budget(u64::MAX);
+        let groups: Vec<NodeId> = self.scene.children(self.root).collect();
+        let count = yuna_scene::SNAPSHOT_NODES / HALF_A_CLIENT;
+        for index in 0..2 * count {
+            let client = Owner::Client(ClientId(index as u64 % CLIENTS + 1));
+            let owner = if index < count { client } else { Owner::Yuna };
+            let snapshot = self.scene.new_node_id(owner);
+            let group = groups[index % groups.len()];
+            self.batch
+                .create_snapshot(snapshot, Some(self.root), ZOrder::Top, group);
+            self.apply();
+            assert!(self.effects.inert().is_empty(), "within the bounds");
+        }
+    }
+
+    /// `count` views of the whole grid, drawn from `root`, 512 × 640 pixels at scale 1 for 256 columns of 2 units:
     /// their lists reach their bound of entries. Two frames in flight: every surface commits
     /// before each frame, each view latches past its buffer ages, and keeps its last two lists
     /// out, as a renderer would hold them.
-    fn full_views(&mut self, count: usize) {
+    fn full_views(&mut self, root: NodeId, count: usize) {
         for _ in 0..count {
             let view = self
                 .scene
                 .add_view(ViewConfig {
-                    root: self.root,
+                    root,
                     origin: Point { x: 0.0, y: 0.0 },
                     scale: Scale::ONE,
                     transform: Transform::Normal,
@@ -213,6 +282,7 @@ impl Bench {
     fn surfaces(&self) -> Vec<NodeId> {
         let mut found = Vec::new();
         for group in self.scene.children(self.root).collect::<Vec<_>>() {
+            // A preview holds no node.
             found.extend(self.scene.children(group));
         }
         found

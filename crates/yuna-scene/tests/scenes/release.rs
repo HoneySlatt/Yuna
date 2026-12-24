@@ -3,13 +3,17 @@
 //! out; a view removed with lists out; a GPU reset returning every list at once; an output turned
 //! off; a session paused with lists out, returned once it resumes. A list of another scene ends
 //! no use, even one at the place of a list out or of a removed view's. A property test checks
-//! "exactly once" over random sequences against a plain counting model.
+//! "exactly once" over random sequences against a plain counting model, with snapshots that hold
+//! what the surfaces showed, up to their budget, and a preview, which holds nothing.
 
 use std::collections::{HashMap, HashSet};
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
-use yuna_scene::{BufferSize, Content, Effects, Latch, NewBuffer, NodeId, RenderList, ViewId};
+use yuna_scene::{
+    BufferSize, Content, Effects, Latch, NewBuffer, NodeId, RenderList, SnapshotLoad, ViewId,
+    ZOrder,
+};
 use yuna_types::{BufferId, FrameId, Rect};
 
 use crate::common::{self, Stage, entry_of, give_back, latch, latch_and_return};
@@ -21,6 +25,7 @@ fn buffer(id: u64) -> Option<NewBuffer> {
             width: 4,
             height: 4,
         },
+        bytes: 64,
     })
 }
 
@@ -316,15 +321,40 @@ fn a_list_of_a_removed_view_ends_its_uses_once_and_another_scenes_list_none() {
 
 #[derive(Debug, Clone)]
 enum Step {
-    SetBuffer { surface: u8, buffer: Option<u8> },
-    Hide { surface: u8, hidden: bool },
-    Destroy { surface: u8 },
-    Create { surface: u8 },
-    Latch { view: u8 },
-    Return { pick: u8 },
+    SetBuffer {
+        surface: u8,
+        buffer: Option<u8>,
+    },
+    Hide {
+        surface: u8,
+        hidden: bool,
+    },
+    Destroy {
+        surface: u8,
+    },
+    Create {
+        surface: u8,
+    },
+    Latch {
+        view: u8,
+    },
+    Return {
+        pick: u8,
+    },
     ReturnAll,
-    RemoveView { view: u8 },
-    AddView { view: u8 },
+    /// A snapshot of the window that holds the surfaces, or its end.
+    Freeze {
+        snapshot: u8,
+    },
+    Thaw {
+        snapshot: u8,
+    },
+    RemoveView {
+        view: u8,
+    },
+    AddView {
+        view: u8,
+    },
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -337,6 +367,8 @@ fn step() -> impl Strategy<Value = Step> {
         5 => any::<u8>().prop_map(|view| Step::Latch { view }),
         4 => any::<u8>().prop_map(|pick| Step::Return { pick }),
         1 => Just(Step::ReturnAll),
+        2 => any::<u8>().prop_map(|snapshot| Step::Freeze { snapshot }),
+        2 => any::<u8>().prop_map(|snapshot| Step::Thaw { snapshot }),
         1 => any::<u8>().prop_map(|view| Step::RemoveView { view }),
         1 => any::<u8>().prop_map(|view| Step::AddView { view }),
     ]
@@ -344,11 +376,15 @@ fn step() -> impl Strategy<Value = Step> {
 
 const SURFACES: usize = 4;
 const VIEWS: usize = 2;
+const SNAPSHOTS: usize = 3;
+/// The distinct buffers a client's snapshots may reference: half of the six the runs show.
+const FROZEN_BUFFERS: usize = 3;
 
-/// The plain model: which buffer each surface shows, and the buffers each list out draws, read
-/// from its entries. A buffer's uses are their count.
+/// The plain model: which buffer each surface shows, which each snapshot froze, and the buffers
+/// each list out draws, read from its entries. A buffer's uses are their count.
 struct Model {
     shown: [Option<(NodeId, Option<BufferId>)>; SURFACES],
+    frozen: [Option<(NodeId, Vec<BufferId>)>; SNAPSHOTS],
     out: Vec<(Vec<BufferId>, RenderList)>,
 }
 
@@ -364,7 +400,25 @@ impl Model {
             .iter()
             .map(|(drawn, _)| drawn.iter().filter(|id| **id == buffer).count())
             .sum();
-        (by_tree + by_lists) as u32
+        let by_snapshots = self
+            .frozen
+            .iter()
+            .flatten()
+            .flat_map(|(_, held)| held)
+            .filter(|id| **id == buffer)
+            .count();
+        (by_tree + by_snapshots + by_lists) as u32
+    }
+
+    /// The buffers the surfaces show, one for each.
+    fn showing(&self) -> Vec<BufferId> {
+        self.shown.iter().filter_map(|shown| (*shown)?.1).collect()
+    }
+
+    /// The distinct buffers the snapshots hold, and `more`.
+    fn frozen_with(&self, more: &[BufferId]) -> usize {
+        let held = self.frozen.iter().flatten().flat_map(|(_, held)| held);
+        held.chain(more).collect::<HashSet<_>>().len()
     }
 }
 
@@ -379,8 +433,19 @@ fn each_buffer_is_released_exactly_once_as_a_counting_model_says() {
         .run(&proptest::collection::vec(step(), 1..80), |steps| {
             let mut stage = Stage::new();
             let root = stage.root;
+            // One client owns every snapshot: a quarter of the budget is its share.
+            let share = FROZEN_BUFFERS as u64 * buffer(0).map_or(0, |buffer| buffer.bytes);
+            stage.scene.set_snapshot_budget(4 * share);
+            let place = Rect::new(0.0, 0.0, 20.0, 4.0);
+            let window = stage.group(root, place);
+            let preview = stage.id();
+            let batch = &mut stage.batch;
+            batch.create_preview(preview, Some(root), ZOrder::Top, window);
+            stage.place(preview, Rect::new(0.0, 5.0, 10.0, 2.0));
+            stage.apply();
             let mut model = Model {
                 shown: [None; SURFACES],
+                frozen: [const { None }; SNAPSHOTS],
                 out: Vec::new(),
             };
             let mut views: [Option<ViewId>; VIEWS] = [None; VIEWS];
@@ -436,9 +501,7 @@ fn each_buffer_is_released_exactly_once_as_a_counting_model_says() {
                             continue;
                         }
                         let node = stage.id();
-                        stage
-                            .batch
-                            .create_surface(node, Some(root), yuna_scene::ZOrder::Top);
+                        stage.batch.create_surface(node, Some(window), ZOrder::Top);
                         stage.place(node, Rect::new(index as f64 * 5.0, 0.0, 4.0, 4.0));
                         stage.apply();
                         model.shown[index] = Some((node, None));
@@ -458,14 +521,48 @@ fn each_buffer_is_released_exactly_once_as_a_counting_model_says() {
                                     Content::Fill(_) => None,
                                 })
                                 .collect();
-                            // Every buffer drawn is one a surface shows.
+                            // Every buffer drawn is one a surface shows, or a snapshot holds.
                             for id in &drawn {
-                                prop_assert!(model.shown.iter().any(
-                                    |shown| matches!(shown, Some((_, Some(shown))) if shown == id)
-                                ));
+                                let mut held = model.frozen.iter().flatten();
+                                prop_assert!(
+                                    model.showing().contains(id)
+                                        || held.any(|(_, held)| held.contains(id))
+                                );
                             }
                             model.out.push((drawn, list));
                         }
+                    }
+                    Step::Freeze { snapshot } => {
+                        let index = usize::from(snapshot) % SNAPSHOTS;
+                        if model.frozen[index].is_some() {
+                            continue;
+                        }
+                        let node = stage.id();
+                        let batch = &mut stage.batch;
+                        batch.create_snapshot(node, Some(root), ZOrder::Top, window);
+                        stage.place(node, place);
+                        stage.apply();
+                        effects = std::mem::take(&mut stage.effects);
+                        // Past the client's share, it is inert and holds nothing.
+                        let mut held = model.showing();
+                        let past = model.frozen_with(&held) > FROZEN_BUFFERS;
+                        prop_assert_eq!(effects.inert().len(), usize::from(past));
+                        if past {
+                            held.clear();
+                        }
+                        model.frozen[index] = Some((node, held));
+                        let bytes = stage.scene.client_snapshots().bytes;
+                        let expected = model.frozen_with(&[]) as u64 * share;
+                        prop_assert_eq!(bytes * FROZEN_BUFFERS as u64, expected);
+                    }
+                    Step::Thaw { snapshot } => {
+                        let index = usize::from(snapshot) % SNAPSHOTS;
+                        let Some((node, _)) = model.frozen[index].take() else {
+                            continue;
+                        };
+                        stage.batch.destroy(node);
+                        stage.apply();
+                        effects = std::mem::take(&mut stage.effects);
                     }
                     Step::Return { pick } => {
                         if model.out.is_empty() {
@@ -530,7 +627,7 @@ fn each_buffer_is_released_exactly_once_as_a_counting_model_says() {
                 expected.sort();
                 prop_assert_eq!(released, expected, "after {:?}", step);
             }
-            // At the end, every list returned and every surface destroyed: nothing is in use.
+            // At the end, every list returned and every surface and snapshot destroyed: nothing is in use.
             for (_, list) in model.out.drain(..) {
                 stage.scene.return_list(list, &mut stage.effects);
             }
@@ -539,10 +636,15 @@ fn each_buffer_is_released_exactly_once_as_a_counting_model_says() {
                     stage.batch.destroy(node);
                 }
             }
+            for (node, _) in model.frozen.iter_mut().filter_map(Option::take) {
+                stage.batch.destroy(node);
+            }
             stage.apply();
             for id in &all {
                 prop_assert_eq!(stage.scene.buffer_uses(*id), 0);
             }
+            let nothing = SnapshotLoad::default();
+            prop_assert_eq!(stage.scene.client_snapshots(), nothing);
             Ok(())
         })
         .unwrap();

@@ -22,7 +22,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   GPU's level `high`, its GPU figures at `auto` ranking nothing ([debt](debt.md)); then an ADR with
   the budgets' new figures, in place of ADR-0077's. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
-- **Next: M2.7c**, split from M2.7b (ADR-0198).
+- **M2.7c** done on 2026-12-24 (ADR-0202). **Next: M2.8**, on the owner's go.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -81,9 +81,10 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   split from M2.7c, snapshots' bounds set first
   ([ADR-0198](adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md)).
   *Done when* each of these requirements of ADR-0133 is a test.
-- **M2.7c Snapshots and live previews.** ADR-0198: a snapshot node, its buffers' bytes from the
-  core, its bounds; a node drawing a live subtree again; the latch's records keyed by what each
-  entry draws. *Done when* each bound and each release is a test, a snapshot at its window's
+- **M2.7c Snapshots and live previews.** Done: a snapshot node, its buffers' bytes from the core,
+  its bounds; a node drawing a live subtree again; the latch's records keyed by what each entry
+  draws ([ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)).
+  *Done when* each bound and each release is a test, a snapshot at its window's
   place draws it exactly at 1, 1.25 and 1.5, and the latch's counts are no worse.
 - **M2.8 The Vulkan renderer, behind a switch.** The binding and the shader compiler put to the
   owner first. First, in tests, today's state feeds the scene, its damage covering Smithay's on
@@ -138,7 +139,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.7b, M2.18a to M2.18d done; M2.7c next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.7c, M2.18a to M2.18d done; M2.8 next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

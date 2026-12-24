@@ -259,6 +259,7 @@ fn a_content_generation_that_does_not_grow_is_refused_for_an_inert_surface_too()
             width: 8,
             height: 8,
         },
+        bytes: 256,
     });
     // Accepted and ignored: the buffer is released at once.
     stage.batch.set_buffer(surface, buffer, 5, &[]);
@@ -305,6 +306,7 @@ fn surface_of(stage: &mut Stage, owner: Owner, parent: NodeId, buffer: u64) -> N
                 width: 10,
                 height: 10,
             },
+            bytes: 400,
         }),
         1,
         &[],

@@ -1208,7 +1208,7 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   cut one, squeezed. Only a viewport's destination near 2³¹ units can reach it. Paid at Stage 2a,
   M2.8, by cutting the entry's source with its destination.
 - A latch walks every visible node and compares each entry with its record, so that a change of
-  one window among 1,500 drawn costs about 3.5 million instructions, a moving camera 7.0 million
+  one window among 1,500 drawn costs about 3.5 million instructions, a moving camera 6.9 million
   ([measurements](measurements.md)): a cost in proportion to what is drawn, not to what changed
   ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
   item 4). Skipping a subtree nothing changed needs marks recorded when a batch applies, which
@@ -1221,7 +1221,7 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   Paid at Stage 2b, with direct scanout
   ([ADR-0137](adr/0137-planes-yunas-own-allocator-scanout-and-the-cursor-plane-at-2b.md)).
 - The scene's memory at every bound of ADR-0188 together is about four times its estimates:
-  38 MB for its nodes against 11 MiB, 416 MB with 16 full views against 96 MiB
+  39 MB for its nodes against 11 MiB, 418 MB with 16 full views against 96 MiB
   ([measurements](measurements.md)), a tenth of the lowest tier's 4 GiB, a usual desktop a few
   hundred KB. Kept until a real client nears a bound (ADR-0188's reconsideration); an entry of a
   list, about 640 bytes with what the latch keeps for it, is where it would shrink first.
@@ -1240,6 +1240,23 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
 - A fill's opaque region is trusted even when the fill's colour is translucent: the core gives a
   fill an opaque region only when it is opaque. Kept: the scene trusts every opaque region it is
   given, a surface's as its client sent it.
+- A snapshot copies every node of its window, those outside the window's box included, and a
+  preview walks its window again at each latch, whatever changed. Neither is bounded by what
+  shows, only by the nodes a snapshot may freeze and the entries a list may hold. Kept while the
+  core freezes and previews windows, whose nodes are few; measured again with Stage 6's overview
+  ([ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)).
+- One client can take the whole of the clients' bound of frozen nodes, 65,536, by many snapshots of
+  windows of many nodes: until some end, the other clients' windows close without an effect.
+  ADR-0198 bounds each client's snapshots and their bytes, not their nodes. Kept while no effect
+  uses them; decided at Stage 6, with the effects.
+- A window stretched by its snapshot or its preview may have an inner edge a pixel off its own box's
+  where that edge falls half-way between two pixels: the two are rounded from products taken in
+  another order. Reasoned, never seen; at the window's own size they are the same. Looked at with
+  Stage 6's effects.
+- The scene trusts the core with the snapshots: their buffers' bytes, their owner (a client's
+  window frozen in Yuna's name would escape the client's quarter) and their end. It reports what
+  they hold; the core's use of it, and the soak test that it returns to zero, come with the
+  snapshots' first user, at Stage 6 (ADR-0198).
 
 ## Dependencies
 

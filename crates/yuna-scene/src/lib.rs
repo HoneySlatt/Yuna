@@ -5,7 +5,10 @@
 //! [ADR-0186](../../../docs/adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md)
 //! to [ADR-0189](../../../docs/adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md);
 //! captures and the lock:
-//! [ADR-0199](../../../docs/adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md)).
+//! [ADR-0199](../../../docs/adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md);
+//! snapshots and previews:
+//! [ADR-0198](../../../docs/adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md),
+//! [ADR-0202](../../../docs/adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)).
 //!
 //! This crate is level 1 of the crate map
 //! ([ADR-0159](../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)):
@@ -18,10 +21,12 @@
 //!   caller names each scene of its process ([`SceneId`]).
 //! - [`Batch`]: the operations the core applies as one between two latches
 //!   ([`Scene::apply`]). Ids come from [`Scene::new_node_id`] before a batch creates the nodes.
-//! - Nodes, of three kinds: groups, which hold others back to front, optionally ordered along an
+//! - Nodes, of five kinds: groups, which hold others back to front, optionally ordered along an
 //!   [`Axis`] or snapping their corner to each view's pixels (a window's); surfaces, which show a
 //!   client's buffer, placed as a subsurface, a window's root surface or an X11 window's
-//!   ([`Placement`]); and solid fills. Each has a position relative to its parent, a size, an
+//!   ([`Placement`]); solid fills; snapshots, which keep drawing a window as it was
+//!   ([`Batch::create_snapshot`]); and previews, which draw a live window again
+//!   ([`Batch::create_preview`]). Each has a position relative to its parent, a size, an
 //!   opacity and a clip; surfaces and fills also a corner radius, an opaque region and a colour
 //!   description.
 //! - Views ([`Scene::add_view`], [`ViewConfig`]): a root, a mapping to pixels (origin, [`Scale`]
@@ -29,7 +34,8 @@
 //!   [`Filter`] and the view whose image it may copy. [`Scene::configure_view`] changes one in
 //!   place.
 //! - [`Scene::latch`]: a view's frame as a [`RenderList`] of [`Entry`]s, with each entry's damage
-//!   and the view's for each buffer age; [`Scene::return_list`] takes it back.
+//!   and the view's for each buffer age, and which entries are drawn through a snapshot or a
+//!   preview ([`RenderList::throughs`]); [`Scene::return_list`] takes it back.
 //! - [`Effects`]: what a call caused, in a buffer the caller owns: buffers released, nodes made
 //!   inert.
 //!
@@ -88,6 +94,19 @@
 //!   draws the same root through the same mapping, size, final steps and target, and neither
 //!   view's filter left anything out of its last walk. The capture's entries and damage are its
 //!   own either way, its damage counted from its own last list. A view never copies itself.
+//! - **A snapshot at its window's place draws exactly what the window drew** (ADR-0202), at any
+//!   scale and transform: it is a copy of the window's group and all it holds, walked as the live
+//!   tree is. Nothing that becomes of the window changes it. At another size, the window is
+//!   stretched to it, two edges that touched still touching.
+//! - **A preview is its live window**: what the window holds at each latch, its commits and its
+//!   changes, stretched to the preview's size, and nothing once the window is gone. It holds no
+//!   buffer.
+//! - **Both keep to the window's marks and to the lock.** A capture blanks them, whole, where it
+//!   blanks their window, a snapshot's even once the window is gone; neither draws anything while
+//!   the scene is locked. Neither is drawn inside another, so that a preview never draws itself.
+//! - **An entry drawn through one names the window's node**, so that a list may name a node several
+//!   times. The entries drawn through one lie next to each other, one run of the list: together
+//!   they are its image, for an effect that needs one.
 //! - **A view changed in place** ([`Scene::configure_view`]), its configuration checked as a new
 //!   view's. A new scale, transform, size, final steps or target draws its next list whole; a
 //!   new root, origin, filter or view to copy is found by comparison. New frames in flight hold
@@ -121,11 +140,13 @@
 //!   its children plus what it draws. A group keeps its children in chunks of at most 128, so
 //!   that putting one in or taking one out moves a chunk, not every child after it.
 //! - **Release in two steps** (ADR-0188). The scene counts each buffer's uses: one by the tree
-//!   while a surface shows it, one by each entry of a list out. A list returned ends its uses;
-//!   a buffer replaced or a node destroyed ends the tree's. Each buffer is listed released once,
-//!   when its last use ends, at the end of the call: a buffer dropped and taken again within one
-//!   batch is not released. A removed view's lists still release their buffers when returned. A
-//!   list carries its scene's [`SceneId`]: returned to another scene, it ends no use there.
+//!   while a surface shows it, one for each surface a snapshot froze showing it, one by each entry
+//!   of a list out. A list returned ends its uses; a buffer replaced or a node destroyed ends the
+//!   tree's; a snapshot destroyed, or made inert past a bound, ends its own. Each buffer is listed
+//!   released once, when its last use ends, at the end of the call: a buffer dropped and taken
+//!   again within one batch is not released. A removed view's lists still release their buffers
+//!   when returned. A list carries its scene's [`SceneId`]: returned to another scene, it ends no
+//!   use there.
 //! - **No more lists out than frames in flight** (ADR-0188). A view with as many lists out as its
 //!   frames in flight does not latch ([`Latch::Busy`]); its pool holds one list more. Its frames
 //!   in flight lowered while lists are out, every list out stays counted until it returns.
@@ -156,6 +177,16 @@
 //! latch; a list past its bound leaves its bottom entries out; damage past its bound merges; an
 //! opaque or hidden region past its bound keeps its largest rectangles, hiding less, never more.
 //!
+//! Snapshots have bounds of their own (ADR-0198, ADR-0202): how many there are ([`SNAPSHOTS`],
+//! [`SNAPSHOTS_PER_CLIENT`]), the nodes they froze ([`SNAPSHOT_NODES`]), and the bytes of the
+//! buffers they reference, each buffer once, against a budget the core gives
+//! ([`Scene::set_snapshot_budget`], [`snapshot_budget`]), a quarter of it for one client at most
+//! ([`SNAPSHOT_CLIENT_SHARE`]). They are checked when a snapshot is made: past one, it is inert and
+//! holds nothing, and one moved past [`GROUP_DEPTH`] gives up what it held. Yuna's own snapshots
+//! have the same bounds, counted apart from the clients'. [`Scene::client_snapshots`] and
+//! [`Scene::snapshots_of`] tell what is held. The scene ends no other by itself: the core gives
+//! each its end.
+//!
 //! # Its costs
 //!
 //! Counted in instructions by the parity job, on the example `latch` (ADR-0189), whose baseline
@@ -165,40 +196,45 @@
 //!   view shows and compares every entry with its record, about 1,100 instructions an entry, the
 //!   case's batch and the list's return counted: at 1,500 drawn windows, 3,000 entries, each
 //!   window's root surface at an offset, 3.3 to 3.5 million instructions a case whatever changed,
-//!   7.0 million when the camera moves every entry (`docs/measurements.md`). When it gives a list, it copies every entry into it, and
-//!   returning the list ends each entry's use of its buffer. Only a group outside the view, and an
-//!   ordered group's children outside it, are skipped, and, for a capture, what its filter leaves
-//!   out or blanks. Every latch reads its root's ancestors once, at most [`GROUP_DEPTH`], none
-//!   for an output's root; a capture's walk reads each node's marks, an output's none, and the
-//!   lock is read at the root alone.
+//!   6.9 million when the camera moves every entry (`docs/measurements.md`). When it gives a list,
+//!   it copies every entry into it, and returning the list ends each entry's use of its buffer. A
+//!   snapshot and a preview cost what their window's nodes cost, drawn in the view or not, and some
+//!   420 instructions an entry more, for a record found through a map. Only a group outside the
+//!   view, and an ordered group's children outside it, are skipped, and, for a capture, what its
+//!   filter leaves out or blanks. Every latch reads its root's ancestors once, at most
+//!   [`GROUP_DEPTH`], none for an output's root; a capture's walk reads each node's marks, an
+//!   output's none, and the lock is read at the root alone.
 //! - **In proportion to what changed:** the second pass reads the changed entries and the opaque
 //!   pieces in front of them; the region opaque entries hide takes only the pieces that overlap
 //!   some damage behind them, and it is not built once the damage covers the view. Each view's
 //!   damage merges a few rectangles at a time: those whose union is a rectangle are joined before
 //!   the set merges any pair by area. A latch with no batch applied since the last returns at
 //!   once.
-//! - **Applying a batch** costs its operations, but for an ordered group, where putting a child in
-//!   or taking one out reads the chunks' lengths and moves one chunk, and finding a child among
-//!   several at the same place reads them. Two operations read every child of a group: a new
-//!   axis, which stamps each child, and sorts them when it orders the group, and, in an ordered
-//!   group, a child of the greatest length leaving or shrinking when no other has that length,
-//!   which finds the longest again (a strip's one wide column closed or narrowed). A window's
-//!   root surface leaving its group, or no longer marked so, reads the group's children for
-//!   another. Destroying an id handed out past a bound, or moving a node out from under one,
-//!   reads what hangs under it. The check's map of the nodes a batch touched is kept from batch
-//!   to batch, and dropped only when one far larger batch grew it past four times what the last
-//!   batch used: steady batches of any size allocate nothing once warm.
+//! - **Applying a batch** costs its operations, but for a snapshot made, which copies every node of
+//!   its window, those outside the window's box included, and gives them all back when it is
+//!   destroyed; and for an ordered group, where putting a child in or taking one out reads the
+//!   chunks' lengths and moves one chunk, and finding a child among several at the same place reads
+//!   them. Two operations read every child of a group: a new axis, which stamps each child, and
+//!   sorts them when it orders the group, and, in an ordered group, a child of the greatest length
+//!   leaving or shrinking when no other has that length, which finds the longest again (a strip's
+//!   one wide column closed or narrowed). A window's root surface leaving its group, or no longer
+//!   marked so, reads the group's children for another. Destroying an id handed out past a bound,
+//!   or moving a node out from under one, reads what hangs under it. The check's map of the nodes a
+//!   batch touched is kept from batch to batch, and dropped only when one far larger batch grew it
+//!   past four times what the last batch used: steady batches of any size allocate nothing once
+//!   warm.
 //!
 //! # Its failure behaviour
 //!
 //! Bad input never panics: a finite value of any size is placed without overflow. A batch with an
 //! invalid operation is refused whole: an unknown, stale or uncreated node, a cycle, a child under
-//! a node that is not a group, an operation for another kind of node, a value not finite, negative
-//! or out of range, a content generation that does not grow, a client's node marked shown while
-//! locked; nothing of it applies, its lock included. A latch or a call on an unknown view
-//! returns [`UnknownView`]; a view with a bad configuration is refused ([`ViewRefusal`]), and a
-//! view configured badly, or not there, is left as it was. A view that names a removed view to
-//! copy draws itself. A list of another scene is dropped and ends no use.
+//! a node that is not a group, a snapshot or a preview of such a node, an operation for another
+//! kind of node, a value not finite, negative or out of range, a buffer of no bytes, a content
+//! generation that does not grow, a client's node marked shown while locked; nothing of it applies,
+//! its lock included. A latch or a call on an unknown view returns [`UnknownView`]; a view with a
+//! bad configuration is refused ([`ViewRefusal`]), and a view configured badly, or not there, is
+//! left as it was. A view that names a removed view to copy draws itself. A list of another scene
+//! is dropped and ends no use.
 //!
 //! # What it never does
 //!
@@ -234,6 +270,7 @@ mod nodes;
 mod refusal;
 mod region;
 mod scene;
+mod snapshots;
 mod tables;
 #[cfg(test)]
 mod tests;
@@ -243,13 +280,15 @@ mod view;
 pub use batch::{Axis, Batch, BufferSize, Colour, NewBuffer, Placement, ZOrder};
 pub use bounds::{
     BUFFER_AGES, CLIENT_NODES, DAMAGE_RECTS, DESCRIPTIONS, ENTRIES_PER_LIST, FRAMES_IN_FLIGHT,
-    GROUP_DEPTH, HIDDEN_RECTS, LISTS_PER_VIEW, NODES_PER_CLIENT, OPAQUE_RECTS, UPLOAD_HISTORY,
-    VIEWS, YUNA_NODES,
+    GROUP_DEPTH, HIDDEN_RECTS, LISTS_PER_VIEW, NODES_PER_CLIENT, OPAQUE_RECTS,
+    SNAPSHOT_CLIENT_SHARE, SNAPSHOT_NODES, SNAPSHOT_SCREENS, SNAPSHOTS, SNAPSHOTS_PER_CLIENT,
+    UPLOAD_HISTORY, VIEWS, YUNA_NODES, snapshot_budget,
 };
 pub use effects::Effects;
 pub use ids::{DescriptionIndex, NodeId, Owner, SceneId, ViewId};
 pub use latch::Latch;
-pub use list::{Content, Damage, Entry, RenderList, Upload};
+pub use list::{Content, Damage, Entry, RenderList, Through, ThroughRun, Upload};
 pub use refusal::{Bound, Inert, NodeState, Refusal, UnknownView, ViewRefusal};
 pub use scene::Scene;
+pub use snapshots::SnapshotLoad;
 pub use view::{Filter, ViewConfig};

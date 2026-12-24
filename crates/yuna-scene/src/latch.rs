@@ -20,18 +20,26 @@
 //! cursor out or draws a node never captured as a blank, an opaque black fill, and walks nothing
 //! below it.
 //!
+//! A snapshot and a preview stand for the group of the window they draw: the walk goes on into
+//! that group from their place, by the same code, `THROUGH` saying so. A preview's nodes are the
+//! store's; a snapshot's its own frozen copies. What is drawn through them is stretched, and
+//! recorded by the snapshot or preview and the node together, since a view may draw a window
+//! several times. The walk goes through one at a time: it draws neither inside another.
+//!
 //! The walk costs every node the view shows whatever changed, about 1,100 instructions an entry
 //! counted with its case's batch and the list's return (the crate's documentation, *Its costs*);
 //! the second pass costs the changed entries and the opaque pieces in front of them.
 
 use std::ops::Range;
 
+use rustc_hash::FxHashMap;
 use yuna_types::{BufferRect, BufferSourceRect, FrameId, Point, Transform};
 
-use crate::list::{Content, Entry, RenderList};
-use crate::nodes::{Group, Kind, Marks, Node, NodeStore, changed_since};
+use crate::list::{Content, Entry, RenderList, Through, ThroughRun};
+use crate::nodes::{Drawing, Group, Kind, Marks, Node, NodeStore, changed_since};
 use crate::region::{Coalescer, DamageSet, Edges, Hidden, bounding_all, subtract_all};
 use crate::scene::ViewSlot;
+use crate::snapshots::FrozenNode;
 use crate::tables::{Buffers, Descriptions};
 use crate::transform::{apply_to_box, compose, inverse, map_rect};
 use crate::view::{NO_RECORD, Record, View, ViewConfig};
@@ -146,9 +154,10 @@ struct Frame {
     /// The device pixel, before the view's transform, of the nearest corner snapped above: a
     /// window's root surface's, a window's, or the view's origin.
     anchor: (i64, i64),
-    /// The node's origin relative to that corner, in logical units, summed down from it.
+    /// The node's origin relative to that corner, in logical units, summed down from it: through a
+    /// snapshot or a preview, in its window's units.
     rel: (f64, f64),
-    /// The node's origin in logical units, summed down from the root.
+    /// The node's origin in the view's logical units, summed down from the root.
     abs: (f64, f64),
     /// What it may draw: its box cut by every box and clip above, and by the view.
     clip: Edges,
@@ -310,8 +319,11 @@ impl Scene {
             spare: &mut scratch.spare,
             records: &view.records,
             record_of: &view.record_of,
+            through_records: &view.through_records,
             matched: &mut view.matched,
             next: &mut view.next_records,
+            through: None,
+            radius_scale: scale.get(),
             full: false,
             filtered,
             marks_above,
@@ -351,7 +363,12 @@ impl Scene {
 
         scratch.damage.reset(pixels);
         hide_and_gather(scratch, &mut view.next_records);
-        retire_records(view, &mut scratch.coalescer, &mut scratch.damage);
+        retire_records(
+            view,
+            &list.data.throughs,
+            &mut scratch.coalescer,
+            &mut scratch.damage,
+        );
         scratch.coalescer.flush(&mut scratch.damage);
         view.latched_revision = Some(revision);
         let first = view.lists_since_whole == 0;
@@ -367,6 +384,7 @@ impl Scene {
         list.data
             .entries
             .extend(view.records.iter().rev().map(|record| record.entry.clone()));
+        turn_runs(&mut list.data.throughs, view.records.len());
         for record in &view.records {
             if let Some(slot) = record.entry.buffer_slot {
                 buffers.use_slot(slot);
@@ -378,6 +396,14 @@ impl Scene {
             list.data.copy_of = copy_source(views, id, revision);
         }
         Ok(Latch::List(list))
+    }
+}
+
+/// Turns `runs`, found front to back among `entries` of them, to the list's order, back to front.
+fn turn_runs(runs: &mut [ThroughRun], entries: usize) {
+    runs.reverse();
+    for run in runs {
+        run.entries = entries - run.entries.end..entries - run.entries.start;
     }
 }
 
@@ -416,6 +442,7 @@ fn prepare(
     data.entries.clear();
     data.damage.clear();
     data.uploads.clear();
+    data.throughs.clear();
     data.known_ages = 0;
     data.width = config.width;
     data.height = config.height;
@@ -533,24 +560,60 @@ impl ChangedEntry {
 }
 
 /// Damages the old place of every node the view drew last time and not now, whole, and makes the
-/// record of this walk the view's.
-fn retire_records(view: &mut View, coalescer: &mut Coalescer, damage: &mut DamageSet) {
+/// record of this walk the view's. `throughs` is this walk's, in its order.
+fn retire_records(
+    view: &mut View,
+    throughs: &[ThroughRun],
+    coalescer: &mut Coalescer,
+    damage: &mut DamageSet,
+) {
     for (record, matched) in view.records.iter().zip(&view.matched) {
         if !matched {
             coalescer.push(record.visible(), damage);
+            // A node drawn through a snapshot or a preview may still be drawn itself: the walk's
+            // own record of it is then written below.
             if let Some(at) = view.record_of.get_mut(record.entry.node.slot as usize) {
                 *at = NO_RECORD;
             }
         }
     }
-    for (index, record) in view.next_records.iter().enumerate() {
-        if let Some(at) = view.record_of.get_mut(record.entry.node.slot as usize) {
-            // At most ENTRIES_PER_LIST records.
-            *at = u32::try_from(index).unwrap_or(NO_RECORD);
+    // Told apart once a latch, not at each record: most views draw no snapshot and no preview.
+    if throughs.is_empty() && view.through_records.is_empty() {
+        for (index, record) in view.next_records.iter().enumerate() {
+            if let Some(at) = view.record_of.get_mut(record.entry.node.slot as usize) {
+                // At most ENTRIES_PER_LIST records.
+                *at = u32::try_from(index).unwrap_or(NO_RECORD);
+            }
         }
+    } else {
+        index_through(view, throughs);
     }
     std::mem::swap(&mut view.records, &mut view.next_records);
     view.next_records.clear();
+}
+
+/// The rest of [`retire_records`], for a view that draws, or drew last time, through snapshots or
+/// previews: the records drawn through one are found by it and their node.
+#[cold]
+fn index_through(view: &mut View, throughs: &[ThroughRun]) {
+    view.through_records.clear();
+    let mut runs = throughs.iter().peekable();
+    for (index, record) in view.next_records.iter().enumerate() {
+        while runs.next_if(|run| run.entries.end <= index).is_some() {}
+        let node = record.entry.node;
+        // At most ENTRIES_PER_LIST records.
+        let at = u32::try_from(index).unwrap_or(NO_RECORD);
+        match runs.peek() {
+            Some(run) if run.entries.start <= index => {
+                view.through_records.insert((run.through.node(), node), at);
+            }
+            _ => {
+                if let Some(record_of) = view.record_of.get_mut(node.slot as usize) {
+                    *record_of = at;
+                }
+            }
+        }
+    }
 }
 
 /// Writes into `list` the damage of each age its view knows: the union of the damage of that
@@ -578,7 +641,23 @@ fn write_ages(view: &View, ages: &mut DamageSet, list: &mut RenderList) {
     data.known_ages = known;
 }
 
-/// One walk of a view's tree.
+/// What the walk knows of the snapshot or preview it is drawing through.
+#[derive(Debug, Clone, Copy)]
+struct Passage<'a> {
+    /// A snapshot's nodes; none for a preview, whose nodes are the store's.
+    frozen: Option<&'a [FrozenNode]>,
+    /// The snapshot or preview.
+    node: NodeId,
+    /// How much larger it draws its window, along each axis.
+    stretch: (f64, f64),
+    /// The view's pixels per logical unit of the window, along each axis: the view's scale,
+    /// stretched.
+    scale: (f64, f64),
+}
+
+/// One walk of a view's tree. Its functions take `THROUGH`, whether they draw through a snapshot
+/// or a preview: decided once where the walk enters one, so that the rest of the walk, the usual
+/// one, asks nothing of it.
 struct Walk<'a> {
     nodes: &'a NodeStore,
     buffers: &'a Buffers,
@@ -598,8 +677,13 @@ struct Walk<'a> {
     spare: &'a mut Vec<Edges>,
     records: &'a [Record],
     record_of: &'a [u32],
+    through_records: &'a FxHashMap<(NodeId, NodeId), u32>,
     matched: &'a mut [bool],
     next: &'a mut Vec<Record>,
+    /// The snapshot or preview the walk is drawing through.
+    through: Option<Passage<'a>>,
+    /// Device pixels per logical unit of a corner's radius, where the walk stands.
+    radius_scale: f64,
     /// Whether the list reached `ENTRIES_PER_LIST`: the walk stops.
     full: bool,
     /// The marks the view's filter acts on: none for an output, whose walk then reads no mark.
@@ -615,29 +699,63 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
+    /// The node at `slot`: of the store, or of the snapshot the walk draws through.
+    #[inline(always)]
+    fn node_at<const THROUGH: bool>(&self, slot: u32) -> Option<&'a Node> {
+        if THROUGH && let Some(frozen) = self.through.and_then(|through| through.frozen) {
+            return frozen.get(slot as usize).map(|frozen| &frozen.node);
+        }
+        let nodes = self.nodes;
+        nodes.at(slot)
+    }
+
+    /// The id of the node at `slot`: what its entries name.
+    #[inline(always)]
+    fn id_of<const THROUGH: bool>(&self, slot: u32) -> NodeId {
+        if THROUGH
+            && let Some(frozen) = self
+                .through
+                .and_then(|through| through.frozen?.get(slot as usize))
+        {
+            return frozen.id;
+        }
+        self.nodes.id_at(slot)
+    }
+
+    /// Pixels per logical unit along each axis, where the walk stands.
+    #[inline(always)]
+    fn scales<const THROUGH: bool>(&self) -> (f64, f64) {
+        match self.through {
+            Some(through) if THROUGH => through.scale,
+            _ => (self.scale, self.scale),
+        }
+    }
+
     /// The corner from which a group at `rel` from `anchor` places what it holds when the node at
     /// `root` is its root surface ([`Placement::Root`](crate::Placement::Root)), and where the
     /// group's origin lies from it: the group's corner plus the root surface's position rounded
     /// down, the window's corner less its geometry's offset rounded up. The root surface lands
     /// there, at its own size.
-    fn root_corner(
+    fn root_corner<const THROUGH: bool>(
         &self,
         anchor: (i64, i64),
         rel: (f64, f64),
         root: u32,
     ) -> ((i64, i64), (f64, f64)) {
-        let Some(root) = self.nodes.at(root) else {
+        let Some(root) = self.node_at::<THROUGH>(root) else {
             return (anchor, rel);
         };
         let at = root.position;
-        let s = self.scale;
+        let (sx, sy) = self.scales::<THROUGH>();
         // A root surface at its window's corner, a window with no margin, starts there: what the
         // rounding gives, 0, without it.
-        let offset = |at: f64| if at == 0.0 { 0 } else { floor_settled(at * s) };
+        let offset = |at: f64, s: f64| {
+            if at == 0.0 { 0 } else { floor_settled(at * s) }
+        };
         (
             (
-                anchor.0.saturating_add(offset(rel.0 + at.x)),
-                anchor.1.saturating_add(offset(rel.1 + at.y)),
+                anchor.0.saturating_add(offset(rel.0 + at.x, sx)),
+                anchor.1.saturating_add(offset(rel.1 + at.y, sy)),
             ),
             (-at.x, -at.y),
         )
@@ -647,47 +765,63 @@ impl<'a> Walk<'a> {
     /// logical units, in device pixels before the view's transform: its corner the anchor less
     /// its offset rounded up, each far edge rounded once from the anchor
     /// ([`Placement::X11`](crate::Placement::X11)).
-    fn place_x11(&self, anchor: (i64, i64), rel: (f64, f64), width: f64, height: f64) -> Edges {
-        let s = self.scale;
+    fn place_x11<const THROUGH: bool>(
+        &self,
+        anchor: (i64, i64),
+        rel: (f64, f64),
+        width: f64,
+        height: f64,
+    ) -> Edges {
+        let (sx, sy) = self.scales::<THROUGH>();
         Edges {
-            x0: anchor.0.saturating_add(floor_settled(rel.0 * s)),
-            y0: anchor.1.saturating_add(floor_settled(rel.1 * s)),
+            x0: anchor.0.saturating_add(floor_settled(rel.0 * sx)),
+            y0: anchor.1.saturating_add(floor_settled(rel.1 * sy)),
             x1: anchor
                 .0
-                .saturating_add(round_half_up_settled((rel.0 + width) * s)),
+                .saturating_add(round_half_up_settled((rel.0 + width) * sx)),
             y1: anchor
                 .1
-                .saturating_add(round_half_up_settled((rel.1 + height) * s)),
+                .saturating_add(round_half_up_settled((rel.1 + height) * sy)),
         }
     }
 
     /// A box at `rel` from the anchor, `width` by `height` logical units, in device pixels before
     /// the view's transform: each edge rounded relative to the anchor, so that two boxes sharing an
     /// edge share it in pixels, and a box keeps its size in pixels wherever its anchor goes.
-    fn place(&self, anchor: (i64, i64), rel: (f64, f64), width: f64, height: f64) -> Edges {
-        let s = self.scale;
+    fn place<const THROUGH: bool>(
+        &self,
+        anchor: (i64, i64),
+        rel: (f64, f64),
+        width: f64,
+        height: f64,
+    ) -> Edges {
+        let (sx, sy) = self.scales::<THROUGH>();
         // A node at its anchor, a window's group or its main surface, starts there: what the
         // rounding gives, 0, without it.
-        let offset = |at: f64| if at == 0.0 { 0 } else { round_half_up(at * s) };
+        let offset = |at: f64, s: f64| {
+            if at == 0.0 { 0 } else { round_half_up(at * s) }
+        };
         Edges {
-            x0: anchor.0.saturating_add(offset(rel.0)),
-            y0: anchor.1.saturating_add(offset(rel.1)),
-            x1: anchor.0.saturating_add(round_half_up((rel.0 + width) * s)),
-            y1: anchor.1.saturating_add(round_half_up((rel.1 + height) * s)),
+            x0: anchor.0.saturating_add(offset(rel.0, sx)),
+            y0: anchor.1.saturating_add(offset(rel.1, sy)),
+            x1: anchor.0.saturating_add(round_half_up((rel.0 + width) * sx)),
+            y1: anchor
+                .1
+                .saturating_add(round_half_up((rel.1 + height) * sy)),
         }
     }
 
     /// Visits the node at `slot` in its parent's `frame`, and what it holds.
-    fn visit<const FILTERED: bool>(&mut self, slot: u32, parent: &Frame) {
+    fn visit<const FILTERED: bool, const THROUGH: bool>(&mut self, slot: u32, parent: &Frame) {
         if self.full {
             return;
         }
-        self.visit_node::<FILTERED, false>(slot, parent);
+        self.visit_node::<FILTERED, false, THROUGH>(slot, parent);
     }
 
     /// Visits the view's root, from the frame at its space's origin.
     fn visit_root<const FILTERED: bool>(&mut self, slot: u32, start: &Frame) {
-        self.visit_node::<FILTERED, true>(slot, start);
+        self.visit_node::<FILTERED, true, false>(slot, start);
     }
 
     /// The walk's work at a node: places it, skips it whole if nothing of it shows, then draws
@@ -700,15 +834,20 @@ impl<'a> Walk<'a> {
     /// while locked is not drawn: only its children so marked are, if it is a group, each whole
     /// and as the filter leaves it; the rest of the view is black, the empty background.
     ///
-    /// `FILTERED` says whether the view's filter acts on any mark. Both are decided once a walk,
-    /// so that an output's walk below its root, the usual one, reads no mark and no lock: it
-    /// costs what it cost before them, which the parity job checks to 0.1 %. Inlined into
+    /// `FILTERED` says whether the view's filter acts on any mark; `THROUGH`, whether the node is
+    /// drawn through a snapshot or a preview. Each is decided once, so that an output's walk below
+    /// its root, the usual one, reads no mark and no lock, and asks nothing of a snapshot: it costs
+    /// what it cost before them, which the parity job checks to 0.1 %. Inlined into
     /// `visit`, as one function: split, its frame handed back through memory, it cost more
     /// instructions a node in `examples/latch.rs`, counted under callgrind.
     #[inline(always)]
-    fn visit_node<const FILTERED: bool, const ROOT: bool>(&mut self, slot: u32, parent: &Frame) {
+    fn visit_node<const FILTERED: bool, const ROOT: bool, const THROUGH: bool>(
+        &mut self,
+        slot: u32,
+        parent: &Frame,
+    ) {
         let nodes = self.nodes;
-        let Some(node) = nodes.at(slot) else {
+        let Some(node) = self.node_at::<THROUGH>(slot) else {
             return;
         };
         #[cfg(test)]
@@ -723,9 +862,14 @@ impl<'a> Walk<'a> {
         } else {
             node.position
         };
-        let abs = (parent.abs.0 + position.x, parent.abs.1 + position.y);
-        let snaps = node.kind.group().is_some_and(|group| group.snaps_corner);
-        let (anchor, rel) = if snaps {
+        let abs = match self.through {
+            Some(through) if THROUGH => (
+                parent.abs.0 + position.x * through.stretch.0,
+                parent.abs.1 + position.y * through.stretch.1,
+            ),
+            _ => (parent.abs.0 + position.x, parent.abs.1 + position.y),
+        };
+        let (anchor, rel) = if node.snaps_corner {
             // A window's corner, snapped once from its position summed down the tree.
             (
                 (
@@ -744,23 +888,23 @@ impl<'a> Walk<'a> {
         // it holds one.
         let (place, inner) = match &node.kind {
             Kind::Surface(surface) if surface.placement == Placement::X11 => (
-                self.place_x11(anchor, rel, node.size.w, node.size.h),
+                self.place_x11::<THROUGH>(anchor, rel, node.size.w, node.size.h),
                 (anchor, rel),
             ),
             Kind::Group(Group {
                 root: Some(root), ..
             }) => (
-                self.place(anchor, rel, node.size.w, node.size.h),
-                self.root_corner(anchor, rel, *root),
+                self.place::<THROUGH>(anchor, rel, node.size.w, node.size.h),
+                self.root_corner::<THROUGH>(anchor, rel, *root),
             ),
             _ => (
-                self.place(anchor, rel, node.size.w, node.size.h),
+                self.place::<THROUGH>(anchor, rel, node.size.w, node.size.h),
                 (anchor, rel),
             ),
         };
         let mut clip = parent.clip.intersection(&place);
         if let Some(own) = node.clip {
-            let own = self.place(anchor, (rel.0 + own.x, rel.1 + own.y), own.w, own.h);
+            let own = self.place::<THROUGH>(anchor, (rel.0 + own.x, rel.1 + own.y), own.w, own.h);
             clip = clip.intersection(&own);
         }
         if clip.is_empty() {
@@ -798,7 +942,7 @@ impl<'a> Walk<'a> {
                 return;
             }
             if let Kind::Group(group) = &node.kind {
-                self.visit_children::<FILTERED>(group, &frame, |child| {
+                self.visit_children::<FILTERED, THROUGH>(group, &frame, |child| {
                     nodes
                         .at(child)
                         .is_some_and(|child| child.marks.any(Marks::SHOWN_LOCKED))
@@ -807,33 +951,142 @@ impl<'a> Walk<'a> {
             return;
         }
         if FILTERED && marks.any(self.filtered) {
-            self.filter_out(slot, marks, place, &frame);
+            self.filter_out(self.id_of::<THROUGH>(slot), marks, place, &frame);
             return;
         }
         match &node.kind {
-            Kind::Group(group) => self.visit_children::<FILTERED>(group, &frame, |_| true),
+            Kind::Group(group) => {
+                self.visit_children::<FILTERED, THROUGH>(group, &frame, |_| true);
+            }
             Kind::Surface(surface) => {
                 if surface.buffer.is_some() {
-                    self.emit(slot, node, place, &frame);
+                    let id = self.id_of::<THROUGH>(slot);
+                    self.emit(id, node, &surface.drawing, place, &frame);
                 }
             }
-            Kind::Fill(_) => self.emit(slot, node, place, &frame),
+            Kind::Fill(fill) => {
+                let id = self.id_of::<THROUGH>(slot);
+                self.emit(id, node, &fill.drawing, place, &frame);
+            }
+            Kind::Snapshot(_) | Kind::Preview(_) => {
+                if !THROUGH {
+                    self.enter::<FILTERED>(slot, node, place, &frame);
+                }
+            }
+        }
+    }
+
+    /// Draws the window that `node`, a snapshot or a preview at `slot`, stands for: what its
+    /// group holds, from the node's own `place` and `frame`, stretched from the group's size to
+    /// the node's. The group's own size, opacity and clip count, its place does not, as for a
+    /// view's root.
+    ///
+    /// Its marks cover it, and those above it: a filter that acts on one leaves out or blanks the
+    /// whole node, in its own name. Nothing is drawn while the scene is locked: a window's content
+    /// never shows then through another node than its own.
+    // Never inlined into the walk, which most nodes go through without it.
+    #[inline(never)]
+    fn enter<const FILTERED: bool>(
+        &mut self,
+        slot: u32,
+        node: &'a Node,
+        place: Edges,
+        frame: &Frame,
+    ) {
+        if self.locked {
+            return;
+        }
+        let nodes = self.nodes;
+        let id = nodes.id_at(slot);
+        let (window, frozen, marks, through) = match &node.kind {
+            Kind::Snapshot(Some(snapshot)) => {
+                let Some(window) = snapshot.nodes.first() else {
+                    return;
+                };
+                let through = Through::Snapshot(id);
+                let window = &window.node;
+                (window, Some(&snapshot.nodes[..]), window.marks, through)
+            }
+            Kind::Preview(window) => {
+                let (Some(node), Some(above)) = (nodes.node(*window), nodes.above(*window)) else {
+                    return;
+                };
+                let marks = node.marks.with(above, true);
+                (node, None, marks, Through::Preview(id))
+            }
+            _ => return,
+        };
+        if window.inert {
+            return;
+        }
+        let Kind::Group(group) = &window.kind else {
+            return;
+        };
+        let stretch = (node.size.w / window.size.w, node.size.h / window.size.h);
+        let scale = (self.scale * stretch.0, self.scale * stretch.1);
+        let opacity = frame.opacity * window.opacity;
+        // A window of no size draws nothing; nor does one so small that its stretch has no figure.
+        if !(scale.0.is_finite() && scale.1.is_finite()) || opacity <= 0.0 {
+            return;
+        }
+        self.through = Some(Passage {
+            frozen,
+            node: id,
+            stretch,
+            scale,
+        });
+        // Stretched, round corners stay round, by the lesser stretch: they fit their box still.
+        self.radius_scale = scale.0.min(scale.1);
+        let rel = (frame.rel.0 / stretch.0, frame.rel.1 / stretch.1);
+        let mut clip = frame.clip;
+        if let Some(own) = window.clip {
+            let own = (rel.0 + own.x, rel.1 + own.y, own.w, own.h);
+            let own = self.place::<true>(frame.anchor, (own.0, own.1), own.2, own.3);
+            clip = clip.intersection(&own);
+        }
+        let (anchor, rel) = match group.root {
+            Some(root) => self.root_corner::<true>(frame.anchor, rel, root),
+            None => (frame.anchor, rel),
+        };
+        let frame = Frame {
+            anchor,
+            rel,
+            abs: frame.abs,
+            clip,
+            opacity,
+            stamp: frame.stamp,
+        };
+        let start = self.next.len();
+        let left_out = FILTERED && marks.any(self.filtered);
+        if !clip.is_empty() && !left_out {
+            self.visit_children::<FILTERED, true>(group, &frame, |_| true);
+        }
+        self.through = None;
+        self.radius_scale = self.scale;
+        let entries = start..self.next.len();
+        if !clip.is_empty() && left_out {
+            // Where the window would have shown, as its own blank is.
+            self.filter_out(id, marks, place, &frame);
+        } else if !entries.is_empty() {
+            // In the walk's order: turned to the list's when the latch gives it.
+            let throughs = &mut self.list.data.throughs;
+            throughs.push(ThroughRun { through, entries });
         }
     }
 
     /// Draws a node the view's filter acts on, of `marks`, its own and those that cover it: a
     /// cursor, left out whole, or a node never captured, drawn as a blank in its place.
-    fn filter_out(&mut self, slot: u32, marks: Marks, place: Edges, frame: &Frame) {
+    fn filter_out(&mut self, id: NodeId, marks: Marks, place: Edges, frame: &Frame) {
         self.left_out = true;
         let cursor_left_out = self.filtered.any(Marks::CURSOR) && marks.any(Marks::CURSOR);
         if !cursor_left_out {
-            self.blank(slot, place, frame);
+            self.blank(id, place, frame);
         }
     }
 
     /// Visits, front to back, the children of `group` that may show and that `chosen` keeps.
     #[inline(always)]
-    fn visit_children<const FILTERED: bool>(
+    fn visit_children<const FILTERED: bool, const THROUGH: bool>(
         &mut self,
         group: &Group,
         frame: &Frame,
@@ -843,23 +1096,25 @@ impl<'a> Walk<'a> {
             None => {
                 for &child in group.children.iter().rev() {
                     if chosen(child) {
-                        self.visit::<FILTERED>(child, frame);
+                        self.visit::<FILTERED, THROUGH>(child, frame);
                     }
                 }
             }
             Some(axis) => {
                 // The children lie in order of position: those that may show are found by two
                 // binary searches, reaching back by the longest child.
-                let nodes = self.nodes;
-                let (low, high) = self.range_along(axis, frame);
-                let lead = |child: &u32| nodes.at(*child).map_or(f64::MAX, |n| n.lead(axis));
+                let (low, high) = self.range_along::<THROUGH>(axis, frame);
+                let lead = |child: &u32| {
+                    self.node_at::<THROUGH>(*child)
+                        .map_or(f64::MAX, |n| n.lead(axis))
+                };
                 let start = group
                     .children
                     .partition_point(|child| lead(child) + group.longest <= low);
                 let end = group.children.partition_point(|child| lead(child) < high);
                 for &child in group.children.range(start, end).rev() {
                     if chosen(child) {
-                        self.visit::<FILTERED>(child, frame);
+                        self.visit::<FILTERED, THROUGH>(child, frame);
                     }
                 }
             }
@@ -868,25 +1123,35 @@ impl<'a> Walk<'a> {
 
     /// The range along `axis`, in the group's own logical units, that its clip may show, widened
     /// by a device pixel each way so that rounding never hides a child that shows.
-    fn range_along(&self, axis: crate::Axis, frame: &Frame) -> (f64, f64) {
-        let s = self.scale;
-        let (low, high, anchor, rel) = match axis {
-            crate::Axis::Horizontal => (frame.clip.x0, frame.clip.x1, frame.anchor.0, frame.rel.0),
-            crate::Axis::Vertical => (frame.clip.y0, frame.clip.y1, frame.anchor.1, frame.rel.1),
+    fn range_along<const THROUGH: bool>(&self, axis: crate::Axis, frame: &Frame) -> (f64, f64) {
+        let (sx, sy) = self.scales::<THROUGH>();
+        let (low, high, anchor, rel, s) = match axis {
+            crate::Axis::Horizontal => (
+                frame.clip.x0,
+                frame.clip.x1,
+                frame.anchor.0,
+                frame.rel.0,
+                sx,
+            ),
+            crate::Axis::Vertical => (
+                frame.clip.y0,
+                frame.clip.y1,
+                frame.anchor.1,
+                frame.rel.1,
+                sy,
+            ),
         };
         let local = |device: i64| (device as f64 - anchor as f64) / s - rel;
         (local(low) - 1.0 / s, local(high) + 1.0 / s)
     }
 
-    fn emit(&mut self, slot: u32, node: &Node, place: Edges, frame: &Frame) {
+    /// Writes the entry of `node`, named `id`, a surface or a fill of `drawing`, into the record,
+    /// and what changed of it since the last list.
+    fn emit(&mut self, id: NodeId, node: &Node, drawing: &Drawing, place: Edges, frame: &Frame) {
         if self.next.len() >= ENTRIES_PER_LIST {
             self.full = true;
             return;
         }
-        let Some(drawing) = node.kind.drawing() else {
-            return;
-        };
-        let id = self.nodes.id_at(slot);
         // What `in_view` gives `blank`, written out: through it, even inlined, `emit` spilled more
         // and cost 11 to 19 instructions an entry more, 33,000 to 57,000 a repeat of the case
         // `grid-1500/commit` under callgrind, far past the parity job's 0.1 %.
@@ -935,9 +1200,9 @@ impl<'a> Walk<'a> {
                 )
             }
             Kind::Fill(fill) => (Content::Fill(fill.colour), Transform::Normal, 0, None),
-            Kind::Group(_) => return,
+            Kind::Group(_) | Kind::Snapshot(_) | Kind::Preview(_) => return,
         };
-        let radius = (drawing.radius * self.scale) as f32;
+        let radius = drawing.radius * self.radius_scale;
         let (description, description_generation) = match drawing.description {
             Some(index) => (
                 Some(DescriptionIndex(index)),
@@ -959,7 +1224,7 @@ impl<'a> Walk<'a> {
                     self.pixels.y1,
                 )
             };
-            self.opaque_pieces(node, drawn_place, frame.clip, drawing.radius);
+            self.opaque_pieces(node, drawing, drawn_place, frame.clip, radius);
         }
         let opaque_range = opaque_start..self.opaque.len();
         let opaque = !opaque_range.is_empty() && self.covers(visible, opaque_range.clone());
@@ -974,7 +1239,7 @@ impl<'a> Walk<'a> {
                 destination: drawn.to_device_rect(),
                 transform,
                 opacity: frame.opacity,
-                corner_radius: radius,
+                corner_radius: radius as f32,
                 description,
                 opaque,
                 visible: visible.to_pixel_rect(),
@@ -985,7 +1250,7 @@ impl<'a> Walk<'a> {
             stamp: frame.stamp,
             description_generation,
         });
-        let (own, old, content_changed) = match (self.previous(slot, id), self.next.get(index)) {
+        let (own, old, content_changed) = match (self.previous(id), self.next.get(index)) {
             (Some((at, record)), Some(new)) => {
                 if let Some(matched) = self.matched.get_mut(at) {
                     *matched = true;
@@ -1020,16 +1285,15 @@ impl<'a> Walk<'a> {
         self.note(index, visible, own, old, opaque_range);
     }
 
-    /// Writes, in place of the node at `slot` and everything it holds, an opaque black fill at
+    /// Writes, in place of the node `id` and everything it holds, an opaque black fill at
     /// its `place`, cut as any entry is: what a capture draws of a node never captured. It is
     /// compared with its record as a fill is: a change inside the node damages nothing, a move or
     /// a new size of the node does.
-    fn blank(&mut self, slot: u32, place: Edges, frame: &Frame) {
+    fn blank(&mut self, id: NodeId, place: Edges, frame: &Frame) {
         if self.next.len() >= ENTRIES_PER_LIST {
             self.full = true;
             return;
         }
-        let id = self.nodes.id_at(slot);
         let (drawn, visible) = self.in_view(place, frame.clip);
         // Drawn at opacity 1 whatever the opacity above it, so that nothing shows through it: it
         // hides what lies behind its visible region, as an opaque entry does.
@@ -1057,23 +1321,14 @@ impl<'a> Walk<'a> {
             stamp: frame.stamp,
             description_generation: 0,
         });
-        let (own, old) = match (self.previous(slot, id), self.next.get(index)) {
+        let (own, old) = match (self.previous(id), self.next.get(index)) {
             (Some((at, record)), Some(new)) => {
                 if let Some(matched) = self.matched.get_mut(at) {
                     *matched = true;
                 }
-                // A blank looks the same while it lies in the same place and shows the same part:
-                // its content, opacity and corners never change. Compared here rather than by
-                // `Record::looks_like`, so that the latch's every entry keeps that comparison
-                // inlined: a second caller had it called, about 10 instructions an entry more on
-                // `examples/latch.rs`'s `grid-1500/commit`, counted as the parity job builds.
-                let same = record.stamp == frame.stamp
-                    && record.entry.content == Content::Fill(BLANK)
-                    && record.entry.opacity.to_bits() == 1.0_f32.to_bits()
-                    && record.entry.corner_radius.to_bits() == 0.0_f32.to_bits()
-                    && record.entry.description.is_none()
-                    && record.entry.destination == new.entry.destination
-                    && record.entry.visible == new.entry.visible;
+                // Its content, opacity and corners never change: it looks the same while it lies
+                // in the same place and shows the same part.
+                let same = record.stamp == frame.stamp && new.looks_like(record);
                 if same {
                     (Own::Nothing, None)
                 } else {
@@ -1107,18 +1362,28 @@ impl<'a> Walk<'a> {
         )
     }
 
-    /// The record of the view's last list for the node `id` at `slot`, and its index, if it drew
-    /// one.
+    /// The record of the view's last list for the node `id`, drawn through what the walk draws
+    /// through now, and its index, if it drew one.
     // Inlined into `emit`, as `note` is: called, the two cost `emit` 2.5 instructions an entry,
     // 7,500 a repeat of the case `grid-1500/commit` under callgrind, past the parity job's 0.1 %.
     #[inline(always)]
-    fn previous(&self, slot: u32, id: NodeId) -> Option<(usize, &'a Record)> {
+    fn previous(&self, id: NodeId) -> Option<(usize, &'a Record)> {
+        if let Some(through) = &self.through {
+            return self.previous_through(through.node, id);
+        }
         let records = self.records;
         self.record_of
-            .get(slot as usize)
+            .get(id.slot as usize)
             .filter(|&&at| at != NO_RECORD)
             .and_then(|&at| Some((at as usize, records.get(at as usize)?)))
             .filter(|(_, record)| record.entry.node == id)
+    }
+
+    /// [`previous`](Walk::previous), for a node drawn through the snapshot or preview `through`.
+    #[cold]
+    fn previous_through(&self, through: NodeId, id: NodeId) -> Option<(usize, &'a Record)> {
+        let at = *self.through_records.get(&(through, id))? as usize;
+        Some((at, self.records.get(at)?))
     }
 
     /// Notes, for the second pass, the entry at `index` of the walk: its opaque pieces, the
@@ -1153,19 +1418,24 @@ impl<'a> Walk<'a> {
 
     /// Pushes to `opaque` the pieces of the node's opaque region, in the view's pixels: each
     /// rectangle placed as a fraction of `place`, the box its content is drawn into, rounded
-    /// inward; cut by its rounded corners' squares and by its clip. `place` is cut to the device
-    /// limit, so that its sides, at most 2^31, are subtracted without overflow.
-    fn opaque_pieces(&mut self, node: &Node, place: Edges, clip: Edges, radius: f64) {
-        let Some(drawing) = node.kind.drawing() else {
-            return;
-        };
+    /// inward; cut by its rounded corners' squares, `radius` device pixels, and by its clip.
+    /// `place` is cut to the device limit, so that its sides, at most 2^31, are subtracted without
+    /// overflow.
+    fn opaque_pieces(
+        &mut self,
+        node: &Node,
+        drawing: &Drawing,
+        place: Edges,
+        clip: Edges,
+        radius: f64,
+    ) {
         if drawing.opaque.is_empty() || node.size.w <= 0.0 || node.size.h <= 0.0 {
             return;
         }
         let corner = if radius == 0.0 {
             0
         } else {
-            ceil_to_i64(radius * self.scale)
+            ceil_to_i64(radius)
         };
         let (bands, band_count) = if corner > 0 {
             (
@@ -1192,28 +1462,28 @@ impl<'a> Walk<'a> {
         for rect in &drawing.opaque {
             let whole =
                 rect.x == 0.0 && rect.y == 0.0 && rect.w == node.size.w && rect.h == node.size.h;
-            let inner = if whole {
-                // The node's whole box, most opaque regions: `place` itself, exactly as the
-                // fractions below give it (0 and w / w are exact), without their divisions.
-                place
-            } else {
-                Edges {
-                    x0: place
-                        .x0
-                        .saturating_add(ceil_to_i64(rect.x / node.size.w * width)),
-                    y0: place
-                        .y0
-                        .saturating_add(ceil_to_i64(rect.y / node.size.h * height)),
-                    x1: place
-                        .x0
-                        .saturating_add(floor_to_i64((rect.x + rect.w) / node.size.w * width)),
-                    y1: place
-                        .y0
-                        .saturating_add(floor_to_i64((rect.y + rect.h) / node.size.h * height)),
-                }
-            };
+            // The node's whole box, most opaque regions, takes each band whole: what the fractions
+            // below give, `place` exactly (0 and w / w are exact), without their divisions.
+            let part = (!whole).then(|| Edges {
+                x0: place
+                    .x0
+                    .saturating_add(ceil_to_i64(rect.x / node.size.w * width)),
+                y0: place
+                    .y0
+                    .saturating_add(ceil_to_i64(rect.y / node.size.h * height)),
+                x1: place
+                    .x0
+                    .saturating_add(floor_to_i64((rect.x + rect.w) / node.size.w * width)),
+                y1: place
+                    .y0
+                    .saturating_add(floor_to_i64((rect.y + rect.h) / node.size.h * height)),
+            });
             for band in bands.iter().take(band_count) {
-                let piece = inner.intersection(band).intersection(&clip);
+                let band = match &part {
+                    None => *band,
+                    Some(part) => part.intersection(band),
+                };
+                let piece = band.intersection(&clip);
                 if !piece.is_empty() {
                     self.opaque
                         .push(map_rect(self.transform, piece, image_width, image_height));

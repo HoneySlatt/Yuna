@@ -9,6 +9,62 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.7c — Snapshots and previews in the scene (2026-12-24)
+
+Counts, which no load moves, on the high tier's desktop (Ryzen 7 7800X3D, 32 GB, Linux 7.3.9,
+rustc 1.100.1).
+
+- **The latch's instructions**, a repeat of each case of `crates/yuna-scene/examples/latch.rs`,
+  built and counted as M2.7b's below. Before: `3a2f314`; after: M2.7c's code. No scene of the
+  example draws a snapshot or a preview: this is what they cost a desktop without any. Every case
+  gave the same digests before and after, and none costs more.
+
+  | Case | 15 windows | 150 | 1,500 | strip of 10,000 |
+  |---|---:|---:|---:|---:|
+  | nothing changed | 124 → 120 | 124 → 120 | 124 → 120 | 124 → 120 |
+  | one surface committed | 47,783 → 47,435 | 364,399 → 360,553 | 3,533,381 → 3,494,435 | 51,229 → 50,870 |
+  | the camera moved | 73,601 → 72,827 | 924,019 → 915,942 | 7,013,538 → 6,932,500 | 67,223 → 66,396 |
+  | a window opened, one closed | 76,252 → 76,146 | 386,936 → 383,237 | 3,468,120 → 3,429,406 | 85,888 → 85,756 |
+  | a column of three resized | 53,087 → 52,769 | 369,732 → 365,891 | 3,538,782 → 3,499,853 | 56,484 → 56,142 |
+  | 1,500 overlapping opaque windows | 35,978 → 35,603 | 333,815 → 329,942 | 3,315,107 → 3,276,134 | 3,321,613 → 3,282,643 |
+  | a list returned | 41,728 → 41,409 | 358,376 → 354,523 | 3,527,335 → 3,488,382 | 45,197 → 44,843 |
+
+  About 13 instructions fewer an entry, 27 when every entry moves. The first build counted 6.8 %
+  more: with the latch's functions made once for the live tree and once for what is drawn through
+  a snapshot, the compiler no longer inlined those `emit` calls. `emit` is one function again,
+  what a snapshot changes given to it as values; a node's whole opaque region no longer goes
+  through an intersection with its own box.
+- **Parity**, `parity run --scenario operations` against `2546881`: it holds, no figure worse over
+  348 runs, the latch's cases, their allocations and the compositor's operations.
+- **An entry drawn through a preview** costs some 420 instructions more than one drawn from its own
+  place: 4,161 against 3,739 in the latch alone, over 10 latches of a full list, 16,384 entries,
+  whose every surface committed (`crates/yuna-scene/examples/bounds.rs`, `one-preview` and
+  `one-view`, under callgrind).
+- **The snapshots' memory at their bounds**, DHAT's peak of the heap (`At t-gmax`), a release build of
+  `crates/yuna-scene/examples/bounds.rs`: `valgrind --tool=dhat target/release/examples/bounds <part>`.
+
+  | Part | Peak |
+  |---|---:|
+  | `windows`: 16 clients of 2,048 nodes, each surface with a buffer | 18.1 MB |
+  | `snapshots`: `windows`, and 131,072 nodes frozen, the clients' bound and Yuna's | 59.1 MB |
+  | `nodes`: every node of ADR-0188's bounds | 39.5 MB |
+  | `one-view`: `nodes`, and a view with two full lists out | 90.7 MB |
+  | `views`: `nodes`, and 16 such views | 418.2 MB |
+  | `one-preview`: `one-view`, every entry drawn through a preview | 91.4 MB |
+  | `desktop`: 150 windows, one 4K view, one list | 0.66 MB |
+
+  A frozen node takes 313 bytes, 20.5 MB at each bound. A view that draws a full list through
+  previews keeps 0.7 MB more, the map of their records.
+- **The property tests** with `PROPTEST_CASES=2000`, in release: all
+  passed. The reference rasteriser met 2,797 snapshots and 2,749 previews, 168,913 entries drawn
+  through them, and compared 8,207 of them with the group they draw, at its place, entry by entry,
+  69,174 entries in all. The random batches made 1,397 snapshots inert past a budget of bytes.
+  Eighteen errors put into the new code one at a time, in its bounds, its releases, its marks and
+  its arithmetic, each failed a test.
+- **Allocations**: none in a warm latch and return with a snapshot and a preview shown, in an output,
+  two captures and a window's view, the lock flipping, at one and two frames in flight
+  (`crates/yuna-scene/tests/allocations.rs`).
+
 ## The measures left to the owner's go, on the new desktop (2026-12-23 and 24)
 
 The timed measures that M2.4b to M2.7b left to the owner's go, taken on the owner's go of

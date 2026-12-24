@@ -6,6 +6,7 @@ use crate::apply::Checking;
 use crate::latch::LatchScratch;
 use crate::list::RenderList;
 use crate::nodes::{NodeStore, Parent, SlotState};
+use crate::snapshots::{SnapshotLoad, Snapshots};
 use crate::tables::{Buffers, Descriptions};
 use crate::view::{PoolSlot, View, ViewConfig};
 use crate::{Effects, NodeId, NodeState, Owner, SceneId, UnknownView, VIEWS, ViewId, ViewRefusal};
@@ -19,6 +20,8 @@ pub struct Scene {
     pub(crate) nodes: NodeStore,
     pub(crate) buffers: Buffers,
     pub(crate) descriptions: Descriptions,
+    /// What the snapshots hold, against their bounds.
+    pub(crate) snapshots: Snapshots,
     pub(crate) views: Vec<ViewSlot>,
     /// Moves on at every batch that applies: a view latched at the current one has nothing new.
     pub(crate) revision: u64,
@@ -48,6 +51,7 @@ impl Scene {
             nodes: NodeStore::default(),
             buffers: Buffers::default(),
             descriptions: Descriptions::default(),
+            snapshots: Snapshots::default(),
             views: Vec::new(),
             revision: 0,
             locked: false,
@@ -119,8 +123,30 @@ impl Scene {
         self.nodes.client_total()
     }
 
-    /// The uses the scene holds of `buffer`: one while a surface shows it, and one for each entry
-    /// of a list out that draws it.
+    /// Sets the bytes of buffers the clients' snapshots may reference together, one client's at
+    /// most a quarter of it ([`SNAPSHOT_CLIENT_SHARE`](crate::SNAPSHOT_CLIENT_SHARE)), and Yuna's
+    /// own as many, counted apart: [`snapshot_budget`](crate::snapshot_budget) of every output's
+    /// pixels, set again whenever they change. Zero until it is set: every snapshot that
+    /// references a buffer is then inert. Lowered below what the snapshots hold, it ends none of
+    /// them; a new one is inert until enough have ended.
+    pub fn set_snapshot_budget(&mut self, bytes: u64) {
+        self.snapshots.budget = bytes;
+    }
+
+    /// What every client's snapshots hold together: what their bounds count
+    /// ([`SNAPSHOTS`](crate::SNAPSHOTS), [`SNAPSHOT_NODES`](crate::SNAPSHOT_NODES), the budget
+    /// of bytes). It is back to nothing once they are all destroyed.
+    pub fn client_snapshots(&self) -> SnapshotLoad {
+        self.snapshots.clients()
+    }
+
+    /// What `owner`'s snapshots hold.
+    pub fn snapshots_of(&self, owner: Owner) -> SnapshotLoad {
+        self.snapshots.load_of(owner)
+    }
+
+    /// The uses the scene holds of `buffer`: one while a surface shows it, one for each surface a
+    /// snapshot froze showing it, and one for each entry of a list out that draws it.
     pub fn buffer_uses(&self, buffer: BufferId) -> u32 {
         self.buffers.uses(buffer)
     }

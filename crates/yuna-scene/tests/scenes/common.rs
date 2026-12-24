@@ -6,10 +6,25 @@ use std::collections::HashMap;
 use yuna_colour::description::{Description, NamedPrimaries, sdr_description};
 use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
 use yuna_scene::{
-    Batch, BufferSize, Colour, Content, Damage, Effects, Latch, NewBuffer, NodeId, Owner, Refusal,
-    RenderList, Scene, SceneId, ViewConfig, ViewId, ZOrder,
+    Axis, Batch, BufferSize, Colour, Content, Damage, DescriptionIndex, Effects, Entry, Filter,
+    Latch, NewBuffer, NodeId, Owner, Placement, Refusal, RenderList, Scene, SceneId, Through,
+    ViewConfig, ViewId, ZOrder,
 };
-use yuna_types::{BufferId, ClientId, FrameId, PixelRect, Point, Rect, Scale, Size, Transform};
+use yuna_types::{
+    BufferId, ClientId, DeviceRect, FrameId, PixelRect, Point, Rect, Scale, Size, Transform,
+};
+
+/// A window that meets what a scale rounds: a group that snaps its corner, at a fraction, holding,
+/// back to front, a border with round corners, its surface, whose margins pass the group's box, a
+/// subsurface, and one more fill in an ordered group.
+pub struct Window {
+    pub group: NodeId,
+    /// The group's place under the stage's root.
+    pub place: Rect,
+    pub fill: NodeId,
+    pub surface: NodeId,
+    pub subsurface: NodeId,
+}
 
 /// A scene with a root group of 10,000 by 10,000 units at the origin, a batch and effects.
 pub struct Stage {
@@ -110,11 +125,44 @@ impl Stage {
             Some(NewBuffer {
                 id: BufferId(buffer),
                 size: BufferSize { width, height },
+                bytes: 4 * u64::from(width) * u64::from(height),
             }),
             1,
             &[],
         );
         node
+    }
+
+    /// Writes a [`Window`] under the root, its surface placed as an X11 window's if `x11`, or as a
+    /// Wayland window's root surface. Its buffers are 1 and 2.
+    pub fn window(&mut self, x11: bool) -> Window {
+        let place = Rect::new(37.3, 21.7, 90.5, 61.3);
+        let group = self.group(self.root, place);
+        self.batch.set_snaps_corner(group, true);
+        let inside = Rect::new(0.0, 0.0, place.w, place.h);
+        self.batch.set_clip(group, Some(inside));
+        let fill = self.fill(group, inside);
+        self.batch.set_corner_radius(fill, 3.5);
+        self.batch.set_description(fill, Some(&description(3)));
+        let surface = self.surface(group, Rect::new(-10.4, -8.2, 110.0, 80.0), 1, (110, 80));
+        let placement = if x11 { Placement::X11 } else { Placement::Root };
+        self.batch.set_placement(surface, placement);
+        self.batch
+            .set_opaque_region(surface, &[Rect::new(10.4, 8.2, 90.5, 61.3)]);
+        let subsurface = self.surface(group, Rect::new(12.3, 7.7, 37.0, 20.5), 2, (41, 74));
+        self.batch
+            .set_buffer_transform(subsurface, Transform::Rotate90);
+        let row = self.group(group, Rect::new(5.1, 40.3, 60.0, 15.0));
+        self.batch.set_axis(row, Some(Axis::Horizontal));
+        let last = self.fill(row, Rect::new(7.7, 0.9, 11.0, 8.0));
+        self.batch.set_opacity(last, 0.75);
+        Window {
+            group,
+            place,
+            fill,
+            surface,
+            subsurface,
+        }
     }
 
     pub fn place(&mut self, node: NodeId, place: Rect) {
@@ -140,6 +188,14 @@ pub const WHITE: Colour = Colour {
     red: 1.0,
     green: 1.0,
     blue: 1.0,
+    alpha: 1.0,
+};
+
+/// What a capture draws in place of a node never captured.
+pub const BLACK: Colour = Colour {
+    red: 0.0,
+    green: 0.0,
+    blue: 0.0,
     alpha: 1.0,
 };
 
@@ -193,6 +249,22 @@ pub fn scale(count: u16) -> Scale {
     Scale::from_120ths(count).expect("a scale within bounds")
 }
 
+/// A capture's filter: windows never captured blanked, cursors as given.
+pub fn capture_filter(cursors: bool) -> Filter {
+    Filter {
+        blank_never_captured: true,
+        cursors,
+    }
+}
+
+/// A view of the stage's root, 1,000 by 1,000 pixels at scale 1, with `filter`, copying `copies`.
+pub fn view_with(stage: &mut Stage, filter: Filter, copies: Option<ViewId>) -> ViewId {
+    let mut config = config(stage.root, 1_000, 1_000, 120);
+    config.filter = filter;
+    config.copies = copies;
+    stage.scene.add_view(config).expect("a view")
+}
+
 /// A view of `root` from the origin, `width` by `height` pixels at `count` 120ths, untransformed,
 /// one frame in flight.
 pub fn config(root: NodeId, width: u32, height: u32, count: u16) -> ViewConfig {
@@ -243,8 +315,57 @@ pub fn give_back(scene: &mut Scene, list: RenderList) -> Vec<yuna_types::BufferI
 }
 
 /// The entry of `node` in `list`, if drawn.
-pub fn entry_of(list: &RenderList, node: NodeId) -> Option<&yuna_scene::Entry> {
+pub fn entry_of(list: &RenderList, node: NodeId) -> Option<&Entry> {
     list.entries().iter().find(|entry| entry.node == node)
+}
+
+/// The entries of `list` drawn through `node`, a snapshot or a preview.
+pub fn entries_through(list: &RenderList, node: NodeId) -> &[Entry] {
+    list.throughs()
+        .iter()
+        .find(|run| run.through.node() == node)
+        .map_or(&[], |run| &list.entries()[run.entries.clone()])
+}
+
+/// The entries of `list` drawn from where their own nodes lie, through no snapshot nor preview.
+pub fn entries_direct(list: &RenderList) -> Vec<&Entry> {
+    let through = |index: usize| {
+        let mut runs = list.throughs().iter();
+        runs.any(|run| run.entries.contains(&index))
+    };
+    (list.entries().iter().enumerate())
+        .filter(|(index, _)| !through(*index))
+        .map(|(_, entry)| entry)
+        .collect()
+}
+
+/// How an entry looks, whatever changed of it since its view's last list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    node: NodeId,
+    content: Content,
+    destination: DeviceRect,
+    transform: Transform,
+    opacity: f32,
+    corner_radius: f32,
+    description: Option<DescriptionIndex>,
+    opaque: bool,
+    visible: PixelRect,
+}
+
+/// How `entry` looks.
+pub fn look(entry: &Entry) -> Look {
+    Look {
+        node: entry.node,
+        content: entry.content,
+        destination: entry.destination,
+        transform: entry.transform,
+        opacity: entry.opacity,
+        corner_radius: entry.corner_radius,
+        description: entry.description,
+        opaque: entry.opaque,
+        visible: entry.visible,
+    }
 }
 
 /// Every rectangle of age 1's damage.
@@ -322,6 +443,30 @@ impl Content2d {
     }
 }
 
+/// What the surfaces hold: the live ones, and each as a snapshot froze it, by the snapshot and the
+/// surface.
+#[derive(Debug, Clone, Default)]
+pub struct Contents {
+    pub live: HashMap<NodeId, Content2d>,
+    pub frozen: HashMap<(NodeId, NodeId), Content2d>,
+}
+
+impl Contents {
+    /// What the entry at `index` of `list` shows.
+    fn of(&self, list: &RenderList, index: usize) -> &Content2d {
+        let node = list.entries()[index].node;
+        let run = list
+            .throughs()
+            .iter()
+            .find(|run| run.entries.contains(&index));
+        let content = match run.map(|run| run.through) {
+            Some(Through::Snapshot(snapshot)) => self.frozen.get(&(snapshot, node)),
+            Some(Through::Preview(_)) | None => self.live.get(&node),
+        };
+        content.expect("every drawn surface has a content")
+    }
+}
+
 /// A colour derived from two numbers, each channel from 0 to 1.
 pub fn colour_of(key: u64, version: u64) -> [f64; 3] {
     let mut hash = key
@@ -371,7 +516,7 @@ pub type Image = Vec<[f64; 3]>;
 /// What an entry's colour description does to its colours here: scales them by its peak luminance
 /// over 1,000, so that a description changed shows, and one read at another index shows wrong. An
 /// entry with none keeps its colours.
-fn tint(list: &RenderList, entry: &yuna_scene::Entry) -> f64 {
+fn tint(list: &RenderList, entry: &Entry) -> f64 {
     entry.description.map_or(1.0, |index| {
         let description = list
             .description(index)
@@ -384,10 +529,10 @@ fn tint(list: &RenderList, entry: &yuna_scene::Entry) -> f64 {
 /// back to front, each inside its visible region and its rounded corners, blended by its opacity,
 /// its colours scaled by its description ([`tint`]). A buffer is sampled at the pixel's centre,
 /// nearest pixel, through the entry's destination, transform and source.
-pub fn pixel(list: &RenderList, contents: &HashMap<NodeId, Content2d>, x: u32, y: u32) -> [f64; 3] {
+pub fn pixel(list: &RenderList, contents: &Contents, x: u32, y: u32) -> [f64; 3] {
     let mut colour = [0.0; 3];
     let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
-    for entry in list.entries() {
+    for (index, entry) in list.entries().iter().enumerate() {
         if !contains(&entry.visible, x, y) {
             continue;
         }
@@ -407,9 +552,7 @@ pub fn pixel(list: &RenderList, contents: &HashMap<NodeId, Content2d>, x: u32, y
                 f64::from(fill.alpha),
             ),
             Content::Buffer { source, .. } => {
-                let content = contents
-                    .get(&entry.node)
-                    .expect("every drawn surface has a content");
+                let content = contents.of(list, index);
                 let (p, q) = ((cx - dx) / dw, (cy - dy) / dh);
                 let (a, b) = turn(undo(entry.transform), p, q);
                 let u = source.x + a * source.w;
@@ -451,7 +594,7 @@ fn inside_rounded(x: f64, y: f64, rx: f64, ry: f64, width: f64, height: f64, rad
 }
 
 /// `list` drawn whole.
-pub fn draw_whole(list: &RenderList, contents: &HashMap<NodeId, Content2d>) -> Image {
+pub fn draw_whole(list: &RenderList, contents: &Contents) -> Image {
     let (width, height) = list.size();
     let mut image = Vec::with_capacity((width * height) as usize);
     for y in 0..height {

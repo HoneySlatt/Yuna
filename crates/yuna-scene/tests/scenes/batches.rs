@@ -55,6 +55,7 @@ fn each_kind_is_created_and_each_property_set() {
                 width: 40,
                 height: 30,
             },
+            bytes: 4800,
         }),
         1,
         &[],
@@ -266,7 +267,7 @@ fn each_reason_refuses_the_whole_batch_and_the_last_lists_stay() {
         |r| Refusal::NotAGroup {
             index: 2,
             node: orphan,
-            parent: r.fill,
+            named: r.fill,
         },
     );
     refusing.refuse(
@@ -495,6 +496,7 @@ fn bad_values_are_refused() {
                             width: 0,
                             height: 5,
                         },
+                        bytes: 0,
                     }),
                     9,
                     &[BufferRect::default()],

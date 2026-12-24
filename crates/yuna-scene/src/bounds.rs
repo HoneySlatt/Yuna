@@ -2,7 +2,8 @@
 //! table. A bound reached is load, not a bug: the one node over it is inert, a view is refused, a
 //! buffer is drawn whole, or what is least needed is merged or dropped; nothing ends a client
 //! ([ADR-0164](../../../docs/adr/0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md)).
-//! Snapshots' bounds come with snapshots, at M2.7c (ADR-0198).
+//! Snapshots' bounds are [ADR-0198](../../../docs/adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md)'s
+//! and [ADR-0202](../../../docs/adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)'s.
 
 /// The nodes all clients together hold in a scene at most, created or only handed out
 /// ([`Scene::new_node_id`](crate::Scene::new_node_id)). A client's node past it is inert.
@@ -98,3 +99,49 @@ pub const UPLOAD_HISTORY: usize = 8;
 /// A desktop shows a handful (sRGB, an HDR video, a game's scRGB); 256 leaves room for clients
 /// that each make their own, and keeps an index in one byte.
 pub const DESCRIPTIONS: usize = 256;
+
+/// The snapshots all clients together hold in a scene at most, and, counted apart, those Yuna
+/// owns: a client never takes Yuna's. A snapshot past it is inert.
+///
+/// A closing window holds one while its effect plays, a resizing one another: 1,024 is every
+/// window of a desktop of a few hundred closing and resizing at once. Provisional until Stage 6
+/// designs the effects that use them, as every bound of snapshots
+/// ([ADR-0198](../../../docs/adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md)).
+pub const SNAPSHOTS: usize = 1_024;
+
+/// The snapshots one client holds at most: a quarter of [`SNAPSHOTS`], so that one program that
+/// closes windows fast leaves the others theirs. Its snapshot past it is inert.
+pub const SNAPSHOTS_PER_CLIENT: usize = 256;
+
+/// The nodes frozen in all the clients' snapshots together at most, the groups that hold the
+/// surfaces and fills counted too, and, counted apart, those frozen in Yuna's own. A snapshot that
+/// would pass it is inert.
+///
+/// [`CLIENT_NODES`]: every node the clients may hold, frozen once. A frozen surface takes 313
+/// bytes, counted by DHAT on `examples/bounds.rs`, and 32 for each rectangle of its opaque region:
+/// full, 20.5 MB, 37 MB with every region at [`OPAQUE_RECTS`]; as much again for Yuna's own.
+pub const SNAPSHOT_NODES: usize = CLIENT_NODES;
+
+/// The screens of every output's pixels whose bytes snapshots may reference
+/// ([`snapshot_budget`]).
+///
+/// A closing window and a resizing one each reference about their own size: eight screens is
+/// eight windows as large as the output leaving at once, or a hundred usual ones. One 4K output
+/// gives 253 MiB; the lowest tier's 1600 × 900 panel 44 MiB, 1.3 % of the memory its system sees;
+/// Yuna's own as much again, counted apart.
+pub const SNAPSHOT_SCREENS: u64 = 8;
+
+/// One client's share of the snapshots' budget: one part in this many. Its snapshot past it is
+/// inert.
+///
+/// A quarter, two screens of every output: one program's windows closing together still show,
+/// and three others keep theirs.
+pub const SNAPSHOT_CLIENT_SHARE: u64 = 4;
+
+/// The bytes snapshots may reference where the outputs hold `pixels` pixels together:
+/// [`SNAPSHOT_SCREENS`] screens at 4 bytes a pixel. The core gives it to the scene
+/// ([`Scene::set_snapshot_budget`](crate::Scene::set_snapshot_budget)), again whenever an output
+/// comes, goes or changes its mode.
+pub const fn snapshot_budget(pixels: u64) -> u64 {
+    pixels.saturating_mul(4 * SNAPSHOT_SCREENS)
+}

@@ -5,6 +5,7 @@ use rustc_hash::FxHashMap;
 use yuna_types::{BufferRect, BufferSourceRect, ClientId, Point, Rect, Size, Transform};
 
 use crate::batch::{Axis, BufferSize, Colour, Placement};
+use crate::snapshots::Snapshot;
 use crate::{
     Bound, CLIENT_NODES, GROUP_DEPTH, NODES_PER_CLIENT, NodeId, Owner, UPLOAD_HISTORY, YUNA_NODES,
 };
@@ -40,6 +41,9 @@ pub(crate) struct Node {
     pub(crate) size: Size,
     pub(crate) opacity: f32,
     pub(crate) clip: Option<Rect>,
+    /// Whether its corner is snapped to each view's pixels: a window's group, a snapshot of one, a
+    /// preview.
+    pub(crate) snaps_corner: bool,
     /// What views' filters and the lock read of it, none at its creation.
     pub(crate) marks: Marks,
     pub(crate) kind: Kind,
@@ -80,6 +84,10 @@ pub(crate) enum Kind {
     Group(Group),
     Surface(Surface),
     Fill(Fill),
+    /// What a window drew, frozen; none once inert.
+    Snapshot(Option<Box<Snapshot>>),
+    /// The group it draws again, which may be gone since.
+    Preview(NodeId),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -87,7 +95,6 @@ pub(crate) struct Group {
     /// Its children's slots, back to front; in an ordered group, by position along its axis.
     pub(crate) children: Children,
     pub(crate) axis: Option<Axis>,
-    pub(crate) snaps_corner: bool,
     /// The slot of its child marked as a window's root surface ([`Placement::Root`]), whose
     /// corner its children are placed from; kept by every change of its children or of a
     /// child's placement, so that the latch reads it without looking for it.
@@ -149,17 +156,25 @@ impl Node {
 impl Kind {
     pub(crate) fn drawing(&self) -> Option<&Drawing> {
         match self {
-            Kind::Group(_) => None,
             Kind::Surface(surface) => Some(&surface.drawing),
             Kind::Fill(fill) => Some(&fill.drawing),
+            Kind::Group(_) | Kind::Snapshot(_) | Kind::Preview(_) => None,
         }
     }
 
     pub(crate) fn drawing_mut(&mut self) -> Option<&mut Drawing> {
         match self {
-            Kind::Group(_) => None,
             Kind::Surface(surface) => Some(&mut surface.drawing),
             Kind::Fill(fill) => Some(&mut fill.drawing),
+            Kind::Group(_) | Kind::Snapshot(_) | Kind::Preview(_) => None,
+        }
+    }
+
+    /// The slot of the buffer it shows, if it is a surface that shows one.
+    pub(crate) fn buffer_slot(&self) -> Option<u32> {
+        match self {
+            Kind::Surface(surface) => surface.buffer.map(|shown| shown.slot),
+            _ => None,
         }
     }
 
@@ -600,11 +615,11 @@ impl NodeStore {
         }
     }
 
-    /// What a view rooted at the node `id` reads of the groups above it: the union of their
-    /// marks, each covering what it holds; or none when no output could draw the node, so that
-    /// such a view draws nothing either. An output draws nothing under an inert node, nor under
-    /// an id handed out past a bound, nor deeper than [`GROUP_DEPTH`] levels, which only a node
-    /// under an inert one reaches. It reads at most `GROUP_DEPTH` ancestors.
+    /// What a view rooted at the node `id`, a preview or a snapshot of it reads of the groups above
+    /// it: the union of their marks, each covering what it holds; or none when no output could
+    /// draw the node, so that these draw nothing either. An output draws nothing under an inert
+    /// node, nor under an id handed out past a bound, nor deeper than [`GROUP_DEPTH`] levels,
+    /// which only a node under an inert one reaches. It reads at most `GROUP_DEPTH` ancestors.
     pub(crate) fn above(&self, id: NodeId) -> Option<Marks> {
         let mut marks = Marks::NONE;
         let mut parent = self.node(id)?.parent;
@@ -744,6 +759,7 @@ pub(crate) fn new_node(
         size: Size::default(),
         opacity: 1.0,
         clip: None,
+        snaps_corner: false,
         marks: Marks::NONE,
         kind,
     }

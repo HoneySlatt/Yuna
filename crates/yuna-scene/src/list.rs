@@ -45,6 +45,8 @@ pub(crate) struct ListData {
     pub(crate) known_ages: usize,
     /// The upload histories of the entries whose content changed, one after the other.
     pub(crate) uploads: Vec<HistoryStep>,
+    /// The entries drawn through snapshots and previews, a run each, in the entries' order.
+    pub(crate) throughs: Vec<ThroughRun>,
     /// The scene's table of descriptions as it was at the latch, by index.
     pub(crate) descriptions: Vec<Option<Description>>,
     /// The version of the table `descriptions` copies.
@@ -79,10 +81,43 @@ pub enum Content {
     Fill(Colour),
 }
 
+/// What a run of entries is drawn through ([`ThroughRun`]): a snapshot of the window their nodes
+/// were in, or a preview of the window their nodes are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Through {
+    /// This snapshot ([`Batch::create_snapshot`](crate::Batch::create_snapshot)).
+    Snapshot(NodeId),
+    /// This preview ([`Batch::create_preview`](crate::Batch::create_preview)).
+    Preview(NodeId),
+}
+
+impl Through {
+    /// The snapshot or the preview.
+    pub fn node(self) -> NodeId {
+        match self {
+            Through::Snapshot(node) | Through::Preview(node) => node,
+        }
+    }
+}
+
+/// The entries of a list drawn through one snapshot or preview: next to each other, they are
+/// together its image, for an effect that needs one
+/// ([ADR-0198](../../../docs/adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThroughRun {
+    /// The snapshot or the preview.
+    pub through: Through,
+    /// The entries, by their places in [`RenderList::entries`]: one at least.
+    pub entries: Range<usize>,
+}
+
 /// One thing a list draws: a node's buffer or fill, where and how.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    /// The node it draws.
+    /// The node it draws: a surface, a fill, or the node a blank stands for. A preview draws the
+    /// live window's nodes, so that a list may hold several entries of one node; an entry of a
+    /// snapshot names the node frozen, stale once that node is destroyed
+    /// ([`RenderList::throughs`]).
     pub node: NodeId,
     /// What it draws.
     pub content: Content,
@@ -97,7 +132,8 @@ pub struct Entry {
     /// included: from just above 0 to 1. A blank, what a capture draws in place of a node never
     /// captured, is at 1 whatever lies above it, so that nothing shows through it.
     pub opacity: f32,
-    /// The radius of its destination's rounded corners, in the view's pixels.
+    /// The radius of its destination's rounded corners, in the view's pixels; through a snapshot or
+    /// a preview stretched more along one axis, the lesser stretch's.
     pub corner_radius: f32,
     /// What its colours mean, in the list's table; none for sRGB.
     pub description: Option<DescriptionIndex>,
@@ -157,6 +193,7 @@ impl RenderList {
             ages: std::array::from_fn(|_| 0..0),
             known_ages: 0,
             uploads: Vec::new(),
+            throughs: Vec::new(),
             descriptions: Vec::new(),
             descriptions_version: None,
             steps,
@@ -207,6 +244,12 @@ impl RenderList {
                 .get(range.start as usize..range.end as usize)
                 .unwrap_or(&[]),
         )
+    }
+
+    /// Its runs of entries drawn through snapshots and previews, in the entries' order; the entries
+    /// in none are drawn from where their own nodes lie.
+    pub fn throughs(&self) -> &[ThroughRun] {
+        &self.data.throughs
     }
 
     /// The colour description at `index` in the scene's table as it was at the latch.

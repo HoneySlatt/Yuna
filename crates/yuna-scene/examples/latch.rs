@@ -254,12 +254,14 @@ impl Bench {
     fn new_buffer(&mut self, width: f64, height: f64) -> NewBuffer {
         let scale = f64::from(SCALE_120THS) / 120.0;
         self.next_buffer += 1;
+        let size = BufferSize {
+            width: ((width * scale).ceil() as u32).max(1),
+            height: ((height * scale).ceil() as u32).max(1),
+        };
         NewBuffer {
             id: BufferId(self.next_buffer),
-            size: BufferSize {
-                width: ((width * scale).ceil() as u32).max(1),
-                height: ((height * scale).ceil() as u32).max(1),
-            },
+            size,
+            bytes: 4 * u64::from(size.width) * u64::from(size.height),
         }
     }
 

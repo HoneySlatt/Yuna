@@ -64,6 +64,13 @@ impl Descriptions {
         u16::try_from(index).ok()
     }
 
+    /// One more use of `index`, which a node holds: what a snapshot freezes.
+    pub(crate) fn use_index(&mut self, index: u16) {
+        if let Some(Some(interned)) = self.entries.get_mut(usize::from(index)) {
+            interned.uses += 1;
+        }
+    }
+
     /// Ends one use of `index`; the last frees it.
     pub(crate) fn release(&mut self, index: u16) {
         let Some(entry) = self.entries.get_mut(usize::from(index)) else {
@@ -97,8 +104,8 @@ impl Descriptions {
     }
 }
 
-/// One buffer the scene uses: by the tree, while a surface shows it, and by each list out that
-/// draws it.
+/// One buffer the scene uses: by the tree, while a surface shows it or a snapshot froze one that
+/// did, and by each list out that draws it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BufferRecord {
     pub(crate) id: BufferId,
@@ -114,14 +121,17 @@ pub(crate) struct BufferRecord {
 #[derive(Debug, Default)]
 pub(crate) struct Buffers {
     pub(crate) records: Vec<BufferRecord>,
+    /// The bytes of the buffer in each slot, beside `records` rather than in them: only a batch
+    /// reads them, and the latch reads a record at each entry.
+    bytes: Vec<u64>,
     free: Vec<u32>,
     by_id: FxHashMap<BufferId, u32>,
     dropped: Vec<BufferId>,
 }
 
 impl Buffers {
-    /// One more use of `id`, its slot made if it had none.
-    pub(crate) fn take(&mut self, id: BufferId) -> u32 {
+    /// One more use of `id`, of `bytes` bytes, its slot made if it had none.
+    pub(crate) fn take(&mut self, id: BufferId, bytes: u64) -> u32 {
         if let Some(&slot) = self.by_id.get(&id) {
             if let Some(record) = self.records.get_mut(slot as usize) {
                 record.uses = record.uses.saturating_add(1);
@@ -134,10 +144,14 @@ impl Buffers {
                 if let Some(held) = self.records.get_mut(slot as usize) {
                     *held = record;
                 }
+                if let Some(held) = self.bytes.get_mut(slot as usize) {
+                    *held = bytes;
+                }
                 slot
             }
             None => {
                 self.records.push(record);
+                self.bytes.push(bytes);
                 // The buffers in use are at most the surfaces and the lists' entries, far below
                 // 2^32.
                 u32::try_from(self.records.len() - 1).unwrap_or(u32::MAX)
@@ -147,7 +161,12 @@ impl Buffers {
         slot
     }
 
-    /// One more use of the buffer in `slot`, which a list draws.
+    /// The bytes of the buffer in `slot`.
+    pub(crate) fn bytes(&self, slot: u32) -> u64 {
+        self.bytes.get(slot as usize).copied().unwrap_or(0)
+    }
+
+    /// One more use of the buffer in `slot`, which a list draws or a snapshot freezes.
     pub(crate) fn use_slot(&mut self, slot: u32) {
         if let Some(record) = self.records.get_mut(slot as usize) {
             record.uses = record.uses.saturating_add(1);

@@ -12,6 +12,8 @@ mod interning;
 mod latching;
 mod lock;
 mod placement;
+mod previews;
 mod rasteriser;
 mod release;
+mod snapshots;
 mod views;

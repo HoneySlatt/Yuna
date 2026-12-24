@@ -1,6 +1,7 @@
 //! A view: one consumer of the scene, its mapping to its pixels, its pool of lists, its record of
 //! its last list and its damage by buffer age.
 
+use rustc_hash::FxHashMap;
 use yuna_colour::steps::{BlendTarget, FinalSteps};
 use yuna_types::{FrameId, Point, Scale, Transform};
 
@@ -118,10 +119,11 @@ pub(crate) enum PoolSlot {
     Out,
 }
 
-/// What a view drew of one node at its last list: the entry it gave the renderer, and enough
-/// besides to tell, at the next, whether the node changed, moved, or changed its content. The
-/// walk writes each entry here once; the list is filled from these records when the latch gives
-/// one. An entry's `damage` and `uploads` are its last list's, never compared.
+/// What a view drew of one node, itself or through a snapshot or a preview, at its last list: the
+/// entry it gave the renderer, and enough besides to tell, at the next, whether the node changed,
+/// moved, or changed its content. The walk writes each entry here once; the list is filled from
+/// these records when the latch gives one. An entry's `damage` and `uploads` are its last list's,
+/// never compared.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Record {
     pub(crate) entry: Entry,
@@ -158,6 +160,9 @@ impl Record {
     /// buffer of the same size, or the same fill. Floats are compared by their bits. The buffer
     /// itself is not compared: a new one comes with a new generation, whose damage the surface
     /// gives.
+    // Always inlined, whatever its callers: called, it cost the walk 2.5 instructions an entry of
+    // `examples/latch.rs`'s `grid-1500/commit`, under callgrind.
+    #[inline(always)]
     pub(crate) fn looks_like(&self, old: &Record) -> bool {
         let (new, old_entry) = (&self.entry, &old.entry);
         let same_content = match (new.content, old_entry.content) {
@@ -207,6 +212,9 @@ pub(crate) struct View {
     /// into `records`, or `NO_RECORD`.
     pub(crate) records: Vec<Record>,
     pub(crate) record_of: Vec<u32>,
+    /// Where the record of each entry drawn through a snapshot or a preview is, as `record_of`:
+    /// by that snapshot or preview and the node drawn, since a list may draw a node several times.
+    pub(crate) through_records: FxHashMap<(NodeId, NodeId), u32>,
     /// The record being written by the latch, swapped with `records` at its end.
     pub(crate) next_records: Vec<Record>,
     /// Which of `records` the latch met.
@@ -241,6 +249,7 @@ impl View {
             pool: Vec::new(),
             records: Vec::new(),
             record_of: Vec::new(),
+            through_records: FxHashMap::default(),
             next_records: Vec::new(),
             matched: Vec::new(),
             ring: (0..BUFFER_AGES)

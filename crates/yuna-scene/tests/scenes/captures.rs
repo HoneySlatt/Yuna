@@ -5,39 +5,14 @@
 use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget, ChannelGains, FinalSteps};
 use yuna_scene::{
-    Colour, Content, ENTRIES_PER_LIST, Effects, Filter, Latch, NodeId, Owner, RenderList, ViewId,
-    ZOrder,
+    Content, ENTRIES_PER_LIST, Effects, Filter, Latch, NodeId, Owner, RenderList, ViewId, ZOrder,
 };
 use yuna_types::{FrameId, Rect, Size};
 
 use crate::common::{
-    self, Stage, config, damage_rects, entry_of, give_back, latch, latch_and_return,
-    latch_unchanged, pixels,
+    self, BLACK, Stage, capture_filter, config, damage_rects, entry_of, give_back, latch,
+    latch_and_return, latch_unchanged, pixels, view_with,
 };
-
-/// What a capture draws in place of a node never captured.
-const BLACK: Colour = Colour {
-    red: 0.0,
-    green: 0.0,
-    blue: 0.0,
-    alpha: 1.0,
-};
-
-/// A capture's filter: windows never captured blanked, cursors as given.
-fn capture_filter(cursors: bool) -> Filter {
-    Filter {
-        blank_never_captured: true,
-        cursors,
-    }
-}
-
-/// A view of the stage's root, 1,000 by 1,000 pixels at scale 1, with `filter`, copying `copies`.
-fn view_with(stage: &mut Stage, filter: Filter, copies: Option<ViewId>) -> ViewId {
-    let mut config = config(stage.root, 1_000, 1_000, 120);
-    config.filter = filter;
-    config.copies = copies;
-    stage.scene.add_view(config).expect("a view")
-}
 
 /// A window's group at `place`, snapping its corner, holding one surface of its size showing
 /// buffer `buffer`.

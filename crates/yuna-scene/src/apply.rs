@@ -25,6 +25,7 @@ use crate::nodes::{
     Changed, Children, Fill, Group, HistoryStep, Kind, Marks, Parent, ShownBuffer, SlotState,
     damage_box, new_node, new_surface,
 };
+use crate::snapshots::Snapshot;
 use crate::{
     Batch, Bound, Effects, GROUP_DEPTH, Inert, NodeId, OPAQUE_RECTS, Owner, Refusal, Scene,
 };
@@ -35,6 +36,8 @@ enum KindTag {
     Group,
     Surface,
     Fill,
+    Snapshot,
+    Preview,
 }
 
 impl KindTag {
@@ -43,6 +46,8 @@ impl KindTag {
             Kind::Group(_) => KindTag::Group,
             Kind::Surface(_) => KindTag::Surface,
             Kind::Fill(_) => KindTag::Fill,
+            Kind::Snapshot(_) => KindTag::Snapshot,
+            Kind::Preview(_) => KindTag::Preview,
         }
     }
 
@@ -51,6 +56,8 @@ impl KindTag {
             NewKind::Group => KindTag::Group,
             NewKind::Surface => KindTag::Surface,
             NewKind::Fill => KindTag::Fill,
+            NewKind::Snapshot(_) => KindTag::Snapshot,
+            NewKind::Preview(_) => KindTag::Preview,
         }
     }
 }
@@ -175,7 +182,10 @@ impl Scene {
                     Resolved::Live(_) => return Err(Refusal::AlreadyCreated { index, node }),
                     Resolved::Unknown => return Err(Refusal::UnknownNode { index, node }),
                 }
-                let parent_ref = self.check_parent(index, node, parent)?;
+                let parent_ref = self.check_group(index, node, parent)?;
+                if let NewKind::Snapshot(window) | NewKind::Preview(window) = new {
+                    self.check_group(index, node, Some(window))?;
+                }
                 if node.slotless_bound().is_none() {
                     let sim = self.checking.sims.entry(node.slot).or_default();
                     sim.created = Some(KindTag::of_new(new));
@@ -199,7 +209,7 @@ impl Scene {
                     Resolved::Handed => return Err(Refusal::NotCreated { index, node }),
                     Resolved::Unknown => return Err(Refusal::UnknownNode { index, node }),
                 }
-                let parent_ref = self.check_parent(index, node, parent)?;
+                let parent_ref = self.check_group(index, node, parent)?;
                 if node.slotless_bound().is_none() {
                     if let Some(Parent::Slot(parent)) = parent_ref
                         && self.is_at_or_below(parent, node.slot)
@@ -284,7 +294,9 @@ impl Scene {
                 buffer, generation, ..
             } => {
                 self.check_kind(index, node, &[KindTag::Surface])?;
-                if buffer.is_some_and(|buffer| buffer.size.width == 0 || buffer.size.height == 0) {
+                if buffer.is_some_and(|buffer| {
+                    buffer.size.width == 0 || buffer.size.height == 0 || buffer.bytes == 0
+                }) {
                     return Err(invalid);
                 }
                 self.check_generation(index, node, generation)?;
@@ -401,33 +413,24 @@ impl Scene {
         true
     }
 
-    /// Checks the parent an operation on `node` names: a group, created, or an id past a bound.
-    /// Returns what the node will hang from: none for a root.
-    fn check_parent(
+    /// Checks the group an operation on `node` names, its parent or the window it draws: a group,
+    /// created, or an id past a bound. Returns what a node put under it hangs from: none for a
+    /// root.
+    fn check_group(
         &self,
         index: usize,
         node: NodeId,
-        parent: Option<NodeId>,
+        named: Option<NodeId>,
     ) -> Result<Option<Parent>, Refusal> {
-        let Some(parent) = parent else {
+        let Some(named) = named else {
             return Ok(None);
         };
-        match self.resolve(parent) {
-            Resolved::Slotless => Ok(Some(Parent::Slotless(parent))),
-            Resolved::Live(KindTag::Group) => Ok(Some(Parent::Slot(parent.slot))),
-            Resolved::Live(_) => Err(Refusal::NotAGroup {
-                index,
-                node,
-                parent,
-            }),
-            Resolved::Handed => Err(Refusal::NotCreated {
-                index,
-                node: parent,
-            }),
-            Resolved::Unknown => Err(Refusal::UnknownNode {
-                index,
-                node: parent,
-            }),
+        match self.resolve(named) {
+            Resolved::Slotless => Ok(Some(Parent::Slotless(named))),
+            Resolved::Live(KindTag::Group) => Ok(Some(Parent::Slot(named.slot))),
+            Resolved::Live(_) => Err(Refusal::NotAGroup { index, node, named }),
+            Resolved::Handed => Err(Refusal::NotCreated { index, node: named }),
+            Resolved::Unknown => Err(Refusal::UnknownNode { index, node: named }),
         }
     }
 
@@ -543,11 +546,9 @@ impl Scene {
                 }
             }),
             Op::Axis { axis, .. } => self.set_axis(slot, axis),
-            Op::SnapsCorner { snaps, .. } => self.with_node(slot, |node| {
-                if let Some(group) = node.kind.group_mut() {
-                    group.snaps_corner = snaps;
-                }
-            }),
+            Op::SnapsCorner { snaps, .. } => {
+                self.with_node(slot, |node| node.snaps_corner = snaps);
+            }
             Op::Source { source, .. } => self.with_node(slot, |node| {
                 if let Kind::Surface(surface) = &mut node.kind {
                     surface.source = source;
@@ -629,13 +630,16 @@ impl Scene {
         };
         let parent = parent.map(parent_of);
         let depth = self.depth_under(parent);
-        let kind = match kind {
+        let new = match kind {
             NewKind::Group => Kind::Group(Group::default()),
             NewKind::Surface => Kind::Surface(new_surface()),
             NewKind::Fill => Kind::Fill(Fill::default()),
+            NewKind::Snapshot(_) => Kind::Snapshot(None),
+            NewKind::Preview(window) => Kind::Preview(window),
         };
         let stamp = self.next_stamp();
-        let mut node = new_node(owner, parent, depth, stamp, kind);
+        let mut node = new_node(owner, parent, depth, stamp, new);
+        node.snaps_corner = matches!(kind, NewKind::Preview(_));
         if depth as usize > GROUP_DEPTH {
             node.inert = true;
             effects.inert.push(Inert {
@@ -643,8 +647,62 @@ impl Scene {
                 bound: Bound::GroupDepth,
             });
         }
+        let inert = node.inert;
         self.nodes.create(id, node);
         self.hang_under(parent, id.slot, z);
+        if let NewKind::Snapshot(window) = kind
+            && !inert
+            && let Err(bound) = self.freeze(id.slot, owner, window)
+        {
+            self.make_inert(id.slot, bound, effects);
+        }
+    }
+
+    /// Freezes the group `window` into the snapshot at `slot`, of `owner`, with a use of each
+    /// buffer and description its nodes hold; or the bound it would pass, having taken nothing.
+    fn freeze(&mut self, slot: u32, owner: Owner, window: NodeId) -> Result<(), Bound> {
+        let room = self.snapshots.room(owner)?;
+        let snapshot = Snapshot::of(&self.nodes, window, room).ok_or(Bound::SnapshotNodes)?;
+        self.snapshots
+            .add(owner, &snapshot, |buffer| self.buffers.bytes(buffer))?;
+        for frozen in &snapshot.nodes {
+            if let Some(buffer) = frozen.node.kind.buffer_slot() {
+                self.buffers.use_slot(buffer);
+            }
+            if let Some(index) = frozen
+                .node
+                .kind
+                .drawing()
+                .and_then(|drawing| drawing.description)
+            {
+                self.descriptions.use_index(index);
+            }
+        }
+        let snaps = snapshot
+            .nodes
+            .first()
+            .is_some_and(|window| window.node.snaps_corner);
+        self.with_node(slot, |node| {
+            node.snaps_corner = snaps;
+            node.kind = Kind::Snapshot(Some(Box::new(snapshot)));
+        });
+        Ok(())
+    }
+
+    /// Ends `snapshot`, of `owner`: its count against the bounds, and its uses of the buffers and
+    /// descriptions its nodes hold.
+    fn end_snapshot(&mut self, owner: Owner, snapshot: &Snapshot) {
+        self.snapshots.remove(owner, snapshot);
+        for frozen in &snapshot.nodes {
+            self.end_uses_of(
+                frozen.node.kind.buffer_slot(),
+                frozen
+                    .node
+                    .kind
+                    .drawing()
+                    .and_then(|drawing| drawing.description),
+            );
+        }
     }
 
     /// The depth of a node hung from `parent`.
@@ -705,11 +763,18 @@ impl Scene {
     }
 
     /// Ends what the node at `slot` holds of the scene's tables: its buffer's use and its
-    /// description's.
+    /// description's, or what it froze.
     fn drop_resources(&mut self, slot: u32) {
         let Some(node) = self.nodes.at_mut(slot) else {
             return;
         };
+        if let Kind::Snapshot(held) = &mut node.kind {
+            let owner = node.owner;
+            if let Some(snapshot) = held.take() {
+                self.end_snapshot(owner, &snapshot);
+            }
+            return;
+        }
         let description = node
             .kind
             .drawing_mut()
@@ -718,18 +783,23 @@ impl Scene {
             Kind::Surface(surface) => surface.buffer.take(),
             _ => None,
         };
+        self.end_uses_of(buffer.map(|buffer| buffer.slot), description);
+    }
+
+    /// Ends one use of the buffer in slot `buffer` and one of the description at `description`.
+    fn end_uses_of(&mut self, buffer: Option<u32>, description: Option<u16>) {
         if let Some(index) = description {
             self.descriptions.release(index);
         }
-        if let Some(buffer) = buffer
-            && let Some(id) = self.buffers.id(buffer.slot)
+        if let Some(slot) = buffer
+            && let Some(id) = self.buffers.id(slot)
         {
-            self.buffers.end_use(buffer.slot, id);
+            self.buffers.end_use(slot, id);
         }
     }
 
-    /// Makes the node at `slot` inert past `bound`: never drawn, its buffer and description given
-    /// up at once.
+    /// Makes the node at `slot` inert past `bound`: never drawn, its buffer and description, or
+    /// what it froze, given up at once.
     fn make_inert(&mut self, slot: u32, bound: Bound, effects: &mut Effects) {
         self.drop_resources(slot);
         if let Some(node) = self.nodes.at_mut(slot) {
@@ -1165,7 +1235,7 @@ impl Scene {
             return;
         }
         let taken = buffer.map(|buffer| ShownBuffer {
-            slot: self.buffers.take(buffer.id),
+            slot: self.buffers.take(buffer.id, buffer.bytes),
             size: buffer.size,
         });
         let Some(Kind::Surface(surface)) = self.nodes.at_mut(slot).map(|node| &mut node.kind)

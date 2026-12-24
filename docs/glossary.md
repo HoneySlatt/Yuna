@@ -342,6 +342,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   1,023.
 - **Preferred description**: the image description Yuna tells a surface to draw in, its
   window's workspace's output's ([ADR-0128](adr/0128-hdr-virtual-outputs-and-when-colour-is-chosen.md)).
+- **Preview** (the scene): a node that draws a live window again, stretched to its own size, as the
+  overview and Alt-Tab show windows; it holds no buffer
+  ([ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)).
 - **Primary selection**: the text last selected, pasted with the middle button; a second selection
   beside the clipboard, from X11.
 - **Processor tier**: the tier of machines that draw on the processor, through lavapipe: CI and
@@ -430,6 +433,11 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)).
 - **Sibling Yuna**: from Stage 2a, the headless Yuna `yuna mcp` starts for each seat an agent
   creates, one seat per Yuna ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)).
+- **Snapshot** (the scene): a node that keeps drawing a window as it was when the snapshot was made,
+  holding its buffers: a closed window's last image, the old image under a resize's crossfade. Its
+  copies of the window's nodes are *frozen*
+  ([ADR-0198](adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md),
+  [ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)).
 - **Soak** (parity): the timed tier's ten `yuna mcp` of each side, a seat and a lockstep client
   each, held at rest for 10 minutes; its figure is the slope of their `Pss_Anon`, against no
   growth.

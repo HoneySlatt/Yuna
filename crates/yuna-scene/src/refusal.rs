@@ -10,15 +10,17 @@ use crate::NodeId;
 /// node it acts on. Nothing of the batch applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// The node, or the parent the operation names (`node` is then the parent), was never handed
-    /// out, or is stale: destroyed, before or earlier in the batch, itself or with a node above it.
+    /// The node, or another the operation names, was never handed out, or is stale: destroyed,
+    /// before or earlier in the batch, itself or with a node above it. The other is the parent, or
+    /// the window a snapshot freezes or a preview draws; `node` is then that one.
     UnknownNode {
         /// The operation's index.
         index: usize,
         /// The node unknown.
         node: NodeId,
     },
-    /// The node, or the parent the operation names, was handed out but not created yet.
+    /// The node, or another the operation names, as for [`Refusal::UnknownNode`], was handed out
+    /// but not created yet.
     NotCreated {
         /// The operation's index.
         index: usize,
@@ -39,14 +41,15 @@ pub enum Refusal {
         /// The node moved.
         node: NodeId,
     },
-    /// A node was put under a node that is not a group.
+    /// A node was put under a node that is not a group, or a snapshot or a preview names one as
+    /// the window it draws.
     NotAGroup {
         /// The operation's index.
         index: usize,
         /// The node created or moved.
         node: NodeId,
-        /// The parent that is not a group.
-        parent: NodeId,
+        /// The node named that is not a group.
+        named: NodeId,
     },
     /// The operation does not apply to the node's kind: a buffer on a fill, an axis on a surface.
     WrongKind {
@@ -57,7 +60,7 @@ pub enum Refusal {
     },
     /// A value not finite, negative where it must not be, or out of its range: a position, a size,
     /// an opacity outside 0 to 1, a radius, a clip, an opaque rectangle, a colour, a source, a
-    /// buffer's size.
+    /// buffer's size or bytes.
     InvalidValue {
         /// The operation's index.
         index: usize,
@@ -134,6 +137,19 @@ pub enum Bound {
     GroupDepth,
     /// [`DESCRIPTIONS`](crate::DESCRIPTIONS).
     Descriptions,
+    /// [`SNAPSHOTS`](crate::SNAPSHOTS), the clients' together or Yuna's own.
+    Snapshots,
+    /// [`SNAPSHOTS_PER_CLIENT`](crate::SNAPSHOTS_PER_CLIENT).
+    SnapshotsPerClient,
+    /// [`SNAPSHOT_NODES`](crate::SNAPSHOT_NODES), the clients' together or Yuna's own.
+    SnapshotNodes,
+    /// The budget the core gave
+    /// ([`Scene::set_snapshot_budget`](crate::Scene::set_snapshot_budget)), the clients' together
+    /// or Yuna's own.
+    SnapshotBytes,
+    /// One client's share of that budget, one part in
+    /// [`SNAPSHOT_CLIENT_SHARE`](crate::SNAPSHOT_CLIENT_SHARE).
+    SnapshotBytesPerClient,
 }
 
 /// A node made inert past a bound: its id stays valid, it is never drawn, and every later

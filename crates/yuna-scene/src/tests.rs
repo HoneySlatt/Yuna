@@ -16,6 +16,141 @@ use crate::{
     Owner, Placement, Scene, SceneId, ViewConfig, ViewId, ZOrder,
 };
 
+/// Checks what the snapshot in slot `index`, held by `node`, froze: a tree of its own, each group's
+/// children after it, with no snapshot and no preview in it, and its buffers each listed once.
+/// Counts its uses of the scene's tables, and what it holds among its owner's in `held`.
+fn check_snapshot(
+    scene: &Scene,
+    index: u32,
+    node: &crate::nodes::Node,
+    held: &mut std::collections::HashMap<Owner, Held>,
+    buffer_uses: &mut std::collections::HashMap<BufferId, u32>,
+    description_uses: &mut [u32],
+) -> Result<(), String> {
+    let Kind::Snapshot(snapshot) = &node.kind else {
+        return Ok(());
+    };
+    if snapshot.is_some() == node.inert {
+        return Err(format!(
+            "snapshot {index}, inert: {}, holds something: {}",
+            node.inert,
+            snapshot.is_some()
+        ));
+    }
+    let Some(snapshot) = snapshot else {
+        return Ok(());
+    };
+    let own = held.entry(node.owner).or_default();
+    own.snapshots += 1;
+    own.nodes += snapshot.nodes.len();
+    let mut reached = usize::from(!snapshot.nodes.is_empty());
+    let mut slots = Vec::new();
+    for (at, frozen) in snapshot.nodes.iter().enumerate() {
+        match &frozen.node.kind {
+            Kind::Snapshot(_) | Kind::Preview(_) => {
+                return Err(format!("snapshot {index} froze a snapshot or a preview"));
+            }
+            Kind::Group(group) => {
+                for &child in &group.children {
+                    if child as usize != reached || child as usize <= at {
+                        return Err(format!("snapshot {index}'s nodes are out of order"));
+                    }
+                    reached += 1;
+                }
+                if let Some(root) = group.root
+                    && !group.children.iter().any(|&child| child == root)
+                {
+                    return Err(format!("snapshot {index}'s group {at} lost its root"));
+                }
+            }
+            Kind::Surface(_) | Kind::Fill(_) => {}
+        }
+        if let Some(slot) = frozen.node.kind.buffer_slot() {
+            let id = scene
+                .buffers
+                .id(slot)
+                .ok_or("a frozen buffer slot past the table")?;
+            *buffer_uses.entry(id).or_default() += 1;
+            own.buffers.insert(id, scene.buffers.bytes(slot));
+            slots.push(slot);
+        }
+        if let Some(description) = frozen
+            .node
+            .kind
+            .drawing()
+            .and_then(|drawing| drawing.description)
+        {
+            *description_uses
+                .get_mut(usize::from(description))
+                .ok_or("a frozen description past the table")? += 1;
+        }
+    }
+    slots.sort_unstable();
+    slots.dedup();
+    if reached != snapshot.nodes.len() || slots != snapshot.buffers {
+        return Err(format!("snapshot {index} miscounts what it holds"));
+    }
+    Ok(())
+}
+
+/// What some snapshots hold, counted from the snapshots themselves.
+#[derive(Debug, Clone, Default)]
+struct Held {
+    snapshots: usize,
+    nodes: usize,
+    buffers: std::collections::HashMap<BufferId, u64>,
+}
+
+impl Held {
+    fn add(&mut self, other: &Held) {
+        self.snapshots += other.snapshots;
+        self.nodes += other.nodes;
+        self.buffers.extend(&other.buffers);
+    }
+
+    /// Checks that the scene counts `counted` for what this is, and that it is within the bounds of
+    /// what one part of the clients', or all of them, or Yuna, may hold.
+    fn check(
+        &self,
+        counted: crate::SnapshotLoad,
+        snapshots: usize,
+        budget: u64,
+    ) -> Result<(), String> {
+        let load = crate::SnapshotLoad {
+            snapshots: self.snapshots,
+            nodes: self.nodes,
+            bytes: self.buffers.values().sum(),
+        };
+        if load != counted {
+            return Err(format!("snapshots hold {load:?}, counted {counted:?}"));
+        }
+        if load.snapshots > snapshots || load.nodes > crate::SNAPSHOT_NODES || load.bytes > budget {
+            return Err(format!("snapshots hold {load:?}, past a bound"));
+        }
+        Ok(())
+    }
+}
+
+/// Checks what the scene counts of its snapshots against `held`, what each owner's hold.
+fn check_snapshot_counts(
+    scene: &Scene,
+    held: &std::collections::HashMap<Owner, Held>,
+) -> Result<(), String> {
+    let budget = scene.snapshots.budget;
+    let mut clients = Held::default();
+    for (owner, own) in held {
+        let counted = scene.snapshots_of(*owner);
+        if *owner == Owner::Yuna {
+            own.check(counted, crate::SNAPSHOTS, budget)?;
+        } else {
+            let share = budget / crate::SNAPSHOT_CLIENT_SHARE;
+            own.check(counted, crate::SNAPSHOTS_PER_CLIENT, share)?;
+            clients.add(own);
+        }
+    }
+    clients.check(scene.client_snapshots(), crate::SNAPSHOTS, budget)
+}
+
 /// Checks every invariant of the scene's tree and tables; `lists_out_uses` counts the buffers'
 /// uses by lists out. Returns what broke.
 fn check_invariants(
@@ -26,6 +161,14 @@ fn check_invariants(
     let mut owners: std::collections::HashMap<Owner, usize> = std::collections::HashMap::new();
     let mut buffer_uses: std::collections::HashMap<BufferId, u32> = lists_out_uses.clone();
     let mut description_uses = vec![0u32; scene.descriptions.entries.len()];
+    // What no snapshot holds must be counted as nothing too: every owner of the runs is there.
+    let mut held: std::collections::HashMap<Owner, Held> = [
+        Owner::Yuna,
+        Owner::Client(ClientId(1)),
+        Owner::Client(ClientId(2)),
+    ]
+    .map(|owner| (owner, Held::default()))
+    .into();
     for (index, slot) in slots.iter().enumerate() {
         let index = index as u32;
         let node = match &slot.state {
@@ -174,6 +317,14 @@ fn check_invariants(
                 *uses += 1;
             }
         }
+        check_snapshot(
+            scene,
+            index,
+            node,
+            &mut held,
+            &mut buffer_uses,
+            &mut description_uses,
+        )?;
         if let Kind::Surface(surface) = &node.kind
             && let Some(buffer) = surface.buffer
         {
@@ -187,6 +338,7 @@ fn check_invariants(
             *buffer_uses.entry(id).or_default() += 1;
         }
     }
+    check_snapshot_counts(scene, &held)?;
     let clients: usize = owners
         .iter()
         .filter(|(owner, _)| matches!(owner, Owner::Client(_)))
@@ -254,13 +406,15 @@ fn check_invariants(
     Ok(())
 }
 
-/// What a refused batch must leave as it was: the tree, the tables and the counters.
+/// What a refused batch must leave as it was: the tree, the tables, the snapshots' counts and the
+/// counters.
 fn state(scene: &Scene) -> String {
     format!(
-        "{:?}\n{:?}\n{:?}\n{}\n{}",
+        "{:?}\n{:?}\n{:?}\n{:?}\n{}\n{}",
         scene.nodes.slots,
         scene.buffers.records,
         scene.descriptions.entries,
+        scene.snapshots,
         scene.revision,
         scene.stamps
     )
@@ -278,6 +432,8 @@ enum Raw {
         parent: Option<u8>,
         kind: u8,
         z: u8,
+        /// What a snapshot freezes or a preview draws.
+        window: u8,
     },
     Destroy {
         node: u8,
@@ -354,6 +510,21 @@ enum Raw {
     Commit {
         node: u8,
     },
+    /// A window under the root: a group and two surfaces of `owner`'s, each showing a buffer, one
+    /// with a description.
+    Window {
+        owner: u8,
+        buffers: (u8, u8),
+        x: f64,
+    },
+    /// A snapshot of `owner`'s, or a preview, of a group, under the root at a size of its own.
+    Freeze {
+        owner: u8,
+        window: u8,
+        preview: bool,
+        x: f64,
+        length: f64,
+    },
     /// A surface or a fill moved under the root and placed far longer than 64 bits of pixels hold
     /// along one axis: from `-offset` for `length` units, its opaque region whole.
     Huge {
@@ -395,8 +566,10 @@ fn raw() -> impl Strategy<Value = Raw> {
     let rect = || (number(), number(), length(), length());
     prop_oneof![
         6 => any::<u8>().prop_map(|client| Raw::Hand { client: client % 3 }),
-        8 => (any::<u8>(), proptest::option::of(any::<u8>()), any::<u8>(), any::<u8>())
-            .prop_map(|(node, parent, kind, z)| Raw::Create { node, parent, kind, z }),
+        8 => (any::<u8>(), proptest::option::of(any::<u8>()), any::<u8>(), any::<u8>(), any::<u8>())
+            .prop_map(|(node, parent, kind, z, window)| {
+                Raw::Create { node, parent, kind, z, window }
+            }),
         1 => any::<u8>().prop_map(|node| Raw::Destroy { node }),
         2 => (any::<u8>(), proptest::option::of(any::<u8>()), any::<u8>())
             .prop_map(|(node, parent, z)| Raw::Move { node, parent, z }),
@@ -425,6 +598,12 @@ fn raw() -> impl Strategy<Value = Raw> {
             .prop_map(|(node, buffer, generation)| Raw::Buffer { node, buffer, generation }),
         1 => (any::<u8>(), any::<u8>()).prop_map(|(node, generation)| Raw::Damage { node, generation }),
         2 => any::<u8>().prop_map(|node| Raw::Commit { node }),
+        2 => (any::<u8>(), any::<(u8, u8)>(), 0.0..30.0f64)
+            .prop_map(|(owner, buffers, x)| Raw::Window { owner, buffers, x }),
+        4 => (any::<u8>(), any::<u8>(), proptest::bool::weighted(0.3), number(), length())
+            .prop_map(|(owner, window, preview, x, length)| {
+                Raw::Freeze { owner, window, preview, x, length }
+            }),
         1 => (any::<u8>(), any::<bool>(), 0.0..1.0e19f64, 5.0e18..1.0e19f64)
             .prop_map(|(node, vertical, offset, length)| Raw::Huge { node, vertical, offset, length }),
     ]
@@ -449,6 +628,23 @@ impl Ids {
     /// act on and hang from.
     fn pick_created(&self, scene: &Scene, index: u8) -> Option<NodeId> {
         self.pick_among(scene, index, &[NodeState::Live, NodeState::Inert])
+    }
+
+    /// An id, mostly of a created group: what a snapshot or a preview takes for its window.
+    fn pick_group(&self, scene: &Scene, index: u8) -> Option<NodeId> {
+        let groups: Vec<NodeId> = self
+            .ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                let node = scene.nodes.node(*id);
+                node.is_some_and(|node| node.kind.group().is_some())
+            })
+            .collect();
+        if index.is_multiple_of(16) || groups.is_empty() {
+            return self.pick_created(scene, index);
+        }
+        Some(groups[usize::from(index / 16) % groups.len()])
     }
 
     /// An inert node with a slot, if the run has one: what a move must carry as the check takes
@@ -482,32 +678,55 @@ impl Ids {
     }
 }
 
+/// The owner a number names: Yuna, or one of two clients.
+fn owner_of(number: u8) -> Owner {
+    match number % 3 {
+        0 => Owner::Yuna,
+        client => Owner::Client(ClientId(u64::from(client))),
+    }
+}
+
+/// Buffer `id` of the runs' eight, `width` by `height` pixels, of 1 to 8 bytes.
+fn new_buffer(id: u8, (width, height): (u32, u32)) -> NewBuffer {
+    NewBuffer {
+        id: BufferId(u64::from(id % 8)),
+        size: BufferSize { width, height },
+        bytes: 1 + u64::from(id % 8),
+    }
+}
+
 fn write(batch: &mut Batch, scene: &mut Scene, ids: &mut Ids, raw: &Raw) {
     let rect = |(x, y, w, h): (f64, f64, f64, f64)| Rect::new(x, y, w, h);
     match raw {
         Raw::Hand { client } => {
-            let owner = if *client == 0 {
-                Owner::Yuna
-            } else {
-                Owner::Client(ClientId(u64::from(*client)))
-            };
-            ids.ids.push(scene.new_node_id(owner));
+            ids.ids.push(scene.new_node_id(owner_of(*client)));
         }
         Raw::Create {
             node,
             parent,
             kind,
             z,
+            window,
         } => {
             let Some(node) = ids.pick(scene, *node, NodeState::Handed) else {
                 return;
             };
             let parent = parent.and_then(|parent| ids.pick_created(scene, parent));
             let z = ZOrder::At(usize::from(*z % 4));
-            match kind % 3 {
-                0 => batch.create_group(node, parent, z),
-                1 => batch.create_surface(node, parent, z),
-                _ => batch.create_fill(node, parent, z),
+            match kind % 10 {
+                0..3 => batch.create_group(node, parent, z),
+                3..6 => batch.create_surface(node, parent, z),
+                6..8 => batch.create_fill(node, parent, z),
+                kind => {
+                    let Some(window) = ids.pick_group(scene, *window) else {
+                        return;
+                    };
+                    if kind == 8 {
+                        batch.create_snapshot(node, parent, z, window);
+                    } else {
+                        batch.create_preview(node, parent, z, window);
+                    }
+                }
             }
         }
         Raw::Destroy { node } => {
@@ -618,10 +837,7 @@ fn write(batch: &mut Batch, scene: &mut Scene, ids: &mut Ids, raw: &Raw) {
                 } else {
                     u64::from(*generation % 3)
                 };
-                let buffer = buffer.map(|(id, width, height)| NewBuffer {
-                    id: BufferId(u64::from(id % 8)),
-                    size: BufferSize { width, height },
-                });
+                let buffer = buffer.map(|(id, width, height)| new_buffer(id, (width, height)));
                 let damage = [BufferRect {
                     x: 1,
                     y: 1,
@@ -669,6 +885,47 @@ fn write(batch: &mut Batch, scene: &mut Scene, ids: &mut Ids, raw: &Raw) {
                     height: 1,
                 }];
                 batch.damage_surface(node, ids.generation, &damage);
+            }
+        }
+        Raw::Window { owner, buffers, x } => {
+            let owner = owner_of(*owner);
+            let mut new = || {
+                let id = scene.new_node_id(owner);
+                ids.ids.push(id);
+                id
+            };
+            let (group, first, second) = (new(), new(), new());
+            let size = Size { w: 20.0, h: 10.0 };
+            batch.create_group(group, Some(ids.root), ZOrder::Top);
+            batch.set_position(group, Point { x: *x, y: 1.0 });
+            batch.set_size(group, size);
+            batch.set_snaps_corner(group, true);
+            for (surface, buffer) in [(first, buffers.0), (second, buffers.1)] {
+                batch.create_surface(surface, Some(group), ZOrder::Top);
+                batch.set_size(surface, size);
+                ids.generation += 1;
+                let buffer = new_buffer(buffer, (20, 10));
+                batch.set_buffer(surface, Some(buffer), ids.generation, &[]);
+            }
+            batch.set_description(first, Some(&description(80)));
+        }
+        Raw::Freeze {
+            owner,
+            window,
+            preview,
+            x,
+            length,
+        } => {
+            if let Some(window) = ids.pick_group(scene, *window) {
+                let node = scene.new_node_id(owner_of(*owner));
+                ids.ids.push(node);
+                if *preview {
+                    batch.create_preview(node, Some(ids.root), ZOrder::Top, window);
+                } else {
+                    batch.create_snapshot(node, Some(ids.root), ZOrder::Top, window);
+                }
+                batch.set_position(node, Point { x: *x, y: 2.0 });
+                batch.set_size(node, Size { w: *length, h: 9.0 });
             }
         }
         Raw::Huge {
@@ -912,9 +1169,15 @@ fn random_batches(start: Start) {
     let hung_under_slotless = std::cell::Cell::new(0usize);
     let slotless_destroyed_holding = std::cell::Cell::new(0usize);
     let huge_drawn = std::cell::Cell::new(0usize);
+    let snapshots_past_bytes = std::cell::Cell::new(0usize);
+    let snapshot_bytes = std::cell::Cell::new(0u64);
+    let drawn_through = std::cell::Cell::new(0usize);
     runner
         .run(&strategy, |batches| {
             let mut scene = Scene::new(SceneId(1));
+            // Every buffer of the runs takes 1 to 8 bytes, 36 together: past a client's share, 7,
+            // and past Yuna's own, 28.
+            scene.set_snapshot_budget(28);
             let mut effects = Effects::new();
             let mut batch = Batch::new();
             let root = scene.new_node_id(Owner::Yuna);
@@ -1009,6 +1272,11 @@ fn random_batches(start: Start) {
                     Ok(()) => {
                         model.replay(&batch);
                         made_inert.set(made_inert.get() + effects.inert().len());
+                        let past = effects.inert().iter().filter(|inert| {
+                            use crate::Bound::{SnapshotBytes, SnapshotBytesPerClient};
+                            matches!(inert.bound, SnapshotBytes | SnapshotBytesPerClient)
+                        });
+                        snapshots_past_bytes.set(snapshots_past_bytes.get() + past.count());
                         inert_moved.set(inert_moved.get() + moves_of_inert);
                         hung_under_slotless.set(hung_under_slotless.get() + hung);
                         slotless_destroyed_holding.set(slotless_destroyed_holding.get() + holding);
@@ -1029,6 +1297,8 @@ fn random_batches(start: Start) {
                 if let Err(broken) = model.check(&scene) {
                     return Err(TestCaseError::fail(broken));
                 }
+                let most = snapshot_bytes.get().max(scene.client_snapshots().bytes);
+                snapshot_bytes.set(most);
                 frame += 1;
                 if let Ok(Latch::List(list)) = scene.latch(view, FrameId(frame), &mut effects) {
                     // An entry a billion pixels or more across: a place cut to the device limit.
@@ -1041,6 +1311,8 @@ fn random_batches(start: Start) {
                         })
                         .count();
                     huge_drawn.set(huge_drawn.get() + huge);
+                    let through: usize = list.throughs().iter().map(|run| run.entries.len()).sum();
+                    drawn_through.set(drawn_through.get() + through);
                     scene.return_list(list, &mut effects);
                 }
             }
@@ -1051,12 +1323,21 @@ fn random_batches(start: Start) {
     eprintln!(
         "{start:?}, {cases} runs: {} nodes made inert, {} moves of an inert node with a slot \
          applied, {} nodes hung under an id past a bound, {} such ids destroyed with nodes under \
-         them, {} entries drawn a billion pixels or more across",
+         them, {} entries drawn a billion pixels or more across, {} snapshots past the budget of \
+         bytes, at most {} bytes held by the clients', {} entries drawn through a snapshot or a \
+         preview",
         made_inert.get(),
         inert_moved.get(),
         hung_under_slotless.get(),
         slotless_destroyed_holding.get(),
-        huge_drawn.get()
+        huge_drawn.get(),
+        snapshots_past_bytes.get(),
+        snapshot_bytes.get(),
+        drawn_through.get()
+    );
+    assert!(
+        snapshots_past_bytes.get() > 0 && drawn_through.get() > 0,
+        "no run froze past the budget of bytes, or drew through a snapshot"
     );
     if start == Start::PastTheNodeBound {
         assert!(
@@ -1378,6 +1659,7 @@ fn frames_in_flight_lowered_keep_the_lists_out_counted() {
                 width: 10,
                 height: 10,
             },
+            bytes: 400,
         }),
         1,
         &[],

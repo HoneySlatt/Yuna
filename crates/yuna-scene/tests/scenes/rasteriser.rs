@@ -25,6 +25,12 @@
 //! blanks the nodes never captured and leaves the cursors out; its lists are checked as the first
 //! view's are, and, when a list names the first view's frame to copy, its image is that frame's.
 //!
+//! And they create snapshots and previews of groups, at the group's place and size or elsewhere and
+//! stretched, which later operations move, mark, size and destroy as any node, while the groups
+//! they draw go on changing or go. A snapshot's content is the group's when it was made. At a
+//! run's end, a snapshot and a preview of some groups, each put at its group's own place, draw
+//! exactly the entries the group draws.
+//!
 //! The test prints how often the runs reached each of these.
 
 use std::cell::RefCell;
@@ -34,14 +40,14 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use yuna_scene::{
     Axis, Batch, BufferSize, Colour, Content, DAMAGE_RECTS, DESCRIPTIONS, Damage, Effects, Filter,
-    GROUP_DEPTH, Latch, NewBuffer, NodeId, Owner, Placement, RenderList, Scene, SceneId,
+    GROUP_DEPTH, Latch, NewBuffer, NodeId, Owner, Placement, RenderList, Scene, SceneId, Through,
     ViewConfig, ViewId, ZOrder,
 };
 use yuna_types::{
     BufferId, BufferRect, BufferSourceRect, ClientId, FrameId, Point, Rect, Size, Transform,
 };
 
-use crate::common::{self, Content2d, Image};
+use crate::common::{self, Content2d, Contents, Image};
 
 /// An operation as drawn: numbers the interpreter turns into a valid operation on what exists.
 #[derive(Debug, Clone)]
@@ -157,6 +163,14 @@ enum Raw {
         pick: u8,
         cursor: bool,
     },
+    /// A snapshot or a preview of a group: beside it, at its size, or under another group and
+    /// stretched.
+    Freeze {
+        window: u8,
+        preview: bool,
+        elsewhere: Option<(u8, u8, u8)>,
+        z: u8,
+    },
     /// The scene locked, or unlocked.
     Lock {
         locked: bool,
@@ -207,6 +221,11 @@ fn raw() -> impl Strategy<Value = Raw> {
         2 => (any::<u8>(), any::<bool>())
             .prop_map(|(pick, never)| Raw::NeverCaptured { pick, never }),
         2 => (any::<u8>(), any::<bool>()).prop_map(|(pick, cursor)| Raw::Cursor { pick, cursor }),
+        3 => (any::<u8>(), any::<bool>(),
+              proptest::option::of((any::<u8>(), 0u8..=96, 0u8..=96)), any::<u8>())
+            .prop_map(|(window, preview, elsewhere, z)| {
+                Raw::Freeze { window, preview, elsewhere, z }
+            }),
         2 => any::<bool>().prop_map(|locked| Raw::Lock { locked }),
     ]
 }
@@ -250,14 +269,31 @@ enum KindOf {
     Group,
     Surface,
     Fill,
+    /// Of this group.
+    Snapshot(NodeId),
+    /// Of this group.
+    Preview(NodeId),
 }
+
+/// Whether an operation meant for some kinds of node acts on a node of `kind`.
+type Kinds = fn(KindOf) -> bool;
+
+const EVERY: Kinds = |_| true;
+const GROUPS: Kinds = |kind| kind == KindOf::Group;
+const SURFACES: Kinds = |kind| kind == KindOf::Surface;
+const FILLS: Kinds = |kind| kind == KindOf::Fill;
+/// What draws something of its own.
+const DRAWING: Kinds = |kind| matches!(kind, KindOf::Surface | KindOf::Fill);
 
 #[derive(Debug, Clone)]
 struct ModelNode {
     id: NodeId,
     kind: KindOf,
     parent: Option<NodeId>,
+    position: Point,
     size: (f64, f64),
+    /// Whether a group snaps its corner.
+    snaps: bool,
     /// A fill whose colour is not wholly opaque: the core gives it no opaque region.
     translucent: bool,
 }
@@ -270,7 +306,7 @@ struct Run {
     view: ViewId,
     config: ViewConfig,
     nodes: Vec<ModelNode>,
-    contents: HashMap<NodeId, Content2d>,
+    contents: Contents,
     buffers: HashMap<NodeId, (u32, u32)>,
     sources: HashMap<NodeId, BufferSourceRect>,
     generations: HashMap<NodeId, u64>,
@@ -323,6 +359,14 @@ struct Reach {
     locked_lists: usize,
     /// Entries those lists drew: what the lock shows.
     entries_drawn_locked: usize,
+    snapshots: usize,
+    previews: usize,
+    /// Entries the first view drew through a snapshot, and through a preview.
+    entries_through_snapshots: usize,
+    entries_through_previews: usize,
+    /// Snapshots and previews compared with their group at its place, and the entries compared.
+    twins_checked: usize,
+    twins_entries: usize,
     /// The capture's lists that named the first view's frame, whose images were compared.
     copies_checked: usize,
 }
@@ -345,6 +389,12 @@ impl Reach {
         self.blanks_drawn += other.blanks_drawn;
         self.locked_lists += other.locked_lists;
         self.entries_drawn_locked += other.entries_drawn_locked;
+        self.snapshots += other.snapshots;
+        self.previews += other.previews;
+        self.entries_through_snapshots += other.entries_through_snapshots;
+        self.entries_through_previews += other.entries_through_previews;
+        self.twins_checked += other.twins_checked;
+        self.twins_entries += other.twins_entries;
         self.copies_checked += other.copies_checked;
     }
 }
@@ -352,7 +402,7 @@ impl Reach {
 const SMALL: (u32, u32) = (28, 20);
 const LARGE: (u32, u32) = (160, 90);
 const SIZES: [(u32, u32); 4] = [(8, 6), (16, 12), (5, 7), (12, 12)];
-/// The fills' colours: three opaque, two not.
+/// The fills' colours: three opaque, two not; none is black, a blank's.
 const PALETTE: [Colour; 5] = [
     Colour {
         red: 0.9,
@@ -394,6 +444,8 @@ fn description(which: u8) -> yuna_colour::description::Description {
 impl Run {
     fn new(setting: &Setting) -> Run {
         let mut scene = Scene::new(SceneId(1));
+        // The runs never reach the bounds on the snapshots' bytes: `snapshots` tests them.
+        scene.set_snapshot_budget(u64::MAX);
         let mut batch = Batch::new();
         let mut effects = Effects::new();
         let root = scene.new_node_id(Owner::Yuna);
@@ -404,7 +456,9 @@ impl Run {
             id: root,
             kind: KindOf::Group,
             parent: None,
+            position: Point::default(),
             size: (400.0, 400.0),
+            snaps: false,
             translucent: false,
         }];
         if setting.near_the_bounds {
@@ -421,7 +475,9 @@ impl Run {
                 id: parent,
                 kind: KindOf::Group,
                 parent: None,
+                position: Point::default(),
                 size: (400.0, 400.0),
+                snaps: false,
                 translucent: false,
             });
             // The descriptions' table two short of full, by fills that draw nothing: the run's
@@ -442,7 +498,9 @@ impl Run {
             id: lock,
             kind: KindOf::Group,
             parent: Some(root),
+            position: Point::default(),
             size: (400.0, 400.0),
+            snaps: false,
             translucent: false,
         });
         scene
@@ -481,7 +539,7 @@ impl Run {
             view,
             config,
             nodes,
-            contents: HashMap::new(),
+            contents: Contents::default(),
             buffers: HashMap::new(),
             sources: HashMap::new(),
             generations: HashMap::new(),
@@ -512,9 +570,9 @@ impl Run {
         }
     }
 
-    fn pick(&self, pick: u8, kinds: &[KindOf], skip_root: bool) -> Option<usize> {
+    fn pick(&self, pick: u8, kinds: Kinds, skip_root: bool) -> Option<usize> {
         let candidates: Vec<usize> = (usize::from(skip_root)..self.nodes.len())
-            .filter(|&index| kinds.contains(&self.nodes[index].kind))
+            .filter(|&index| kinds(self.nodes[index].kind))
             .collect();
         if candidates.is_empty() {
             return None;
@@ -539,7 +597,7 @@ impl Run {
 
     fn create(&mut self, parent: u8, z: u8, kind: KindOf) -> NodeId {
         let parent = self
-            .pick(parent, &[KindOf::Group], false)
+            .pick(parent, GROUPS, false)
             .map(|index| self.nodes[index].id);
         let place = Rect::new(10.0, 9.5, 10.0, 8.0);
         self.create_at(parent, ZOrder::At(usize::from(z % 4)), kind, place)
@@ -558,6 +616,11 @@ impl Run {
             KindOf::Group => self.batch.create_group(id, parent, z),
             KindOf::Surface => self.batch.create_surface(id, parent, z),
             KindOf::Fill => self.batch.create_fill(id, parent, z),
+            KindOf::Snapshot(window) => {
+                self.batch.create_snapshot(id, parent, z, window);
+                self.freeze_contents(id, window);
+            }
+            KindOf::Preview(window) => self.batch.create_preview(id, parent, z, window),
         }
         self.batch.set_size(id, place.size());
         self.batch.set_position(
@@ -571,10 +634,27 @@ impl Run {
             id,
             kind,
             parent,
+            position: Point {
+                x: place.x,
+                y: place.y,
+            },
             size: (place.w, place.h),
+            snaps: false,
             translucent: false,
         });
         id
+    }
+
+    /// Keeps what the surfaces under `window` hold now for the snapshot `id` of it.
+    fn freeze_contents(&mut self, id: NodeId, window: NodeId) {
+        for node in &self.nodes {
+            if let Some(content) = self.contents.live.get(&node.id)
+                && self.is_below(node.id, window)
+            {
+                let frozen = self.contents.frozen.insert((id, node.id), content.clone());
+                assert!(frozen.is_none(), "a snapshot freezes once");
+            }
+        }
     }
 
     /// Sets the fill at `index` to the palette's colour `colour`. A colour not wholly opaque
@@ -595,6 +675,7 @@ impl Run {
             Raw::Group { parent, z, snaps } => {
                 let id = self.create(parent, z, KindOf::Group);
                 self.batch.set_snaps_corner(id, snaps);
+                self.nodes.last_mut().expect("just made").snaps = snaps;
             }
             Raw::Surface { parent, z } => {
                 // Most surfaces come with a buffer, as a client's first commit brings one.
@@ -608,8 +689,7 @@ impl Run {
                 self.paint(self.nodes.len() - 1, colour);
             }
             Raw::Destroy { pick } => {
-                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
-                let Some(index) = self.pick(pick, &all, true) else {
+                let Some(index) = self.pick(pick, EVERY, true) else {
                     return;
                 };
                 let id = self.nodes[index].id;
@@ -622,16 +702,18 @@ impl Run {
                     .collect();
                 self.nodes.retain(|node| !gone.contains(&node.id));
                 for node in gone {
-                    self.contents.remove(&node);
+                    self.contents.live.remove(&node);
+                    self.contents
+                        .frozen
+                        .retain(|(snapshot, _), _| *snapshot != node);
                     self.buffers.remove(&node);
                     self.sources.remove(&node);
                 }
             }
             Raw::Move { pick, parent, z } => {
-                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
                 let (Some(index), Some(parent)) = (
-                    self.pick(pick, &all, true),
-                    self.pick(parent, &[KindOf::Group], false),
+                    self.pick(pick, EVERY, true),
+                    self.pick(parent, GROUPS, false),
                 ) else {
                     return;
                 };
@@ -644,18 +726,17 @@ impl Run {
                 self.nodes[index].parent = Some(parent);
             }
             Raw::Position { pick, x, y } => {
-                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
-                if let Some(index) = self.pick(pick, &all, true) {
+                if let Some(index) = self.pick(pick, EVERY, true) {
                     let position = Point {
                         x: f64::from(x) / 8.0 * self.spread,
                         y: f64::from(y) / 8.0 * self.spread,
                     };
                     self.batch.set_position(self.nodes[index].id, position);
+                    self.nodes[index].position = position;
                 }
             }
             Raw::Size { pick, w, h } => {
-                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
-                if let Some(index) = self.pick(pick, &all, true) {
+                if let Some(index) = self.pick(pick, EVERY, true) {
                     let grow = (self.spread / 2.0).max(1.0);
                     let size = (f64::from(w) / 4.0 * grow, f64::from(h) / 4.0 * grow);
                     self.batch.set_size(
@@ -669,14 +750,13 @@ impl Run {
                 }
             }
             Raw::Opacity { pick, level } => {
-                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
-                if let Some(index) = self.pick(pick, &all, true) {
+                if let Some(index) = self.pick(pick, EVERY, true) {
                     let opacity = [0.0, 0.25, 0.5, 1.0, 1.0, 1.0][usize::from(level) % 6];
                     self.batch.set_opacity(self.nodes[index].id, opacity);
                 }
             }
             Raw::Opaque { pick, shape } => {
-                let Some(index) = self.pick(pick, &[KindOf::Surface, KindOf::Fill], false) else {
+                let Some(index) = self.pick(pick, DRAWING, false) else {
                     return;
                 };
                 let (w, h) = self.nodes[index].size;
@@ -693,14 +773,13 @@ impl Run {
                 self.batch.set_opaque_region(self.nodes[index].id, &rects);
             }
             Raw::Radius { pick, radius } => {
-                if let Some(index) = self.pick(pick, &[KindOf::Surface, KindOf::Fill], false) {
+                if let Some(index) = self.pick(pick, DRAWING, false) {
                     let radius = [0.0, 1.5, 3.0, 10.0][usize::from(radius) % 4];
                     self.batch.set_corner_radius(self.nodes[index].id, radius);
                 }
             }
             Raw::Clip { pick, clip } => {
-                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
-                if let Some(index) = self.pick(pick, &all, true) {
+                if let Some(index) = self.pick(pick, EVERY, true) {
                     let clip = clip.map(|(x, y, w, h)| {
                         Rect::new(
                             f64::from(x % 64) / 8.0 - 2.0,
@@ -718,26 +797,26 @@ impl Run {
                 none,
                 ref damage,
             } => {
-                if let Some(index) = self.pick(pick, &[KindOf::Surface], false) {
+                if let Some(index) = self.pick(pick, SURFACES, false) {
                     self.attach(index, size, none, damage);
                 }
             }
             Raw::Damage { pick, ref damage } => {
-                let Some(index) = self.pick(pick, &[KindOf::Surface], false) else {
+                let Some(index) = self.pick(pick, SURFACES, false) else {
                     return;
                 };
                 let id = self.nodes[index].id;
                 let generation = self.next_generation(id);
                 let rects = buffer_rects(damage);
                 self.batch.damage_surface(id, generation, &rects);
-                if let Some(content) = self.contents.get_mut(&id) {
+                if let Some(content) = self.contents.live.get_mut(&id) {
                     for rect in rects {
                         content.damage(rect, generation);
                     }
                 }
             }
             Raw::Source { pick, source } => {
-                let Some(index) = self.pick(pick, &[KindOf::Surface], false) else {
+                let Some(index) = self.pick(pick, SURFACES, false) else {
                     return;
                 };
                 let id = self.nodes[index].id;
@@ -759,7 +838,7 @@ impl Run {
                 };
             }
             Raw::BufferTransform { pick, transform } => {
-                if let Some(index) = self.pick(pick, &[KindOf::Surface], false) {
+                if let Some(index) = self.pick(pick, SURFACES, false) {
                     self.batch.set_buffer_transform(
                         self.nodes[index].id,
                         Transform::ALL[usize::from(transform) % 8],
@@ -767,31 +846,32 @@ impl Run {
                 }
             }
             Raw::Placement { pick, which } => {
-                if let Some(index) = self.pick(pick, &[KindOf::Surface], false) {
+                if let Some(index) = self.pick(pick, SURFACES, false) {
                     let placement =
                         [Placement::Edges, Placement::Root, Placement::X11][usize::from(which) % 3];
                     self.batch.set_placement(self.nodes[index].id, placement);
                 }
             }
             Raw::Axis { pick, axis } => {
-                if let Some(index) = self.pick(pick, &[KindOf::Group], false) {
+                if let Some(index) = self.pick(pick, GROUPS, false) {
                     let axis =
                         [None, Some(Axis::Horizontal), Some(Axis::Vertical)][usize::from(axis) % 3];
                     self.batch.set_axis(self.nodes[index].id, axis);
                 }
             }
             Raw::Snaps { pick, snaps } => {
-                if let Some(index) = self.pick(pick, &[KindOf::Group], false) {
+                if let Some(index) = self.pick(pick, GROUPS, false) {
                     self.batch.set_snaps_corner(self.nodes[index].id, snaps);
+                    self.nodes[index].snaps = snaps;
                 }
             }
             Raw::Colour { pick, colour } => {
-                if let Some(index) = self.pick(pick, &[KindOf::Fill], false) {
+                if let Some(index) = self.pick(pick, FILLS, false) {
                     self.paint(index, colour);
                 }
             }
             Raw::Description { pick, which } => {
-                if let Some(index) = self.pick(pick, &[KindOf::Surface, KindOf::Fill], false) {
+                if let Some(index) = self.pick(pick, DRAWING, false) {
                     let description = which.map(description);
                     self.batch
                         .set_description(self.nodes[index].id, description.as_ref());
@@ -809,19 +889,102 @@ impl Run {
                 vertical,
             } => self.strip(count, colour, vertical),
             Raw::NeverCaptured { pick, never } => {
-                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
-                if let Some(index) = self.pick(pick, &all, false) {
+                if let Some(index) = self.pick(pick, EVERY, false) {
                     self.batch.set_never_captured(self.nodes[index].id, never);
                 }
             }
             Raw::Cursor { pick, cursor } => {
-                let all = [KindOf::Group, KindOf::Surface, KindOf::Fill];
-                if let Some(index) = self.pick(pick, &all, false) {
+                if let Some(index) = self.pick(pick, EVERY, false) {
                     self.batch.set_cursor(self.nodes[index].id, cursor);
                 }
             }
+            Raw::Freeze {
+                window,
+                preview,
+                elsewhere,
+                z,
+            } => {
+                let Some(window) = self.pick(window, GROUPS, true) else {
+                    return;
+                };
+                let window = self.nodes[window].clone();
+                let kind = if preview {
+                    KindOf::Preview(window.id)
+                } else {
+                    KindOf::Snapshot(window.id)
+                };
+                let Point { x, y } = window.position;
+                let (parent, place) = match elsewhere {
+                    None => {
+                        // Groups the run knows without their parent lie in the bounds' chain.
+                        let parent = window.parent.unwrap_or(self.nodes[0].id);
+                        (parent, Rect::new(x, y, window.size.0, window.size.1))
+                    }
+                    Some((parent, w, h)) => {
+                        let parent = self.pick(parent, GROUPS, false).expect("the root");
+                        let (w, h) = (f64::from(w) / 4.0, f64::from(h) / 4.0);
+                        let place = Rect::new(x + 3.5, y, w * self.spread, h * self.spread);
+                        (self.nodes[parent].id, place)
+                    }
+                };
+                let z = ZOrder::At(usize::from(z % 6));
+                self.create_at(Some(parent), z, kind, place);
+                self.reach.snapshots += usize::from(!preview);
+                self.reach.previews += usize::from(preview);
+            }
             Raw::Lock { locked } => self.batch.set_locked(locked),
         }
+    }
+
+    /// Puts a snapshot and a preview of some groups at the group's own place, and checks that each
+    /// draws exactly the entries the group draws: both views' too, whose lists stay right.
+    fn check_twins(&mut self) -> Result<(), TestCaseError> {
+        self.batch.clear();
+        self.batch.set_locked(false);
+        let groups: Vec<ModelNode> = (self.nodes.iter().skip(1))
+            .filter(|node| node.kind == KindOf::Group && node.parent.is_some())
+            .take(4)
+            .cloned()
+            .collect();
+        let mut twins = Vec::new();
+        for group in groups {
+            let place = Rect::new(
+                group.position.x,
+                group.position.y,
+                group.size.0,
+                group.size.1,
+            );
+            for kind in [KindOf::Snapshot(group.id), KindOf::Preview(group.id)] {
+                // A preview always snaps its corner: it lies as its group does when that does too.
+                if matches!(kind, KindOf::Preview(_)) && !group.snaps {
+                    continue;
+                }
+                let twin = self.create_at(group.parent, ZOrder::Top, kind, place);
+                twins.push((twin, group.id));
+            }
+        }
+        let applied = self.scene.apply(&self.batch, &mut self.effects);
+        prop_assert!(applied.is_ok(), "the twins were refused: {applied:?}");
+        let view = self.scene.add_view(self.config).expect("room for a view");
+        let list = common::latch(&mut self.scene, view, 0);
+        let direct = common::entries_direct(&list);
+        for (twin, group) in twins {
+            // The snapshots and the previews in the group are not drawn through another.
+            let own: Vec<_> = (direct.iter())
+                .filter(|entry| self.is_below(entry.node, group))
+                .map(|entry| common::look(entry))
+                .collect();
+            let through: Vec<_> = common::entries_through(&list, twin)
+                .iter()
+                .map(common::look)
+                .collect();
+            prop_assert_eq!(&through, &own, "{:?} does not draw {:?}", twin, group);
+            self.reach.twins_checked += 1;
+            self.reach.twins_entries += own.len();
+        }
+        self.scene.return_list(list, &mut self.effects);
+        self.scene.remove_view(view).expect("the new view");
+        self.step(&[], false)
     }
 
     /// Writes an ordered group under the root, across and past the view, holding 130 to 385 fills
@@ -921,24 +1084,26 @@ impl Run {
         if none {
             self.batch.set_buffer(id, None, generation, &rects);
             self.buffers.remove(&id);
-            self.contents.remove(&id);
+            self.contents.live.remove(&id);
             return;
         }
         let (width, height) = SIZES[usize::from(size) % SIZES.len()];
         let buffer = NewBuffer {
             id: BufferId(self.next_buffer),
             size: BufferSize { width, height },
+            bytes: 4 * u64::from(width) * u64::from(height),
         };
         self.next_buffer += 1;
         self.batch.set_buffer(id, Some(buffer), generation, &rects);
         let key = self.key_of(id);
         let same_size = self.buffers.get(&id) == Some(&(width, height));
-        if same_size && let Some(content) = self.contents.get_mut(&id) {
+        if same_size && let Some(content) = self.contents.live.get_mut(&id) {
             for rect in rects {
                 content.damage(rect, generation);
             }
         } else {
             self.contents
+                .live
                 .insert(id, Content2d::new(key, width, height, generation));
         }
         self.buffers.insert(id, (width, height));
@@ -1033,7 +1198,7 @@ impl Run {
                 self.reach.blanks_drawn += list
                     .entries()
                     .iter()
-                    .filter(|entry| entry.content == Content::Fill(BLANK))
+                    .filter(|entry| entry.content == Content::Fill(common::BLACK))
                     .count();
                 self.count_locked(&list);
                 if let Some((view, frame)) = list.copy_of() {
@@ -1131,6 +1296,12 @@ impl Run {
         let reach = &mut self.reach;
         reach.lists_checked += 1;
         let entries = list.entries();
+        for run in list.throughs() {
+            match run.through {
+                Through::Snapshot(_) => reach.entries_through_snapshots += run.entries.len(),
+                Through::Preview(_) => reach.entries_through_previews += run.entries.len(),
+            }
+        }
         reach.entries_with_a_description += entries
             .iter()
             .filter(|entry| entry.description.is_some())
@@ -1142,21 +1313,13 @@ impl Run {
     }
 }
 
-/// What the capture draws in place of a node never captured; no fill of the palette is black.
-const BLANK: Colour = Colour {
-    red: 0.0,
-    green: 0.0,
-    blue: 0.0,
-    alpha: 1.0,
-};
-
 /// Checks `list` against the rasteriser as [`Run::check`] checks the first view's, `images` the
 /// whole images of its view's last lists: every entry's damage inside its visible region, and
 /// for every age it knows, the image of that age redrawn inside its damage the list drawn whole.
 /// Keeps the list drawn whole in `images`, and gives it.
 fn check_list(
     list: &RenderList,
-    contents: &HashMap<NodeId, Content2d>,
+    contents: &Contents,
     images: &mut Vec<Image>,
 ) -> Result<Image, TestCaseError> {
     let whole = common::draw_whole(list, contents);
@@ -1236,7 +1399,8 @@ fn a_frame_redrawn_inside_its_damage_equals_the_frame_drawn_whole_at_every_age()
             let mut run = Run::new(&setting);
             let checked = batches
                 .iter()
-                .try_for_each(|(batch, newer_first)| run.step(batch, *newer_first));
+                .try_for_each(|(batch, newer_first)| run.step(batch, *newer_first))
+                .and_then(|()| run.check_twins());
             reach.borrow_mut().add(&run.reach);
             checked
         })

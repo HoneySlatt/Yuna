@@ -15,7 +15,8 @@
 //!
 //! Nor does a warm latch of the views a session adds to its output's: a capture that blanks a
 //! window never captured and leaves the cursors out, a capture that copies the output, and a view
-//! rooted at a window, while the lock comes and goes, with one frame in flight and with two.
+//! rooted at a window, while the lock comes and goes, with one frame in flight and with two. The
+//! output shows, besides its windows, a snapshot of one and a preview of the one that commits.
 
 #![expect(
     unsafe_code,
@@ -166,6 +167,7 @@ fn steady_large_batches_allocate_nothing_once_warm() {
                 width: 4,
                 height: 4,
             },
+            bytes: 64,
         };
         batch.set_buffer(surface, Some(buffer), 1, &[]);
         surfaces.push(surface);
@@ -215,7 +217,8 @@ fn steady_large_batches_allocate_nothing_once_warm() {
 /// A session's scene as its captures meet it: 30 windows, one never captured, and in front the
 /// output's lock group and the cursors' group, Yuna's, both shown while locked. Its views: the
 /// output, a capture that blanks and leaves the cursors out, a capture that copies the output,
-/// and a view rooted at a window. Each keeps its lists out up to its frames in flight less one.
+/// and a view rooted at a window. In front of the windows, a snapshot of one closed since and a
+/// preview of the one that commits. Each keeps its lists out up to its frames in flight less one.
 struct Captured {
     scene: yuna_scene::Scene,
     batch: yuna_scene::Batch,
@@ -239,6 +242,8 @@ struct Captured {
 #[derive(Debug, Default)]
 struct Latched {
     lists: [u32; 4],
+    /// Entries drawn through the snapshot or the preview.
+    through: usize,
     copies: u32,
     locked: u32,
 }
@@ -287,12 +292,26 @@ impl Captured {
                     width: 570,
                     height: 390,
                 },
+                bytes: 889200,
             };
             batch.set_buffer(surface, Some(buffer), 1, &[]);
             windows.push((group, surface));
         }
         let never_captured = windows[3].0;
         batch.set_never_captured(never_captured, true);
+        scene.set_snapshot_budget(yuna_scene::snapshot_budget(3_840 * 2_160));
+        for (index, x) in [(7, 100.0), (5, 900.0)] {
+            let node = scene.new_node_id(Owner::Yuna);
+            let window = windows[index].0;
+            if index == 7 {
+                batch.create_snapshot(node, Some(root), ZOrder::Top, window);
+                batch.destroy(window);
+            } else {
+                batch.create_preview(node, Some(root), ZOrder::Top, window);
+            }
+            batch.set_position(node, Point { x, y: 700.0 });
+            batch.set_size(node, Size { w: 500.0, h: 300.0 });
+        }
         let lock = scene.new_node_id(Owner::Yuna);
         batch.create_group(lock, Some(root), ZOrder::Top);
         batch.set_size(
@@ -336,6 +355,7 @@ impl Captured {
                 width: 36,
                 height: 36,
             },
+            bytes: 5184,
         };
         batch.set_buffer(pointer, Some(pointer_buffer), 1, &[]);
         scene.apply(&batch, &mut effects).expect("the session");
@@ -462,6 +482,8 @@ impl Captured {
                 latched.lists[index] += 1;
                 latched.copies += u32::from(list.copy_of().is_some());
                 latched.locked += u32::from(list.locked());
+                let runs = list.throughs().iter();
+                latched.through += runs.map(|run| run.entries.len()).sum::<usize>();
                 out.push_back(list);
             }
             while out.len() >= usize::from(self.frames_in_flight) {
@@ -502,9 +524,10 @@ fn captures_a_windows_view_and_the_lock_allocate_nothing_once_warm() {
         assert!(
             latched.lists.iter().all(|&lists| lists > 0)
                 && latched.copies > 0
-                && latched.locked > 0,
+                && latched.locked > 0
+                && latched.through > 0,
             "{frames_in_flight} in flight: every view latched a list, a capture copied, the lock \
-             showed: {latched:?}"
+             showed, a snapshot and a preview were drawn: {latched:?}"
         );
         assert!(
             allocating.is_empty(),

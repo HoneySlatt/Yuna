@@ -62,8 +62,7 @@ pub(crate) fn apply(transform: Transform, a: f64, b: f64) -> (f64, f64) {
     )
 }
 
-/// The transform that does `inner`, then `outer`. Found by where the two take three corners,
-/// which tell the eight apart.
+/// The transform that does `inner`, then `outer`.
 pub(crate) fn compose(outer: Transform, inner: Transform) -> Transform {
     // The usual case at each entry the latch emits: a buffer shown as it is, or an output as it
     // is.
@@ -73,6 +72,14 @@ pub(crate) fn compose(outer: Transform, inner: Transform) -> Transform {
     if outer == Transform::Normal {
         return inner;
     }
+    compose_turned(outer, inner)
+}
+
+/// [`compose`] of two transforms neither of which leaves things as they are: found by where the
+/// two take three corners, which tell the eight apart.
+// Kept out of `emit`, which rarely meets it.
+#[cold]
+fn compose_turned(outer: Transform, inner: Transform) -> Transform {
     let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)];
     let both = corners.map(|(a, b)| {
         let (a, b) = apply(inner, a, b);
