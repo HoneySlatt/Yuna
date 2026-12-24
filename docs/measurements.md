@@ -9,6 +9,40 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.8a2 — Who makes a client late at 240 Hz (2026-12-24)
+
+SlimeEngine's `window` example, Vulkan on lavapipe, one window of 1280 × 720, 600 frames asked at 240
+a second, on a headless output of 1920 × 1080 at 240 Hz; on the Ryzen 7 7800X3D, governor
+`powersave`. A frame is late when it comes more than 6 ms after the one before. Weston 16 draws
+with its pixman renderer, as it did in SlimeEngine's CI. No run was made on the runner itself.
+
+- **Under the same load, the drawing's cost decides.** Yuna, the example and four busy processes
+  held to the same four threads, eight rounds in turn, 4,800 frames each; other sessions used 4 to 13
+  cores besides, in every round. Yuna `d1b9fe2`, which SlimeEngine pins:
+
+  | Compositor | Late | Rounds, least and most | Its CPU a frame |
+  |---|---:|---:|---:|
+  | Yuna on llvmpipe | 4,607 (96 %) | 567 to 585 of 600 | 5.8 to 6.2 ms |
+  | Yuna on the GPU (`--gpu`) | 2,000 (42 %) | 202 to 347 | 0.31 to 0.41 ms |
+  | Weston, pixman | 961 (20 %) | 84 to 242 | 0.74 to 0.84 ms |
+
+  The order is the same in all eight. Yuna on the GPU still doubles Weston's late frames, for less
+  CPU: why is not known.
+- **On a quiet machine**, the same four threads and no busy process: 13 late of 2,360 for `78826cb`,
+  6 of 2,360 for `d1b9fe2`, 3 of 1,770 for Weston. SlimeEngine's runner saw 2.5 to 7.8 %: such a run
+  does not show it.
+- **Why the drawing counts**: Yuna draws and waits for it on its one event loop, and sends the frame
+  callbacks after. The client has the period less Yuna's drawing to make its next frame. 2 ms added
+  to the drawing, in a copy, took 54 late frames of 589 to all of them, in one pair of runs.
+- **What made each of 108 late frames**, traced in the two least loaded runs, other programs using
+  2.4 and 4.9 cores: Yuna's drawing too long, 56; the client's rendering, 36, the example and
+  lavapipe not told apart; Yuna woken late or reading the commit late, 9; the client woken late, 7.
+- **Not explained**: a few single gaps of 0.1 to 0.8 s in early runs, in Yuna.
+- **Not the deadline's lead**, by reading: with a steady lead, the client's time is the period less
+  the drawing wherever the deadline lies. No run changed the lead.
+- **Sending the callbacks before the drawing does not cure it**: 85 late against 54, in one pair of
+  runs. The commit then waits for the loop, still held by the drawing.
+
 ## M2.8a — The scene fed and checked (2026-12-24)
 
 Counts, which no load moves, on the high tier's desktop (Ryzen 7 7800X3D, 32 GB, Linux 7.3.9,
