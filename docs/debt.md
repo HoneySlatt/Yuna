@@ -771,8 +771,9 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 - SlimeEngine's windowed lifecycle test, which the SlimeEngine workflow runs in Yuna, compares two
   readings of the clock taken one after the other: a runner that stalls between them fails it, as on
   2026-12-24, 117 ms measured where the frame said 17, with a `yuna` whose code had passed the day
-  before. The repair is SlimeEngine's, put to the owner; until then such a failure is read before it
-  is run again.
+  before. It failed again that day with the same two figures, on frame 1: 100 ms too many twice is
+  not a chance stall, and its cause is not known. The repair is SlimeEngine's, put to the owner;
+  until then such a failure is read before it is run again.
 
 ## WLCS
 
