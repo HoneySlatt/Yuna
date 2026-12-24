@@ -926,6 +926,7 @@ fn a_program_that_stops_answering_is_skipped_until_it_answers() {
                 && programs[1].reply(serials[1]).is_some()
                 && bus.apps().len() == 2
                 && all_walkable(bus)
+                && all_answered(bus)
         },
     );
     staying.held = Some(Vec::new());
@@ -940,10 +941,23 @@ fn a_program_that_stops_answering_is_skipped_until_it_answers() {
         ["no answer within 3 s", "no answer within 3 s"],
         "{first}"
     );
-    let held =
-        staying.held.as_ref().map_or(0, Vec::len) + leaving.held.as_ref().map_or(0, Vec::len);
+    // On a loaded machine, a call sent well after the walk began has its own deadline later than the
+    // walk's, and one just sent is still on its way to its program.
+    bus.run_until(
+        "the calls left are read by their programs, and overdue",
+        &mut [&mut staying, &mut leaving],
+        |bus, programs| {
+            let held = |program: &Program| program.held.as_ref().map_or(0, Vec::len);
+            let flights = &bus.accessibility.buses.accessibility[&bus.seat].flights;
+            stuck(bus) == programs.iter().map(|program| held(program)).sum::<usize>()
+                && programs.iter().all(|program| {
+                    let room = flights.room(&program.name(), Instant::now());
+                    matches!(room, Room::NotAnswering { .. })
+                })
+        },
+    );
+    let held = stuck(&bus);
     assert!(held > 0);
-    assert_eq!(stuck(&bus), held);
     assert_eq!(
         bus.accessibility.buses.accessibility[&bus.seat]
             .flights
@@ -1026,6 +1040,16 @@ fn press_call(bus: &mut Bus, id: u64) {
     assert!(refused.is_none(), "{refused:?}");
 }
 
+/// Whether every call Yuna made on the seat's accessibility bus has its reply, what it asks of a
+/// program that embeds included: one still on its way would be taken for a walk's by a program that
+/// holds its calls from then on.
+fn all_answered(bus: &Bus) -> bool {
+    bus.accessibility.buses.accessibility[&bus.seat]
+        .daemon
+        .pending
+        .is_empty()
+}
+
 /// A program of the test's own, embedded on the bus with `children` under its root, its process
 /// known, so that a walk takes it.
 fn embedded(bus: &mut Bus, children: &[&str]) -> Program {
@@ -1035,7 +1059,9 @@ fn embedded(bus: &mut Bus, children: &[&str]) -> Program {
     bus.run_until(
         "the toolkit is embedded and its process known",
         &mut [&mut toolkit],
-        |bus, programs| programs[0].reply(embedded).is_some() && all_walkable(bus),
+        |bus, programs| {
+            programs[0].reply(embedded).is_some() && all_walkable(bus) && all_answered(bus)
+        },
     );
     toolkit
 }
