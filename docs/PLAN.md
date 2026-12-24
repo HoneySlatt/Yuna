@@ -94,11 +94,10 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)). *Done when*,
   on every headless and WLCS test, the scene draws what Smithay draws and its damage holds every
   pixel that changed.
-- **M2.8a2 Late frames at 240 Hz**, asked by SlimeEngine ([needs](client-needs.md)), before its new
-  machine is calibrated. *Done when* measures say whether Yuna, the client, lavapipe or the
-  runner is late, Weston and Yuna run on the same code and machine, and the fault is fixed if it is
-  Yuna's, told to the owner if not. Then, without a date: data control on agents' seats, before
-  SlimeEngine's M6d.8; the client's own frame in a test.
+- **M2.8a2 Late frames at 240 Hz**, asked by SlimeEngine ([needs](client-needs.md)) before its new
+  machine is calibrated. *Done when* measures, Weston and Yuna on the same code and machine, say
+  who is late: Yuna, the client, lavapipe or the runner. A fault of Yuna's is fixed, at M2.8c if it
+  is the deadline's lead, rewritten there. SlimeEngine's next needs have no date.
 - **M2.8b The Vulkan renderer, alone.** `yuna-render`, from render lists, with no compositor:
   blends as
   [ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md) says,
