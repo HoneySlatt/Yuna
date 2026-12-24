@@ -56,7 +56,7 @@ fn compositor_with(settings: Settings) -> Compositor {
         clock: ClockMode::Manual,
         listen: false,
         animations: settings,
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts")
 }
@@ -69,7 +69,7 @@ fn agent_compositor() -> (Compositor, SeatId, OutputId) {
         clock: ClockMode::Manual,
         listen: false,
         animations: animations(),
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     let seat = compositor.add_seat().expect("a seat");
@@ -1073,7 +1073,7 @@ impl AnimatedMcp {
             listen: false,
             announce_owner_seat: false,
             animations: animations(),
-            ..Config::default()
+            ..crate::checked()
         })
         .expect("the compositor starts");
         let (input, requests) = UnixStream::pair().expect("a socket pair");

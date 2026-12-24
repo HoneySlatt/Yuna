@@ -1,6 +1,6 @@
 # 0193. The scene as built: a group's box clips, ordered groups draw by place, lists name their scene
 
-- Status: Accepted
+- Status: Accepted; superseded in part by 0205 (a node past the device limit)
 - Date: 2026-12-14
 
 ## Context

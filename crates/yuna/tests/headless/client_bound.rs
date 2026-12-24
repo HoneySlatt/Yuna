@@ -29,7 +29,7 @@ fn compositor_with_a_seat() -> (Compositor, SeatId) {
         outputs: Vec::new(),
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     let seat = compositor.add_seat().expect("a seat");

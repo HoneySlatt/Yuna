@@ -65,7 +65,7 @@ impl Hostile {
             clock: ClockMode::Real,
             listen: false,
             xwayland: Some(XwaylandConfig::default()),
-            ..Config::default()
+            ..crate::checked()
         })
         .expect("the compositor starts");
         let seat = compositor.add_seat().expect("a seat");

@@ -9,6 +9,44 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.8a — The scene fed and checked (2026-12-24)
+
+Counts, which no load moves, on the high tier's desktop (Ryzen 7 7800X3D, 32 GB, Linux 7.3.9,
+rustc 1.100.1), other projects' builds running beside.
+
+- **What the check saw** ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)):
+  every frame of the 624 headless tests and of WLCS's 149, and of 3,600 random sequences of
+  requests beyond the tests' own (`PROPTEST_CASES=450`, each of the four tests twice): no
+  difference left. On the way it found one bug of the scene, a node past the device limit
+  squeezed, and several of the feed.
+- **That it sees faults**: each of four put in the feed by hand, then the headless tests without
+  the random ones, stopped at 280 s:
+
+  | Fault | Tests failed |
+  |---|---:|
+  | a surface's damage cut to its left half | 38 |
+  | a popup a pixel to the right | 16 |
+  | a group's change of opacity not sent | 3 |
+  | the groups never restacked | 40 |
+
+- **What it costs the tests**: with and without the check, side by side on a loaded machine, 342 s
+  against 331 s for 619 headless tests. The program, which leaves it off, pays nothing.
+- **The latch's instructions**, a repeat of each case of `crates/yuna-scene/examples/latch.rs`,
+  built as the parity script builds it, callgrind at 40 and 20 repeats, the difference over 20.
+  Before: `35e003b`; after: a node past the device limit cut with its source, on a path of its own.
+
+  | Case | Before | After |
+  |---|---:|---:|
+  | grid-15, one surface committed | 47,435 | 46,861 |
+  | grid-1500, one surface committed | 3,494,435 | 3,437,431 |
+  | grid-1500, the camera moved | 6,932,500 | 6,875,500 |
+  | grid-1500, a window opened, one closed | 3,429,406 | 3,372,410 |
+  | grid-1500, 1,500 overlapping opaque windows | 3,276,134 | 3,219,130 |
+  | strip-10000, the camera moved | 66,396 | 65,784 |
+
+  Some 38 fewer an entry. The first build, which cut the source inside `emit`, cost 36 more an
+  entry, and the parity script refused it.
+
 ## M2.7c — Snapshots and previews in the scene (2026-12-24)
 
 Counts, which no load moves, but for the latch's time, on the high tier's desktop (Ryzen 7 7800X3D,

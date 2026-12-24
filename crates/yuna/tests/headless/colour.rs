@@ -27,7 +27,7 @@ fn compositor() -> Compositor {
         outputs: vec![mode.with_hdr(PG32UCDM), mode],
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts")
 }

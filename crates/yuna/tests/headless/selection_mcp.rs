@@ -870,7 +870,7 @@ impl X11Mcp {
             listen: false,
             announce_owner_seat: false,
             xwayland: Some(XwaylandConfig::default()),
-            ..Config::default()
+            ..crate::checked()
         })
         .expect("the compositor starts");
         let mut mcp = Mcp::serving(compositor);

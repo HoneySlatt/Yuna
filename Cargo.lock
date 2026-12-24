@@ -948,6 +948,7 @@ dependencies = [
  "yuna-layout",
  "yuna-motion",
  "yuna-process",
+ "yuna-scene",
  "yuna-types",
  "zbus",
 ]

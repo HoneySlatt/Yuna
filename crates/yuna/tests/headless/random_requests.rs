@@ -1068,7 +1068,7 @@ fn compositor(animations: Animations) -> Compositor {
             off: animations == Animations::Off,
             ..Settings::default()
         },
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts")
 }

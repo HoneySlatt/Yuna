@@ -132,11 +132,20 @@ pub(crate) fn in_its_own_process(story: &str, variables: &[(&str, &str)]) -> boo
     false
 }
 
+/// The configuration the stories start from: the default one, each frame checked against Yuna's
+/// scene (ADR-0205).
+fn checked() -> Config {
+    Config {
+        check_scene: true,
+        ..Config::default()
+    }
+}
+
 fn manual_compositor() -> Compositor {
     Compositor::new(Config {
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..checked()
     })
     .expect("the compositor starts")
 }
@@ -973,7 +982,7 @@ fn an_output_beyond_the_renderers_limit_is_refused() {
         outputs: vec![too_wide],
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..checked()
     });
     assert!(matches!(started, Err(Error::InvalidOutput(_))));
 }
@@ -988,7 +997,7 @@ fn outputs_are_numbered_and_laid_out_left_to_right() {
         ],
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..checked()
     })
     .expect("the compositor starts");
     assert_eq!(compositor.outputs(), vec![OutputId(1), OutputId(2)]);
@@ -1081,7 +1090,7 @@ fn a_compositor_starts_while_another_thread_drops_the_last_one() {
             outputs: vec![mode],
             clock: ClockMode::Manual,
             listen: false,
-            ..Config::default()
+            ..checked()
         })
     };
     let rounds = 100;
@@ -1134,7 +1143,7 @@ fn a_compositor_without_an_output_starts_and_rests() {
         outputs: Vec::new(),
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..checked()
     })
     .expect("the compositor starts");
     assert_eq!(compositor.outputs(), Vec::new());

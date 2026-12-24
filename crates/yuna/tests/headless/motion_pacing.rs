@@ -97,7 +97,7 @@ fn columns_under_the_carrier(mode: OutputMode) -> (Compositor, Client, Duration)
         clock: ClockMode::Manual,
         listen: false,
         animations: animations(),
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     let mut client = Client::connect(&mut compositor);
@@ -551,7 +551,7 @@ fn on_a_vrr_output_a_motion_alone_arms_a_refresh_each_shortest_refresh() {
         clock: ClockMode::Manual,
         listen: false,
         animations: animations(),
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     let mut client = Client::connect(&mut compositor);

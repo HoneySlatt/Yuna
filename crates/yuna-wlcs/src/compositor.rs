@@ -83,6 +83,8 @@ impl WlcsCompositor {
             // `yuna mcp` announces none either.
             announce_owner_seat: false,
             xwayland: None,
+            // Each frame WLCS brings about is one more for the scene to be checked on.
+            check_scene: true,
             ..Config::default()
         };
         // Off whatever the default becomes: WLCS checks where a window is right after it placed

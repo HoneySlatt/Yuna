@@ -38,7 +38,7 @@ mod x11_surface;
 use x11_surface::X11SurfaceElement;
 pub(crate) use x11_surface::{
     x11_menu_element, x11_menu_origin, x11_menu_rect, x11_offset_on, x11_surface_corner,
-    x11_surface_origin, x11_surface_size, x11_window_element,
+    x11_surface_origin, x11_surface_size, x11_view, x11_window_element,
 };
 
 /// The EGL device the renderer draws on.
@@ -58,6 +58,17 @@ pub enum Device {
 /// level, so that no driver rounds it otherwise (a blue of 0.1, 25.5 levels, gave llvmpipe 26
 /// and radeonsi 25).
 const BACKGROUND: Color32F = Color32F::new(20.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, 1.0);
+
+/// [`BACKGROUND`], as the scene takes it.
+pub(crate) fn background() -> yuna_scene::Colour {
+    let [red, green, blue, alpha] = BACKGROUND.components();
+    yuna_scene::Colour {
+        red,
+        green,
+        blue,
+        alpha,
+    }
+}
 
 render_elements! {
     /// An element of a frame: part of a Wayland client's surface, cut to its window's rectangle,
@@ -268,22 +279,11 @@ pub(crate) fn popup_elements(
         Rectangle::from_size((to_i32(output.mode.width()), to_i32(output.mode.height())).into());
     let mut elements = Vec::new();
     for (popup, at) in PopupManager::popups_for_surface(toplevel) {
-        let corner: Point<i32, Physical> = (
-            ((rect.x - output.rect.x + f64::from(at.x)) * scale).round() as i32,
-            ((rect.y - output.rect.y + f64::from(at.y)) * scale).round() as i32,
-        )
-            .into();
-        let geometry = popup.geometry();
-        let offset: Point<i32, Physical> = (
-            (f64::from(geometry.loc.x) * scale).ceil() as i32,
-            (f64::from(geometry.loc.y) * scale).ceil() as i32,
-        )
-            .into();
         elements.extend(
             render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,
                 popup.wl_surface(),
-                corner - offset,
+                popup_surface_corner(rect, at, popup.geometry(), output),
                 scale,
                 alpha,
                 Kind::Unspecified,
@@ -294,6 +294,29 @@ pub(crate) fn popup_elements(
         );
     }
     elements
+}
+
+/// Where on `output`, in its pixels, a popup's surface has its corner: the popup's window geometry,
+/// `geometry` in its surface, is `at` from the corner of its window, whose rectangle is `rect`
+/// ([`popup_elements`]).
+pub(crate) fn popup_surface_corner(
+    rect: Rect,
+    at: Point<i32, Logical>,
+    geometry: Rectangle<i32, Logical>,
+    output: &VirtualOutput,
+) -> Point<i32, Physical> {
+    let scale = output.mode.scale().get();
+    let corner: Point<i32, Physical> = (
+        ((rect.x - output.rect.x + f64::from(at.x)) * scale).round() as i32,
+        ((rect.y - output.rect.y + f64::from(at.y)) * scale).round() as i32,
+    )
+        .into();
+    let offset: Point<i32, Physical> = (
+        (f64::from(geometry.loc.x) * scale).ceil() as i32,
+        (f64::from(geometry.loc.y) * scale).ceil() as i32,
+    )
+        .into();
+    corner - offset
 }
 
 /// Draws what changed of `output`'s elements, given front to back, and waits until the drawing

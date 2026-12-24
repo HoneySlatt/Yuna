@@ -179,6 +179,8 @@ files = [
     "crates/yuna/src/render.rs",
     "crates/yuna/src/render/x11_surface.rs",
     "crates/yuna/src/scale.rs",
+    "crates/yuna/src/scene/check.rs",
+    "crates/yuna/src/scene/read.rs",
     "crates/yuna/src/screencopy.rs",
     "crates/yuna/src/seats.rs",
     "crates/yuna/src/selection.rs",

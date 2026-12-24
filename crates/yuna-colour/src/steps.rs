@@ -5,7 +5,7 @@
 //! dimming, the display profile, the encoding; each present or absent. Gains act on encoded
 //! values; a filter, a profile and an encoding decode first
 //! ([ADR-0134](../../../docs/adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)).
-//! Nothing here applies a step: the renderer's shaders (M2.8) read these values, and Stage 5 fills
+//! Nothing here applies a step: the renderer's shaders (M2.8b) read these values, and Stage 5 fills
 //! them. Each value with a range is checked when it is made, so that a step holds no NaN and no
 //! gain past its range.
 

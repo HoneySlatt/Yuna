@@ -835,7 +835,7 @@ impl Run {
                 off: animations == Animations::Off,
                 ..Settings::default()
             },
-            ..Config::default()
+            ..crate::checked()
         })
         .expect("the compositor starts");
         compositor.watch_events();

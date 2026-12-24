@@ -47,6 +47,7 @@ mod popups;
 mod render;
 pub mod rest;
 mod scale;
+mod scene;
 mod screencopy;
 mod seats;
 mod selection;

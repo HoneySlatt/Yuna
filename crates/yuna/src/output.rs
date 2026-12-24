@@ -725,6 +725,9 @@ impl State {
         self.clock.disarm(Deadline::Presentation(id));
         self.fail_captures(id, "its output was removed", Failure::OutputGone);
         self.stop_capture_sessions(id);
+        if let Some(feed) = &mut self.scene_feed {
+            feed.output_removed(id);
+        }
         let removed = self.outputs.remove(index);
         let seat = removed.seat;
         for (_, mut feedback) in removed.held_feedback {

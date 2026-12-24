@@ -41,7 +41,7 @@ impl Mcp {
             clock,
             listen: false,
             announce_owner_seat: false,
-            ..Config::default()
+            ..crate::checked()
         })
         .expect("the compositor starts");
         Mcp::serving(compositor)

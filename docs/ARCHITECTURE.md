@@ -96,10 +96,10 @@ One Cargo workspace; its crates live in `crates/`.
 | `yuna-layout` | the layout model; its maps of ids hashed by rustc-hash ([ADR-0160](adr/0160-the-layouts-maps-hashed-by-rustc-hash.md)) | `yuna-types`, rustc-hash |
 | `yuna-motion` | the motion of the layout's arrangements | `yuna-layout`, `yuna-types` |
 | `yuna-colour` | the colour vocabulary: image descriptions as `color-management-v1` carries them, with no Wayland object; a view's final steps and its blend target, as data ([ADR-0186](adr/0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md)) | nothing |
-| `yuna-scene` | the retained scene, not yet wired: nodes changed by batches, refused whole; views that latch recycled render lists and find their damage per entry and per buffer age; occlusion, ordered groups and the release of buffers in two steps; the lock, captures' filters, a capture's copy of its output and views rooted at a window; snapshots of windows, within bounds, and live previews ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md), [ADR-0188](adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md), [ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md), [ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md), [ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)) | `yuna-types`, `yuna-colour`, rustc-hash |
+| `yuna-scene` | the retained scene, fed in the tests alone for now ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)): nodes changed by batches, refused whole; views that latch recycled render lists and find their damage per entry and per buffer age; occlusion, ordered groups and the release of buffers in two steps; the lock, captures' filters, a capture's copy of its output and views rooted at a window; snapshots of windows, within bounds, and live previews ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md), [ADR-0188](adr/0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md), [ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md), [ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md), [ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)) | `yuna-types`, `yuna-colour`, rustc-hash |
 | `yuna-surfaces` | the queue of commits and the surfaces' store, not yet wired ([ADR-0161](adr/0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) to [ADR-0167](adr/0167-the-content-update-graph-where-the-text-is-silent-drops-and-merges.md)) | `yuna-types`, rustc-hash |
 | `yuna-process` | what every program Yuna starts shares, a seat's programs under their init, `yuna-init`, its second executable ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)), what Yuna reads of a process in `/proc`, its limit of open files, the bounded reap of a process it killed, the signal handlers' pipes, the variables everything Yuna starts keeps, and random bytes ([ADR-0175](adr/0175-yuna-process-and-its-second-executable-yuna-init.md)); level 2 of the map, with `unsafe` code | rustix, tracing |
-| `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-types`, and the crates below |
+| `yuna` | the headless compositor as a library, its MCP server, and the `yuna` program (`src/main.rs`) | Smithay, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-process`, `yuna-scene`, `yuna-types`, and the crates below |
 | `yuna-wlcs` | [WLCS](#wlcs)'s integration module, a shared library WLCS loads, on the `yuna` library's interface | `yuna`, `yuna-types` |
 | `yuna-bench` | the rivals' bench, the parity script and WLCS's runner | nothing of Yuna's |
 
@@ -247,6 +247,7 @@ wires the crate behind a switch.
 | [`frame_record.rs`](../crates/yuna/src/frame_record.rs) | each seat's record of its frames, inputs and commits: three rings, written in place |
 | [`surfaces.rs`](../crates/yuna/src/surfaces.rs) | the boundary: each protocol module's surface state, double-buffered and applied as Smithay applies the surface's |
 | [`render.rs`](../crates/yuna/src/render.rs), `render/` | drawing: the one GLES renderer, and Yuna's element for X11 surfaces (`render/x11_surface.rs`) |
+| [`scene/`](../crates/yuna/src/scene/mod.rs) | in the tests alone: feeds `yuna-scene` what each frame shows, and checks its render list against that frame ([The scene, fed and checked](#the-scene-fed-and-checked)) |
 | [`scale.rs`](../crates/yuna/src/scale.rs) | the scale each surface is told |
 | [`dmabuf.rs`](../crates/yuna/src/dmabuf.rs) | `linux-dmabuf`: clients' dmabufs, checked and imported |
 | [`shell.rs`](../crates/yuna/src/shell.rs) | `xdg-shell` and `xdg-decoration` in front of the layout; `Toplevel`, the record both shells' windows share |
@@ -383,6 +384,26 @@ step; in short:
   `FAILED_DRAWINGS_LOG_PERIOD` at most; its presentation feedback is discarded and the captures
   waiting on it fail. A client's buffer that fails to draw is left out of the frame by Smithay's
   renderer, which logs it.
+
+### The scene, fed and checked
+
+GLES draws every frame. `yuna-scene` will draw them once Yuna's Vulkan renderer is in place;
+until then the tests feed it beside GLES and compare the two
+([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)). With
+`Config::check_scene`, at each refresh of an output, once its frame is drawn
+([`scene/`](../crates/yuna/src/scene/mod.rs)):
+
+1. `read.rs` writes the frame as a *picture*, plain values (`picture.rs`): a group for each window,
+   popup and X11 menu, back to front, and their surfaces, each with its place, its buffer and what
+   changed in it. A client's buffer keeps its name while it lives.
+2. `tree.rs` compares the picture with the output's last one and gives the scene one batch of what
+   changed. A batch refused costs this output its nodes, and the picture is fed again whole.
+3. The output's view latches, and `check.rs` compares its render list with Smithay's elements, one
+   by one, and its damage with the pixels that changed since the output's last frame. A
+   difference panics: the test fails.
+
+Only `read.rs` and `check.rs` name Smithay. The program leaves `check_scene` off: it makes no scene
+and pays nothing.
 
 ### A window's life
 
@@ -1166,7 +1187,9 @@ and each test file's documentation says what the file covers.
   captures, colours, X11 and XDND. `main.rs` holds the windows' stories and the helpers
   (`manual_compositor`, `advance_to`, `run_armed_deadlines`, `assert_rests`); one file per subject
   holds the others. Each test is a short story with exact figures, most on the default output,
-  3840 × 2160 at 240 Hz and scale 1.5.
+  3840 × 2160 at 240 Hz and scale 1.5. Each starts from `checked()`, the default configuration with
+  the scene fed and checked at every frame
+  ([above](#the-scene-fed-and-checked)); WLCS's compositor does too.
 - **Robustness**: `misbehaving.rs` and `x11_misbehaving.rs` run hostile clients beside a
   well-behaved *sentinel*. Each story checks that Yuna's state stays sound
   (`Compositor::check_windows`, `Compositor::check_popups_and_keyboard`), that the sentinel is

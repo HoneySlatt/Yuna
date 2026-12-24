@@ -251,7 +251,7 @@ fn with_animations_a_minimised_window_is_not_called_back_while_the_others_move()
         clock: yuna::ClockMode::Manual,
         listen: false,
         animations: crate::motion::animations(),
-        ..yuna::Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     let mut client = Client::connect(&mut compositor);

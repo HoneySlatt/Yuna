@@ -475,6 +475,7 @@ fn start_compositor(headless: Headless) -> Result<(Compositor, SeatId, OsString)
         listen: !headless.agent_seat,
         announce_owner_seat: !headless.agent_seat,
         xwayland: Some(XwaylandConfig::default()),
+        check_scene: false,
     };
     let mut compositor = start(config)?;
     if !headless.agent_seat {
@@ -583,6 +584,7 @@ fn run_mcp(headless: Headless, logging: &Logging) -> ExitCode {
         animations: animations_of(&headless),
         // Each seat `seat create` makes gets a display with its socket.
         xwayland: Some(XwaylandConfig::default()),
+        check_scene: false,
     };
     let mut compositor = match start(config) {
         Ok(compositor) => compositor,

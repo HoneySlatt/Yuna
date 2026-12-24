@@ -73,7 +73,7 @@ impl Scene {
             outputs: vec![held_mode(scale)],
             clock: ClockMode::Manual,
             listen: false,
-            ..Config::default()
+            ..crate::checked()
         })
         .expect("the compositor starts");
         let client = Client::connect(&mut compositor);

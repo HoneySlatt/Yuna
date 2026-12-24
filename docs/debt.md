@@ -61,8 +61,8 @@ read again.
   two `vkcube` on lavapipe, 0 or 1 frame in 2,400 was missed in C5's runs; the lead itself was
   not read there ([measurements](measurements.md)). On llvmpipe it sits at its cap, one period.
   [ADR-0076](adr/0076-input-to-present-read-by-mode.md)'s budget, no frame missed, is missed:
-  0.4 to 0.9 % on llvmpipe at 1080p, 0 or 1 frame in 2,400 on the GPU at 4K. Paid at Stage 2a, M2.8
-  (the Vulkan renderer), whose lead comes from the GPU's timestamps; meanwhile each late frame is
+  0.4 to 0.9 % on llvmpipe at 1080p, 0 or 1 frame in 2,400 on the GPU at 4K. Paid at Stage 2a, M2.8c
+  (the renderer in Yuna), whose lead comes from the GPU's timestamps; meanwhile each late frame is
   named by its record, `late` in MCP's `frames`
   ([ADR-0155](adr/0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md)); its
   budget is checked on KMS at Stage 2b.
@@ -79,8 +79,8 @@ read again.
   combined, which the processor reads uncached. The stories check the feedback that leads such a
   client there, draw a client's dmabuf on llvmpipe from a sealed memfd, and refuse files llvmpipe
   cannot map and strides shorter than a row. No real application in CI uses `linux-dmabuf`: on
-  llvmpipe, Mesa's clients on the processor draw through `wl_shm`. Paid at Stage 2a, M2.8 (the
-  Vulkan renderer, behind a switch): an agent's script compares RADV and lavapipe at each renderer
+  llvmpipe, Mesa's clients on the processor draw through `wl_shm`. Paid at Stage 2a, M2.8c (the
+  renderer in Yuna, behind a switch): an agent's script compares RADV and lavapipe at each renderer
   milestone.
 - On llvmpipe, a GPU client that is not Mesa's may share a buffer in video memory the processor
   cannot map: the `dev_t` 0 of the feedback steers only clients that compare it with their GPU,
@@ -116,8 +116,8 @@ read again.
 - On llvmpipe, Smithay logs `Erroneous EGL call didn't set EGLError` once at start (seen since
   M1.4's B1); its cause is not read.
 - Every output draws one background frame when it is created, even with no client. Taken up
-  with Yuna's own scene and damage tracking, built at Stage 2a, M2.7a, and drawn from M2.8
-  (the Vulkan renderer).
+  with Yuna's own scene and damage tracking, built at Stage 2a, M2.7a, and drawn from M2.8c
+  (the renderer in Yuna).
 - A panic of Yuna's state stops it through `_exit`, no destructor run
   ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)): `yuna --headless`
   leaves its socket and its lock in `XDG_RUNTIME_DIR`, and its Xauthority folder beside them;
@@ -173,7 +173,7 @@ read again.
   none. An X11 drag's icon is a menu, drawn. Touch has no drag: Yuna has no touch. Since M2.7b
   Yuna's scene lets the core mark cursors and drag icons, so that a capture leaves them out or not
   ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md));
-  drawn from M2.8.
+  drawn from M2.8c.
 - A client's shared-memory pools and the descriptors they hold, its buffers' memory, a window's
   subsurfaces and a client's windows not yet mapped are unbounded: their protocols refuse only by
   ending the client. The owner kept them so on 2026-11-18, until Stage 2's core and its queue of
@@ -374,7 +374,7 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   is its windows'; revisited when the X11 manager becomes a task, at Stage 2a, M2.17.
 - Damage is not followed by client: a commit counts among a frame's causes when it brought a
   buffer, whatever part of the frame it damaged. Kept: the frame record names each commit's
-  window, and damage is per output in Smithay's tracker until Yuna's scene draws, at Stage 2a, M2.8.
+  window, and damage is per output in Smithay's tracker until Yuna's scene draws, at Stage 2a, M2.8c.
 - Each client costs Yuna a second descriptor, so a seat's socket runs out of descriptors at about
   half the clients it did. A client whose second descriptor cannot be made is served unnamed,
   counted among the unnamed wakes. Kept: the limit is raised at start; the pidfd taken at accept
@@ -635,7 +635,7 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   seat with no output never arranges, so its subscriber gets no state until an output comes, and
   a client that changes the layout after every refresh holds it back as long. Kept: an agent's
   seat always has an output, and the wait keeps a page from mixing a window's new workspace with
-  its old place; revisited with the scene's latches, once the scene draws (M2.8).
+  its old place; revisited with the scene's latches, once the scene draws (M2.8c).
 - An idle connection keeps its place among the socket's 64 for as long as it stays open: a
   program that leaks 64 connections locks every other one out, told `too_many_connections`, until
   it closes them or ends. `yuna msg` has no time limit on a reply: a Yuna that stops answering
@@ -876,7 +876,7 @@ Yuna's code were not traced.
 - The parity script's timed tier has no control for a frame's CPU time (`spin-draw` moves it 3 %
   against 4 % in `partial`), the GPU tier's memory or the soak; inside `agent-headless` the other
   programs' GPU load cannot be read, so a timed case on the GPU is void unless asked by hand. Paid
-  at Stage 2a, M2.8 (the Vulkan renderer), whose GPU figures need them.
+  at Stage 2a, M2.8c (the renderer in Yuna), whose GPU figures need them.
 - About one start in thirty of `yuna mcp` on llvmpipe at 4K takes 95 to 101 ms to `seat create`'s
   reply, against a median of 88, on a quiet machine with a full `TMPDIR`; why is not known. ADR-0100's
   budget is judged on an empty `TMPDIR` (the owner's choice, 2026-11-21), where the longest of 20
@@ -885,7 +885,7 @@ Yuna's code were not traced.
 - The parity script has no scenario for popups, X11 windows, captures or subsurfaces, and the held
   captures take no X11 window: their *filtered* class tests the renderer's bilinear filter, not
   X11's area filter. Paid before the milestones that rewrite them: subsurfaces at M2.16 (the
-  store, wired), X11 windows and the area filter at M2.8 (the Vulkan renderer), captures at M2.10,
+  store, wired), X11 windows and the area filter at M2.8c (the renderer in Yuna), captures at M2.10,
   popups at M2.13.
 - The parity script's "allocations a frame through Yuna's binary" counts the blocks whose stack,
   within DHAT's 12 frames, passes through Yuna's binary, Mesa's allocations called from Yuna
@@ -1022,7 +1022,7 @@ Yuna's code were not traced.
   scaled by the viewport Xwayland gives the game's surface. Paid at Stage 4, with games.
 - A menu drawn with no window enters no output (`wl_surface.enter`): Xwayland's surfaces have one
   scale, which outputs do not change. Kept: nothing reads it for X11 yet; revisited at Stage 2a,
-  M2.8, once Yuna's scene draws.
+  M2.8c, once Yuna's scene draws.
 - A menu drawn with its window is drawn only on the outputs its window overlaps: one overflowing
   onto the next output is cut there, as an xdg popup is. Paid at Stage 2a, M2.13 (xdg-shell and
   popups), with xdg popups', in Yuna's own scene.
@@ -1124,13 +1124,13 @@ Yuna's code were not traced.
 - The area filter reads each texel 1/1024 past its centre, which holds for buffers up to about
   8,000 texels a side (`area_filter.frag`): past it, a sampler's rounding may take a texel's
   neighbour, a slight blur of one X11 window wider than 8,000 pixels below XWayland's scale.
-  Revisited with the Vulkan renderer at Stage 2a, M2.8
+  Revisited with the Vulkan renderer at Stage 2a, M2.8b
   ([ADR-0106](adr/0106-vulkan-alone-and-uwui-hosted-for-what-yuna-draws.md)), which draws the
   filter again.
 - The X11 element declares no opaque region: the damage tracker draws what lies under an opaque
   X11 window too, the background and the windows below it, where a Wayland surface's opaque
   region would let it skip them; a whole frame costs up to that overdraw more on each output.
-  Paid at Stage 2a, M2.8, when Yuna's own scene draws.
+  Paid at Stage 2a, M2.8c, when Yuna's own scene draws.
 
 ## Architecture
 
@@ -1209,13 +1209,10 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
 
 ## The scene
 
-`yuna-scene`, built at M2.7a and not yet wired (M2.8 feeds it and draws it).
+`yuna-scene`, fed and checked in the tests alone since M2.8a
+([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)); the program
+feeds it and draws it from M2.8c.
 
-- A node is cut to 2³⁰ device pixels from its view's corner before its edges are subtracted
-  ([ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md)),
-  so that no coordinate overflows; a buffer stretched over a wider destination is drawn over the
-  cut one, squeezed. Only a viewport's destination near 2³¹ units can reach it. Paid at Stage 2a,
-  M2.8, by cutting the entry's source with its destination.
 - A latch walks every visible node and compares each entry with its record, so that a change of
   one window among 1,500 drawn costs about 3.5 million instructions, a moving camera 6.9 million
   ([measurements](measurements.md)): a cost in proportion to what is drawn, not to what changed
@@ -1235,8 +1232,28 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   hundred KB. Kept until a real client nears a bound (ADR-0188's reconsideration); an entry of a
   list, about 640 bytes with what the latch keeps for it, is where it would shrink first.
 - The scene's node bounds know a client by its connection: every X11 program shares Xwayland's,
-  so its windows share one client's bounds, where ADR-0131 counts per X11 client. Paid when the
-  core feeds the scene, at M2.8, if Xwayland's clients near a bound.
+  so its windows share one client's bounds, where ADR-0131 counts per X11 client. Kept: only what
+  an output shows has nodes, two for most X11 windows, so that 4,096 are far from any real use.
+- The place Yuna gives a popup's group is a whole number of its output's pixels, so the output's
+  scale is in it: a change of scale moves the group, and one popup seen by two views of different
+  scales would be placed right for one alone. Today each view has its own nodes. Paid at M2.13
+  (xdg-shell and popups), where Yuna places popups itself.
+- Windows are fed one by one, each at its place on the output: a workspace that scrolls moves
+  every window, where the scene could move one group. Paid when the core feeds the scene from the
+  layout, at Stage 2a, M2.16 (the store, wired).
+- The scene draws the old place of a node that went, or left the view, even where opaque entries
+  hide it: a hidden popup that closes redraws its box once. Kept: too much is drawn, never too
+  little, and to know better the latch would compare the order of what was in front, then and now.
+- A scene has 16 views and Yuna 16 outputs at most: with that many, none is left for a capture.
+  Paid at M2.10, which gives captures views.
+- Reordering what an output shows sends the fewest moves, but the scene applies each by walking
+  its siblings: a client that shuffles thousands of subsurfaces at each commit costs the square of
+  their number. ADR-0164 bounds them at 4,096. Paid, if a measure shows a cost, at M2.15 (budgets
+  per client).
+- Reading an output's popups allocates at each frame: Smithay lists them in a vector. Nothing of
+  it runs in the program. Paid at M2.9, whose target is no allocation a frame.
+- The scene is fed no colour description: every surface is taken as sRGB, as GLES draws it. Paid
+  at Stage 5.
 - The scene trusts the core with the lock: a client's node the core puts under a group marked
   shown while locked shows while locked. The scene refuses only a client's node marked so itself
   ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md)).

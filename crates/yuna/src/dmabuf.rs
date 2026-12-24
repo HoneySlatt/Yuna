@@ -49,9 +49,11 @@ use smithay::backend::allocator::format::get_bpp;
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::wayland::dmabuf::{
-    DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
+    DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState,
+    ImportNotifier, get_dmabuf,
 };
 use wayland_server::DisplayHandle;
+use wayland_server::protocol::wl_buffer::WlBuffer;
 
 use crate::render::Device;
 use crate::state::State;
@@ -99,6 +101,19 @@ fn main_device(device: &Device, format_count: usize) -> Option<MainDevice> {
         Device::Software => MainDevice::NoDevice,
         Device::Gpu(_) => MainDevice::RenderNode,
     })
+}
+
+/// The bytes the planes of `buffer` take, if it is a dmabuf: each plane's rows over the buffer's
+/// height, at least what a plane of fewer rows takes.
+pub(crate) fn plane_bytes(buffer: &WlBuffer) -> Option<u64> {
+    let dmabuf = get_dmabuf(buffer).ok()?;
+    let rows = u64::from(dmabuf.height());
+    Some(
+        dmabuf
+            .strides()
+            .map(|stride| u64::from(stride) * rows)
+            .sum(),
+    )
 }
 
 /// Creates the `linux-dmabuf` global for `renderer`, on `device`, and returns what it offers.

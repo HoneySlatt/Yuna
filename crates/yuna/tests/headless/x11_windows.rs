@@ -101,7 +101,7 @@ impl X11Seat {
             listen: false,
             animations,
             xwayland: Some(XwaylandConfig::default()),
-            ..Config::default()
+            ..crate::checked()
         })
         .expect("the compositor starts");
         let seat = compositor.add_seat().expect("a seat");
@@ -1354,7 +1354,7 @@ fn x11_windows_of_two_seats_stay_apart() {
         clock: ClockMode::Real,
         listen: false,
         xwayland: Some(XwaylandConfig::default()),
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     let mut seats = Vec::new();

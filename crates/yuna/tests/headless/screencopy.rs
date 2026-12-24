@@ -31,7 +31,7 @@ pub(crate) fn compositor_with_a_window(colour: u32) -> (Compositor, Client) {
         outputs: vec![small_output()],
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     let mut client = Client::connect(&mut compositor);
@@ -239,7 +239,7 @@ fn a_removed_output_stops_its_sessions() {
         outputs: vec![small_output(), small_output()],
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     run_armed_deadlines(&mut compositor);

@@ -27,7 +27,7 @@ fn compositor(vrr: bool) -> Compositor {
         outputs: vec![mode],
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts")
 }

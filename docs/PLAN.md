@@ -22,7 +22,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   GPU's level `high`, its GPU figures at `auto` ranking nothing ([debt](debt.md)); then an ADR with
   the budgets' new figures, in place of ADR-0077's. At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
-- **M2.7c** done on 2026-12-24 (ADR-0202). **Next: M2.8**, on the owner's go.
+- **M2.7c** and **M2.8a** done on 2026-12-24 (ADR-0202 to ADR-0205); M2.8 split in three.
+  **Next: M2.8b**, on the owner's go.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -86,16 +87,25 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   draws ([ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)).
   *Done when* each bound and each release is a test, a snapshot at its window's
   place draws it exactly at 1, 1.25 and 1.5, and the latch's counts are no worse.
-- **M2.8 The Vulkan renderer, behind a switch.** The binding and the shader compiler put to the
-  owner first. First, in tests, today's state feeds the scene, its damage covering Smithay's on
-  every scenario. It draws the scene, blends as
+- **M2.8a The scene fed.** Done: `ash` and glslang chosen
+  ([ADR-0203](adr/0203-the-vulkan-binding-ash.md),
+  [ADR-0204](adr/0204-the-shaders-in-glsl-compiled-by-glslang.md)); in the tests, each frame feeds
+  the scene, checked against Smithay's
+  ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)). *Done when*,
+  on every headless and WLCS test, the scene draws what Smithay draws and its damage holds every
+  pixel that changed.
+- **M2.8b The Vulkan renderer, alone.** `yuna-render`, from render lists, with no compositor:
+  blends as
   [ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md) says,
-  uploads damaged regions, counts GPU memory, names each buffer's device, precompiles its
-  pipelines, takes its queue priority as a parameter and leads its deadline from the GPU's
-  timestamps ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md));
-  GLES the default. *Done when* ADR-0133's pixel test and ADR-0134's ramp test pass on lavapipe,
-  an agent's script finds RADV and lavapipe alike, and an `A2B10G10R10` composition is timed per
-  tier.
+  draws X11's area filter, precompiles its pipelines, counts GPU memory. *Done when* ADR-0133's
+  pixel test and ADR-0134's ramp test pass on lavapipe, and an `A2B10G10R10` composition is timed
+  per tier.
+- **M2.8c The renderer in Yuna, behind a switch**, GLES the default. The program feeds the scene;
+  clients' buffers imported, damaged regions uploaded, each buffer's device named; captures; the
+  queue's priority a parameter, the deadline led from the GPU's timestamps
+  ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
+  *Done when* the headless tests pass on both renderers and an agent's script finds RADV and
+  lavapipe alike.
 - **M2.9 Vulkan the default.** GLES, EGL and their globals removed. *Done when* the processor
   tier meets its budget, Yuna's own code allocates nothing a frame, and the start budget holds.
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and
@@ -139,7 +149,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.7c, M2.18a to M2.18d done; M2.8 next |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8a, M2.18a to M2.18d done; M2.8b next |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

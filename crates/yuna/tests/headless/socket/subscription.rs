@@ -46,7 +46,7 @@ impl Bench {
             outputs: Vec::new(),
             clock: ClockMode::Manual,
             listen: false,
-            ..Config::default()
+            ..crate::checked()
         })
         .expect("the compositor starts");
         let seat = compositor.add_seat().expect("an agent's seat");

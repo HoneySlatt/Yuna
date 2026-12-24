@@ -36,7 +36,7 @@ fn start_compositor(outputs: &[OutputMode]) -> (Compositor, Duration) {
         outputs: Vec::new(),
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     let past_a_millisecond = compositor.now().subsec_nanos() % 1_000_000;

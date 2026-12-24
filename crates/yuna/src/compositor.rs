@@ -36,6 +36,7 @@ use crate::keymap::KeyboardLayout;
 use crate::output::{OutputMode, output_error};
 use crate::render::Device;
 use crate::rest::{RestCounts, Source, Wake, insert_source};
+use crate::scene::SceneFeed;
 use crate::selection::SelectionRead;
 use crate::state::{OWNER_SEAT, State};
 use crate::xwayland::{DrawnX11Menu, Selection, X11Display, Xwayland, XwaylandConfig};
@@ -80,6 +81,10 @@ pub struct Config {
     /// Xwayland for it ([ADR-0067](../../../docs/adr/0067-one-xwayland-per-seat-on-demand-behind-a-cookie.md)).
     /// Off with none, as in tests; `yuna --headless` and `yuna mcp` turn it on.
     pub xwayland: Option<XwaylandConfig>,
+    /// Whether each frame also feeds Yuna's scene, and is checked against its render list: a
+    /// difference panics, saying what differs. For tests: it reads each frame back whole. Off by
+    /// default ([ADR-0205](../../../docs/adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)).
+    pub check_scene: bool,
 }
 
 impl Default for Config {
@@ -97,6 +102,7 @@ impl Default for Config {
                 ..Settings::default()
             },
             xwayland: None,
+            check_scene: false,
         }
     }
 }
@@ -490,6 +496,9 @@ impl Compositor {
             config.announce_owner_seat,
             config.animations,
         )?;
+        if config.check_scene {
+            state.scene_feed = Some(SceneFeed::new()?);
+        }
         for mode in config.outputs {
             state.add_output(OWNER_SEAT, mode).map_err(output_error)?;
         }

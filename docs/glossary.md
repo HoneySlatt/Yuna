@@ -329,6 +329,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Peers** (bench): the rivals with Yuna's features, niri, Hyprland, Umbriel and KWin: Yuna's
   budgets of a frame's cost and of memory are their best figure at equal work, measured the same
   day ([ADR-0072](adr/0072-budgets-set-against-the-peers-the-same-day.md)).
+- **Picture** (Yuna's feed of the scene): what one output shows at one frame, as plain values:
+  its windows, popups and menus, their surfaces, places and buffers. Compared with the last, it
+  gives the scene's next batch
+  ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)).
 - **Pinned window**: a floating window shown over whichever workspace its output shows.
 - **Popup grab**: a popup's request for its seat's keyboard and pointer until it is dismissed, as
   an open menu holds them; granted only with a serial its client's own seat sent to its window,

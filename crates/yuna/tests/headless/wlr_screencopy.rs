@@ -265,7 +265,7 @@ fn a_removed_output_fails_its_waiting_frame() {
         outputs: vec![small_output(), small_output()],
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     run_armed_deadlines(&mut compositor);

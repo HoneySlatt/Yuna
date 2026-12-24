@@ -211,6 +211,9 @@ pub(crate) struct State {
     pub xwayland_notes: Vec<crate::xwayland::Note>,
     /// Every Xwayland's X11 windows, and the commands for their managers (`xwayland/windows.rs`).
     pub x11: crate::xwayland::X11Windows,
+    /// The scene fed beside the GLES renderer and checked against it, in the tests alone
+    /// ([`Config::check_scene`](crate::Config::check_scene)).
+    pub scene_feed: Option<crate::scene::SceneFeed>,
 }
 
 impl State {
@@ -321,6 +324,7 @@ impl State {
                 crate::xwayland::shell_global(dh);
                 crate::xwayland::X11Windows::default()
             },
+            scene_feed: None,
         })
     }
 
@@ -573,6 +577,9 @@ impl CompositorHandler for State {
         self.surfaces_gone = true;
         // The boundary: each module of Yuna's own drops its record of the surface.
         self.colour.surface_destroyed(&surface.id());
+        if let Some(feed) = &mut self.scene_feed {
+            feed.surface_destroyed(surface);
+        }
         // A client may destroy a toplevel's surface before the toplevel: its window closes then.
         if self.toplevels.contains_key(&surface.id()) {
             self.toplevel_gone(surface);
@@ -610,6 +617,9 @@ impl BufferHandler for State {
         // it, even if nothing draws again.
         if get_dmabuf(buffer).is_ok() {
             self.surfaces_gone = true;
+        }
+        if let Some(feed) = &mut self.scene_feed {
+            feed.buffer_destroyed(buffer);
         }
     }
 }

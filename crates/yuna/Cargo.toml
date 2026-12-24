@@ -36,6 +36,8 @@ yuna-layout = { path = "../yuna-layout" }
 yuna-motion = { path = "../yuna-motion" }
 # The programs Yuna starts, what it reads of a process, and random bytes (ADR-0175).
 yuna-process = { path = "../yuna-process" }
+# The retained scene, fed beside the GLES renderer (ADR-0205).
+yuna-scene = { path = "../yuna-scene" }
 yuna-types = { path = "../yuna-types" }
 
 [dev-dependencies]

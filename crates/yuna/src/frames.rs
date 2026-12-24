@@ -715,7 +715,9 @@ impl State {
             ));
         }
         let output = &mut self.outputs[index];
-        let drawing = match render::draw(&mut self.renderer, output, &elements) {
+        let drawing = render::draw(&mut self.renderer, output, &elements);
+        self.check_scene(index, (shown, menus), &elements, &drawing);
+        let drawing = match drawing {
             Ok(Some(damaged)) => {
                 self.counters.frames_drawn += 1;
                 self.outputs[index].drawn_frames += 1;

@@ -252,6 +252,19 @@ pub(crate) fn x11_surface_size(surface: &WlSurface, x11_scale: f64) -> Option<Si
     })
 }
 
+/// What an X11 surface whose buffer is `buffer` texels shows of it, in texels, and its size in X11
+/// pixels, at XWayland's scale `x11_scale`: its viewport's view, or its whole buffer.
+pub(crate) fn x11_view(
+    states: &SurfaceData,
+    buffer: Size<i32, Buffer>,
+    x11_scale: f64,
+) -> (Rectangle<f64, Buffer>, Size<i32, Buffer>) {
+    match viewed(states, buffer, x11_scale) {
+        Some(View { source, size }) => (source, size),
+        None => (Rectangle::from_size(buffer.to_f64()), buffer),
+    }
+}
+
 /// What the renderer holds of a surface's buffer.
 struct SurfaceTexture {
     /// The id of the surface's elements, so that the damage tracker follows it from frame to

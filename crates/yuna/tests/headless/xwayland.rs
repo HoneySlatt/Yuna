@@ -50,7 +50,7 @@ fn compositor(folder: &Folder, outputs: Vec<OutputMode>, idle_seconds: u32) -> C
             owner_display_folder: Some(folder.0.join("owner.x11")),
             ..XwaylandConfig::default()
         }),
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts")
 }
@@ -366,7 +366,7 @@ fn a_seat_s_cookie_does_not_open_another_seat_s_display() {
         clock: ClockMode::Manual,
         listen: false,
         xwayland: Some(XwaylandConfig::default()),
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     assert_eq!(compositor.x11_display(OWNER_SEAT), None);
@@ -619,7 +619,7 @@ fn no_xwayland_when_it_is_off() {
         outputs: Vec::new(),
         clock: ClockMode::Manual,
         listen: false,
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts");
     let seat = compositor.add_seat().expect("a seat");
@@ -648,7 +648,7 @@ fn xwayland_missing_from_path_gives_no_display() {
             owner_display_folder: Some(folder.0.join("owner.x11")),
             ..XwaylandConfig::default()
         }),
-        ..Config::default()
+        ..crate::checked()
     })
     .expect("the compositor starts without Xwayland");
     let seat = compositor.add_seat().expect("a seat");
