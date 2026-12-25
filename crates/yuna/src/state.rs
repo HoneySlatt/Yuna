@@ -131,6 +131,9 @@ pub(crate) struct State {
     /// imported for a client that left or then refused, since the last round: their textures
     /// wait to be freed.
     pub surfaces_gone: bool,
+    /// Whether a commit changed a surface's buffer since the last round: the one it showed goes back
+    /// to its client.
+    pub buffers_changed: bool,
     pub counters: Counters,
     pub draw_hook: Option<DrawHook>,
     pub dmabuf_import_hook: Option<DmabufImportHook>,
@@ -237,7 +240,7 @@ impl State {
         let mut seat_state = SeatState::new();
         let owner = SeatData::owner(&mut seat_state, dh, announce_owner_seat)?;
         let mut dmabuf_state = DmabufState::new();
-        let dmabuf_offer = crate::dmabuf::create_global(dh, &mut dmabuf_state, &renderer, device);
+        let dmabuf_offer = crate::dmabuf::create_global(dh, &mut dmabuf_state, &renderer, device)?;
         let clock = Clock::new(clock_mode);
         let mut rest = crate::rest::RestAudit::new(clock.now());
         rest.add_seat(OWNER_SEAT);
@@ -263,6 +266,7 @@ impl State {
             layout_change: Change::Animated,
             motion: Motion::new(animations),
             surfaces_gone: false,
+            buffers_changed: false,
             counters: Counters::default(),
             draw_hook: None,
             dmabuf_import_hook: None,
@@ -356,14 +360,18 @@ impl State {
 
     /// Frees the renderer's textures of the surfaces and dmabufs that went since the last round,
     /// without drawing. A frame frees them too, but nothing draws for a hidden window that closes,
-    /// and its textures would stay in memory at rest.
+    /// and its textures would stay in memory at rest. With Vulkan, also lets go of each dmabuf a
+    /// commit of this round gives back to its client, before the client is told: a frame of another
+    /// output, or a capture, could else wait for what it draws there (ADR-0210).
     pub(crate) fn release_textures(&mut self) {
-        if !std::mem::take(&mut self.surfaces_gone) {
+        let gone = std::mem::take(&mut self.surfaces_gone);
+        let committed = std::mem::take(&mut self.buffers_changed);
+        if !gone && !committed {
             return;
         }
         match &mut self.renderer {
             SessionRenderer::Gles(renderer) => {
-                if let Err(error) = renderer.cleanup_texture_cache() {
+                if gone && let Err(error) = renderer.cleanup_texture_cache() {
                     tracing::warn!(%error, "the textures of closed windows could not be freed");
                 }
             }
@@ -555,6 +563,7 @@ impl CompositorHandler for State {
             on_commit_buffer_handler::<State>(surface);
         }
         self.committed_content = content;
+        self.buffers_changed |= content;
         // Once per commit request, at the surface committed, with what its whole tree brought.
         if !ahead && let (Some(seat), Some(number)) = (seat, number) {
             // A popup's commit is its window's, as its window's trees hold it.

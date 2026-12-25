@@ -25,7 +25,7 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
 | Protocol | Global | Yuna | Who needs it | niri | KWin | Hyprland |
 |---|---|---|---|---|---|---|
 | wayland | `wl_compositor`, `wl_subcompositor`, `wl_shm`, `wl_seat`, `wl_output`, `wl_data_device_manager` | Offered, every client; a seat's `wl_seat` and `wl_output`s to its own clients ([ADR-0112](adr/0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md)) | Every client | Y | Y | Y |
-| linux-dmabuf-v1 | `zwp_linux_dmabuf_v1` | Offered, every client, when the renderer imports a format: v6 with feedback, naming no device on llvmpipe, with its formats of one plane alone, and the render node on the GPU ([ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)) | Mesa's Vulkan WSI, Aerith | Y | Y5 | Y5 |
+| linux-dmabuf-v1 | `zwp_linux_dmabuf_v1` | Offered, every client, when the renderer imports a format: v6 with feedback, naming no device on the processor, with its formats of one plane alone, and the render node on the GPU ([ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md), [ADR-0210](adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)) | Mesa's Vulkan WSI, Aerith | Y | Y5 | Y5 |
 | presentation-time | `wp_presentation` | Offered, every client | Mesa's Vulkan WSI, mpv, Aerith, SlimeEngine | Y | Y2 (main: Y3) | Y2 |
 | tablet-v2 | — | Planned, 2c ([ADR-0061](adr/0061-yunas-uses.md)) | Blender, Krita, Godot; the owner has no tablet | Y | Y2 | Y1 |
 | viewporter | `wp_viewporter` | Offered, every client | Aerith | Y | Y1 | Y1 |

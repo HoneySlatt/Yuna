@@ -127,6 +127,8 @@
         YUNA_XWAYLAND_PATH = pkgs.lib.makeBinPath [ pkgs.xwayland ];
         # Mesa's Vulkan driver for the CPU, lavapipe, the only one Vulkan's loader is let load.
         YUNA_LAVAPIPE_ICD = lavapipe;
+        # All of Mesa's Vulkan drivers, for an agent's run on a GPU (scripts/compare-devices.py).
+        YUNA_VULKAN_DRIVERS = vulkanDrivers;
         # Khronos' validation layer, which checks each Vulkan call of yuna-render's tests
         # (ADR-0203). Not in Vulkan's own variable: only those tests turn it on.
         YUNA_VULKAN_LAYERS = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
@@ -154,8 +156,9 @@
           pkgs.fontconfig
         ];
       };
-      # Mesa's Vulkan driver for the CPU, by the file Vulkan's loader reads.
-      lavapipe = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
+      # Mesa's Vulkan drivers, by the folder of files Vulkan's loader reads, and the one for the CPU.
+      vulkanDrivers = "${pkgs.mesa}/share/vulkan/icd.d";
+      lavapipe = "${vulkanDrivers}/lvp_icd.x86_64.json";
       toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
       rustPlatform = pkgs.makeRustPlatform {
         cargo = toolchain;
@@ -166,8 +169,8 @@
       # agents' seats (ADR-0175), which Yuna finds beside its own executable, the wrapped one,
       # built with the pinned toolchain from the workspace's sources; `yuna` is wrapped to draw
       # with the package's own Mesa, through libglvnd as the shell does and through Vulkan's
-      # loader, given Mesa's driver for the CPU alone and none of the machine's layers, and to find
-      # Xwayland: it runs the same on
+      # loader, given Mesa's driver for the CPU alone, or all of Mesa's with `--gpu`, and none of the
+      # machine's layers, and to find Xwayland: it runs the same on
       # NixOS, on another distribution with Nix and in a CI on Ubuntu. Its outputs are a contract
       # (CONTRIBUTING.md). The tests run in scripts/check.sh, not here: they need the shell's
       # applications.
@@ -214,6 +217,8 @@
         buildInputs = [ pkgs.libxkbcommon ];
         # The variables set here are Yuna's alone: the programs `yuna mcp` starts get the caller's
         # own values back, kept in YUNA_CALLER_<name> (crates/yuna/src/mcp/programs/environment.rs).
+        # Vulkan's loader is given lavapipe alone, and every driver only when `--gpu` asks for a GPU:
+        # a driver loaded for nothing costs its start and its memory.
         postInstall = ''
           wrapProgram $out/bin/yuna \
             --run 'if [ -n "''${PATH+x}" ]; then export YUNA_CALLER_PATH="$PATH"; fi' \
@@ -225,6 +230,7 @@
             --prefix LD_LIBRARY_PATH : ${pkgs.libglvnd}/lib:${pkgs.vulkan-loader}/lib \
             --set __EGL_VENDOR_LIBRARY_FILENAMES ${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json \
             --set VK_DRIVER_FILES ${lavapipe} \
+            --run 'for argument; do case "$argument" in --gpu | --gpu=*) export VK_DRIVER_FILES=${vulkanDrivers} ;; esac; done' \
             --set VK_LOADER_LAYERS_DISABLE '~implicit~' \
             --set YUNA_DBUS_DAEMON ${pkgs.dbus}/bin/dbus-daemon \
             --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.xwayland ]}

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use ash::vk;
 use yuna_colour::steps::BlendFormat;
 use yuna_scene::{SceneId, ViewId};
+use yuna_types::DeviceId;
 
 use crate::error::RenderError;
 use crate::gpu::{Gpu, HostBuffer, Image, Use};
@@ -124,6 +125,11 @@ impl Canvas {
     /// Its size, as width and height.
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// The device its images are on: the one renderer that draws into it draws there.
+    pub fn device(&self) -> DeviceId {
+        self.gpu.id
     }
 
     /// Its images' format.

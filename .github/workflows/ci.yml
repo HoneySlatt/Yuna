@@ -44,6 +44,10 @@ jobs:
       # it. Tree mode runs where a test asks for it.
       - name: Let an unprivileged user make namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # lavapipe imports a client's dmabuf only where it can open this device, and the tests of
+      # imports fail in CI rather than skip (ADR-0210).
+      - name: Let lavapipe import dmabufs
+        run: sudo modprobe udmabuf && sudo chmod 0666 /dev/udmabuf
       # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
       # Every step but the tests drawn with Vulkan, which the next job runs.
       - run: nix develop --no-update-lock-file --command scripts/check.sh except tests-vulkan
@@ -65,6 +69,10 @@ jobs:
       # The seats' namespaces, as in the job above.
       - name: Let an unprivileged user make namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # lavapipe imports a client's dmabuf only where it can open this device, and the tests of
+      # imports fail in CI rather than skip (ADR-0210).
+      - name: Let lavapipe import dmabufs
+        run: sudo modprobe udmabuf && sudo chmod 0666 /dev/udmabuf
       - run: nix develop --no-update-lock-file --command scripts/check.sh only tests-vulkan
         env:
           YUNA_REQUIRE_NAMESPACES: "1"

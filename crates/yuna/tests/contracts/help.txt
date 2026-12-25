@@ -1,8 +1,8 @@
 Yuna, a Wayland compositor for Linux.
 
-Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE] | --renderer=vulkan]
+Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE]] [--renderer=NAME]
                        [--animations | --reduced-motion] [--output MODE]... [--rest-audit]
-       yuna mcp [--gpu[=NODE] | --renderer=vulkan] [--animations | --reduced-motion]
+       yuna mcp [--gpu[=NODE]] [--renderer=NAME] [--animations | --reduced-motion]
                 [--output MODE] [--manual-clock] [--rest-audit]
        yuna msg [--json] VERB [ARGUMENTS]
        yuna -h | --help
@@ -52,15 +52,14 @@ Options:
       --floating     With --headless --agent-seat: open the seat's Wayland (xdg-shell)
                      windows floating, at the size their clients choose and follow, larger
                      than an output if they ask, rather than tiled. X11 windows still tile.
-      --gpu[=NODE]   Draw on a GPU's render node rather than on Mesa's llvmpipe: NODE's,
+      --gpu[=NODE]   Draw on a GPU's render node rather than on the processor, through
+                     Mesa's llvmpipe, or its lavapipe with --renderer=vulkan: NODE's,
                      such as /dev/dri/renderD128 or a link to it in /dev/dri/by-path, or
                      without NODE the primary GPU, the one the firmware showed the boot on,
                      else the first. The log names the node drawn on.
       --renderer=NAME
                      What draws: gles, the default, or vulkan, Yuna's own renderer, which
-                     is to replace it. For now vulkan draws on the processor alone, through
-                     Mesa's lavapipe, so not with --gpu, and its clients share no GPU
-                     buffer (linux-dmabuf).
+                     is to replace it.
       --animations   Move windows, the view and workspaces on springs, and fade the special
                      workspace, rather than show each change at once, as without it.
       --reduced-motion

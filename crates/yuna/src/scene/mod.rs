@@ -13,7 +13,7 @@
 //! - `picture.rs`: what one output shows, in plain values;
 //! - `read.rs`: writes that picture from Yuna's state and Smithay's, and names the buffers;
 //! - `tree.rs`: changes the scene from one picture to the next, by one batch of what changed;
-//! - `copies.rs`: what the Vulkan renderer copies of the clients' shared memory;
+//! - `copies.rs`: what the Vulkan renderer reads of the clients' buffers, copied or in place;
 //! - `check.rs`: compares the render list with Smithay's elements and with the pixels drawn.
 //!
 //! Each output has a root of its own in the one scene, and a view of it: a window that goes from
@@ -49,7 +49,7 @@ use crate::state::State;
 use crate::xwayland::ShownMenus;
 
 use check::{Checked, FrameCheck};
-use read::Reader;
+use read::{HeldBuffers, Reader};
 use tree::{Fed, OutputTree, Shape};
 
 /// The scene, what feeds it, and what draws or checks its lists.
@@ -70,11 +70,23 @@ pub(crate) struct SceneFeed {
     past_bounds: FailedDrawings,
     /// The batches the scene refused, so that a bug met at each frame logs a few lines.
     refused: FailedDrawings,
-    /// The list and the frame of each output whose drawing passed [`FRAME_BOUND`]: the renderer may
-    /// still read what the list draws.
-    late: HashMap<OutputId, (RenderList, Frame)>,
+    /// The buffers not drawn, unread or too large, so that one met at each frame logs a few lines.
+    undrawn: FailedDrawings,
+    too_large: FailedDrawings,
+    /// Each output's frame whose drawing passed [`FRAME_BOUND`].
+    late: HashMap<OutputId, LateFrame>,
     /// How long a frame is waited for: [`FRAME_BOUND`], but in a test.
     frame_bound: Duration,
+}
+
+/// A frame the renderer may still be drawing.
+#[derive(Debug)]
+struct LateFrame {
+    list: RenderList,
+    frame: Frame,
+    /// The dmabufs it shows: released to its client, one would be drawn in while the renderer still
+    /// reads it. What was copied needs no such care.
+    _dmabufs: HeldBuffers,
 }
 
 /// Why output `id` has no new frame: `error`, the renderer's.
@@ -107,6 +119,8 @@ impl SceneFeed {
             surfaces: Vec::new(),
             past_bounds: FailedDrawings::default(),
             refused: FailedDrawings::default(),
+            undrawn: FailedDrawings::default(),
+            too_large: FailedDrawings::default(),
             late: HashMap::new(),
             frame_bound: FRAME_BOUND,
         })
@@ -138,13 +152,15 @@ impl SceneFeed {
         if let Some(tree) = self.trees.remove(&output) {
             tree.remove(&mut self.scene, &mut self.batch, &mut self.effects);
         }
-        if let Some((list, _)) = self.late.remove(&output) {
-            // The renderer keeps the textures it may still read until it is done with them.
-            self.scene.return_list(list, &mut self.effects);
+        if let Some(late) = self.late.remove(&output) {
+            // The renderer keeps the textures it may still read until it is done with them. A
+            // client may draw in one meanwhile: it changes an image nobody sees any more.
+            self.scene.return_list(late.list, &mut self.effects);
         }
     }
 
-    /// Lets go the renderer's copies of the contents nothing shows any more.
+    /// Lets go the renderer's copies of the contents nothing shows any more, and the dmabufs it
+    /// imported that nothing shows or that their clients got back.
     pub(crate) fn release_textures(&mut self, renderer: &mut Renderer) {
         let scene = &self.scene;
         self.reader.forget_ended(
@@ -205,29 +221,49 @@ impl SceneFeed {
         if target.whole_next {
             self.scene.draw_whole(view).map_err(|e| no_frame(id, e))?;
         }
-        match self.scene.latch(view, output.frame, &mut self.effects) {
+        let latch = self.scene.latch(view, output.frame, &mut self.effects);
+        // Before the frame is given to the GPU, which would have it wait for whoever draws in a
+        // dmabuf still imported (ADR-0210).
+        self.release_textures(renderer);
+        let drawn = match latch {
             Ok(Latch::List(list)) => self.draw_list(renderer, target, id, list),
-            Ok(Latch::Unchanged) => {
-                self.release_textures(renderer);
-                Ok(None)
-            }
+            Ok(Latch::Unchanged) => Ok(None),
             Ok(Latch::Busy) => Err(no_frame(id, "its last list is still out")),
             Err(e) => Err(no_frame(id, e)),
+        }?;
+        let missing = target.frame.map_or(0, |frame| frame.missing);
+        if drawn.is_some()
+            && missing > 0
+            && let Some(not_logged) = self.undrawn.failed(state.clock.now())
+        {
+            tracing::warn!(
+                output = id.0,
+                missing,
+                since_last_line = not_logged,
+                "a frame lacks buffers that could not be read or had no memory"
+            );
         }
+        Ok(drawn)
+    }
+
+    /// Whether output `id` has a late frame, whose image and dmabufs nothing gives back before the
+    /// next drawing finds it done.
+    pub(crate) fn is_late(&self, id: OutputId) -> bool {
+        self.late.contains_key(&id)
     }
 
     /// Takes back the list of output `id`'s late frame, if it has one. Fails while the renderer
     /// draws it still, or once that drawing failed.
     fn settle_late(&mut self, renderer: &Renderer, id: OutputId) -> Result<(), Error> {
-        let Some((_, frame)) = self.late.get(&id) else {
+        let Some(late) = self.late.get(&id) else {
             return Ok(());
         };
-        let done = renderer.is_done(frame);
+        let done = renderer.is_done(&late.frame);
         if done == Ok(false) {
             return Err(not_drawn(id, RenderError::TimedOut));
         }
-        if let Some((list, _)) = self.late.remove(&id) {
-            self.scene.return_list(list, &mut self.effects);
+        if let Some(late) = self.late.remove(&id) {
+            self.scene.return_list(late.list, &mut self.effects);
         }
         done.map(|_| ()).map_err(|e| not_drawn(id, e))
     }
@@ -280,22 +316,30 @@ impl SceneFeed {
         };
         if damaged == 0 {
             self.scene.return_list(list, &mut self.effects);
-            self.release_textures(renderer);
             return Ok(None);
         }
         // Until this frame is known to be there, the image holds none.
         target.draw_whole();
         let drawn = renderer.draw(&list, &mut target.canvas, self.reader.copies());
         let waited = drawn.and_then(|frame| match renderer.wait(&frame, self.frame_bound) {
-            Err(RenderError::TimedOut) => Ok((frame, false)),
-            waited => waited.map(|()| (frame, true)),
+            Ok(()) => Ok((frame, None)),
+            Err(RenderError::DeviceLost) => Err(RenderError::DeviceLost),
+            // Too long, or a wait that failed: the GPU may still draw it.
+            Err(error) => Ok((frame, Some(error))),
         });
-        if let Ok((frame, false)) = waited {
-            self.late.insert(id, (list, frame));
-            return Err(not_drawn(id, RenderError::TimedOut));
+        if let Ok((frame, Some(error))) = waited {
+            // No client's request was read since the frame was fed: its surfaces still hold what it
+            // shows.
+            let _dmabufs = HeldBuffers::dmabufs_of(&self.surfaces);
+            let late = LateFrame {
+                list,
+                frame,
+                _dmabufs,
+            };
+            self.late.insert(id, late);
+            return Err(not_drawn(id, error));
         }
         self.scene.return_list(list, &mut self.effects);
-        self.release_textures(renderer);
         let (frame, _) = waited.map_err(|e| not_drawn(id, e))?;
         target.frame = Some(frame);
         // One that lacked a client's pixels is shown, and the next is drawn whole.
@@ -373,8 +417,19 @@ impl SceneFeed {
             .forget_ended(|name| scene.buffer_uses(name) > 0, |_| {});
     }
 
-    /// Logs the nodes the last batch made inert, past a bound: they are not drawn.
+    /// Logs what the last frame fed shows without: a buffer larger than the renderer draws, and the
+    /// nodes the batch made inert, past a bound.
     fn log_past_bounds(&mut self, state: &State) {
+        if let Some(size) = self.reader.too_large()
+            && let Some(not_logged) = self.too_large.failed(state.clock.now())
+        {
+            tracing::warn!(
+                width = size.width,
+                height = size.height,
+                since_last_line = not_logged,
+                "a buffer larger than the renderer draws is not drawn"
+            );
+        }
         let Some(Inert { bound, .. }) = self.effects.inert().first() else {
             return;
         };

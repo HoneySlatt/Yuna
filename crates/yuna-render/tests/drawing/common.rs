@@ -7,26 +7,41 @@
 )]
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use drm_fourcc::DrmFourcc;
+use drm_fourcc::{DrmFormat, DrmFourcc, DrmModifier};
 use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
-use yuna_render::{BufferInfo, Canvas, ClientBuffers, DeviceKind, Frame, Renderer, Vulkan};
+use yuna_render::{
+    BufferInfo, BufferPixels, Canvas, ClientBuffers, DeviceInfo, Dmabuf, DmabufPlane, Frame,
+    Renderer, Vulkan,
+};
 use yuna_scene::{
     Batch, BufferSize, Colour, Content, Effects, Entry, Filter, Latch, NewBuffer, NodeId, Owner,
     RenderList, Scene, SceneId, ViewConfig, ViewId, ZOrder,
 };
 use yuna_types::{
-    BufferId, BufferRect, ClientId, FrameId, PixelRect, Point, Rect, Scale, Size, Transform,
+    BufferId, BufferRect, ClientId, DeviceId, FrameId, PixelRect, Point, Rect, Scale, Size,
+    Transform,
 };
 
 /// Long enough for lavapipe on a loaded machine.
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
-/// Vulkan with its validation layer, seeing lavapipe alone.
+/// The render node of the GPU to draw on rather than lavapipe, such as `renderD128`: named by
+/// `YUNA_DRAW_ON`, which `scripts/compare-devices.py` sets and `scripts/check.sh` never does.
+fn asked_gpu() -> Option<u32> {
+    let node = std::env::var("YUNA_DRAW_ON").ok()?;
+    let minor = node.strip_prefix("renderD").and_then(|n| n.parse().ok());
+    Some(minor.unwrap_or_else(|| panic!("YUNA_DRAW_ON={node}: expected renderD128 or the like")))
+}
+
+/// Vulkan with its validation layer, seeing lavapipe alone, or Mesa's drivers for a GPU asked.
 pub fn vulkan() -> &'static Vulkan {
     static VULKAN: OnceLock<Vulkan> = OnceLock::new();
     VULKAN.get_or_init(|| {
@@ -34,7 +49,13 @@ pub fn vulkan() -> &'static Vulkan {
             std::env::var(name).unwrap_or_else(|_| panic!("{name}: run inside `nix develop`"))
         };
         for (name, value) in [
-            ("VK_DRIVER_FILES", shell("YUNA_LAVAPIPE_ICD")),
+            (
+                "VK_DRIVER_FILES",
+                shell(match asked_gpu() {
+                    Some(_) => "YUNA_VULKAN_DRIVERS",
+                    None => "YUNA_LAVAPIPE_ICD",
+                }),
+            ),
             ("VK_LAYER_PATH", shell("YUNA_VULKAN_LAYERS")),
             ("VK_LOADER_LAYERS_DISABLE", "~implicit~".to_owned()),
         ] {
@@ -46,14 +67,15 @@ pub fn vulkan() -> &'static Vulkan {
     })
 }
 
-/// A renderer on lavapipe.
+/// A renderer on lavapipe, or on the GPU asked.
 pub fn renderer(formats: &[BlendFormat]) -> Renderer {
     let devices = vulkan().devices().expect("the devices");
-    let lavapipe = devices
-        .iter()
-        .find(|device| device.kind == DeviceKind::Processor)
-        .expect("lavapipe");
-    Renderer::open(vulkan(), lavapipe, formats).expect("a renderer")
+    let wanted = |device: &&DeviceInfo| match asked_gpu() {
+        Some(asked) => matches!(device.id, DeviceId::Gpu { minor, .. } if minor == asked),
+        None => device.id == DeviceId::Processor,
+    };
+    let device = devices.iter().find(wanted).expect("the device");
+    Renderer::open(vulkan(), device, formats).expect("a renderer")
 }
 
 /// Fails if the validation layer found a fault in anything the tests asked of Vulkan so far.
@@ -137,10 +159,107 @@ impl Buffer {
     }
 }
 
+/// A buffer in a file lavapipe reads where it lies, as it reads a dma-buf: rows of pixels one after
+/// the other, the linear modifier.
+#[derive(Debug)]
+pub struct Shared {
+    pub file: File,
+    pub size: (u32, u32),
+    pub format: DrmFourcc,
+    pub offset: u32,
+    pub stride: u32,
+}
+
+impl Shared {
+    /// `buffer`'s pixels, `offset` bytes into a file, `padding` bytes after each row.
+    pub fn of(buffer: &Buffer, offset: u32, padding: u32) -> Shared {
+        let mut shared = Shared {
+            file: unnamed_file(),
+            size: (buffer.width, buffer.height),
+            format: buffer.format,
+            offset,
+            stride: buffer.width * 4 + padding,
+        };
+        shared.write(buffer);
+        shared
+    }
+
+    /// Draws `buffer` in it, of its own size, as its client does.
+    pub fn write(&mut self, buffer: &Buffer) {
+        assert_eq!(self.size, (buffer.width, buffer.height));
+        let mut bytes = vec![0xA5; self.offset as usize];
+        for y in 0..buffer.height {
+            bytes.extend((0..buffer.width).flat_map(|x| buffer.bytes(x, y)));
+            bytes.resize(
+                bytes.len() + (self.stride - buffer.width * 4) as usize,
+                0xA5,
+            );
+        }
+        self.file
+            .seek(SeekFrom::Start(0))
+            .expect("the file's start");
+        self.file.write_all(&bytes).expect("the pixels written");
+    }
+
+    pub fn dmabuf(&self) -> Dmabuf<'_> {
+        Dmabuf {
+            device: DeviceId::Processor,
+            size: self.size,
+            format: DrmFormat {
+                code: self.format,
+                modifier: DrmModifier::Linear,
+            },
+            planes: vec![DmabufPlane {
+                file: self.file.as_fd(),
+                offset: self.offset,
+                stride: self.stride,
+            }],
+        }
+    }
+}
+
+/// An empty file, on no path once this returns.
+pub fn unnamed_file() -> File {
+    static FILES: AtomicU64 = AtomicU64::new(0);
+    let number = FILES.fetch_add(1, Ordering::Relaxed);
+    let name = format!("yuna-render-{}-{number}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("a file");
+    std::fs::remove_file(path).expect("its name taken off");
+    file
+}
+
+/// Whether `renderer` imports [`Shared`] files: never on a GPU, to which a plain file is no
+/// dma-buf. lavapipe does where the user may open `/dev/udmabuf`; CI sees to it
+/// (`.github/workflows/ci.yml`), so that these tests are never skipped there unseen.
+pub fn imports(renderer: &Renderer) -> bool {
+    if renderer.device() != DeviceId::Processor {
+        return false;
+    }
+    let imports = !renderer.dmabuf_formats().is_empty();
+    assert!(
+        imports || std::env::var_os("CI").is_none(),
+        "lavapipe imports no dmabuf in CI: is /dev/udmabuf open to its user?"
+    );
+    if !imports {
+        eprintln!("NOT CHECKED: lavapipe imports no dmabuf, for want of /dev/udmabuf");
+    }
+    imports
+}
+
 /// The clients' buffers, and what the renderer copied of them.
 #[derive(Debug, Default)]
 pub struct Buffers {
     pub held: HashMap<BufferId, Buffer>,
+    /// Those of `held` read where they lie, by what holds their pixels.
+    pub shared: HashMap<BufferId, Shared>,
+    /// The buffers the renderer asked about, each time it did.
+    pub asked: Vec<BufferId>,
     /// The parts copied since last cleared.
     pub copied: Vec<(BufferId, BufferRect)>,
     /// Buffers whose pixels cannot be read.
@@ -148,14 +267,20 @@ pub struct Buffers {
 }
 
 impl ClientBuffers for Buffers {
-    fn info(&mut self, buffer: BufferId) -> Option<BufferInfo> {
-        self.held.get(&buffer).map(|held| BufferInfo {
-            format: held.format,
+    fn info(&mut self, buffer: BufferId) -> Option<BufferInfo<'_>> {
+        self.asked.push(buffer);
+        let held = self.held.get(&buffer)?;
+        Some(BufferInfo {
+            pixels: match self.shared.get(&buffer) {
+                Some(shared) => BufferPixels::Dmabuf(shared.dmabuf()),
+                None => BufferPixels::Copied(held.format),
+            },
             owner: Owner::Client(ClientId(held.client)),
         })
     }
 
     fn copy(&mut self, buffer: BufferId, rect: BufferRect, into: &mut [u8]) -> bool {
+        assert!(!self.shared.contains_key(&buffer), "a dmabuf is not copied");
         if self.unreadable.contains(&buffer) {
             return false;
         }
@@ -308,6 +433,14 @@ impl Stage {
         let generation = NEXT.fetch_add(1, Ordering::Relaxed);
         self.batch.set_buffer(node, Some(new), generation, damage);
         self.buffers.held.insert(self.name(id), buffer);
+    }
+
+    /// Has the buffer `id` read where it lies, `offset` bytes into its file, `padding` bytes after
+    /// each row.
+    pub fn share(&mut self, id: u64, offset: u32, padding: u32) {
+        let name = self.name(id);
+        let shared = Shared::of(&self.buffers.held[&name], offset, padding);
+        self.buffers.shared.insert(name, shared);
     }
 
     /// Applies the batch and latches the view, if it has something to draw.

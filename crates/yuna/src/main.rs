@@ -76,9 +76,9 @@ use yuna_types::SeatId;
 const HELP: &str = "\
 Yuna, a Wayland compositor for Linux.
 
-Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE] | --renderer=vulkan]
+Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE]] [--renderer=NAME]
                        [--animations | --reduced-motion] [--output MODE]... [--rest-audit]
-       yuna mcp [--gpu[=NODE] | --renderer=vulkan] [--animations | --reduced-motion]
+       yuna mcp [--gpu[=NODE]] [--renderer=NAME] [--animations | --reduced-motion]
                 [--output MODE] [--manual-clock] [--rest-audit]
        yuna msg [--json] VERB [ARGUMENTS]
        yuna -h | --help
@@ -128,15 +128,14 @@ Options:
       --floating     With --headless --agent-seat: open the seat's Wayland (xdg-shell)
                      windows floating, at the size their clients choose and follow, larger
                      than an output if they ask, rather than tiled. X11 windows still tile.
-      --gpu[=NODE]   Draw on a GPU's render node rather than on Mesa's llvmpipe: NODE's,
+      --gpu[=NODE]   Draw on a GPU's render node rather than on the processor, through
+                     Mesa's llvmpipe, or its lavapipe with --renderer=vulkan: NODE's,
                      such as /dev/dri/renderD128 or a link to it in /dev/dri/by-path, or
                      without NODE the primary GPU, the one the firmware showed the boot on,
                      else the first. The log names the node drawn on.
       --renderer=NAME
                      What draws: gles, the default, or vulkan, Yuna's own renderer, which
-                     is to replace it. For now vulkan draws on the processor alone, through
-                     Mesa's lavapipe, so not with --gpu, and its clients share no GPU
-                     buffer (linux-dmabuf).
+                     is to replace it.
       --animations   Move windows, the view and workspaces on springs, and fade the special
                      workspace, rather than show each change at once, as without it.
       --reduced-motion
@@ -360,9 +359,6 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
         );
     }
     let renderer = renderer.unwrap_or_default();
-    if renderer == RendererKind::Vulkan && device != Device::Software {
-        return invalid("--renderer=vulkan does not draw on a GPU yet: drop --gpu".to_owned());
-    }
     if floating && !agent_seat {
         return invalid("--floating needs --headless --agent-seat".to_owned());
     }
@@ -1110,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn the_renderer_is_named_once_and_vulkan_takes_no_gpu() {
+    fn the_renderer_is_named_once_and_each_takes_a_gpu() {
         for (arguments, expected) in [
             (
                 &["--headless", "--renderer=vulkan"][..],
@@ -1121,6 +1117,14 @@ mod tests {
                 RendererKind::Gles,
             ),
             (&["mcp", "--renderer=vulkan"], RendererKind::Vulkan),
+            (
+                &["--headless", "--renderer=vulkan", "--gpu"],
+                RendererKind::Vulkan,
+            ),
+            (
+                &["mcp", "--gpu=/dev/dri/renderD128", "--renderer=vulkan"],
+                RendererKind::Vulkan,
+            ),
         ] {
             let (Request::Headless(headless) | Request::Mcp(headless)) = request(arguments) else {
                 panic!("{arguments:?} was refused");
@@ -1134,8 +1138,6 @@ mod tests {
             &["--headless", "--renderer="],
             &["--headless", "--renderer=opengl"],
             &["--headless", "--renderer=vulkan", "--renderer=vulkan"],
-            &["--headless", "--renderer=vulkan", "--gpu"],
-            &["mcp", "--gpu=/dev/dri/renderD128", "--renderer=vulkan"],
         ] {
             assert!(matches!(request(bad), Request::Invalid(_)), "{bad:?}");
         }

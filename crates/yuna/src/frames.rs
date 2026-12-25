@@ -185,8 +185,13 @@ impl State {
     /// keeps it. Its causes are noted apart: a commit that brought nothing new arms the refresh
     /// that calls its client back, but is no cause of what that frame shows.
     pub(crate) fn arm_refresh(&mut self, output: OutputId) {
+        self.arm_refresh_from(output, self.clock.now());
+    }
+
+    /// Arms `output`'s next refresh as [`State::arm_refresh`] does, as if the time were `now`, the
+    /// present or later.
+    fn arm_refresh_from(&mut self, output: OutputId, now: Duration) {
         let deadline = Deadline::Refresh(output);
-        let now = self.clock.now();
         let Some(index) = self.output_index(output) else {
             return;
         };
@@ -242,7 +247,7 @@ impl State {
         // A refresh armed anew is a new frame; one aimed again keeps its id (ADR-0155).
         if !self.clock.is_armed(deadline) {
             output.frame = FrameId(self.next_frame_id);
-            output.frame_armed_at = now;
+            output.frame_armed_at = self.clock.now();
             self.next_frame_id += 1;
         }
         self.clock.arm(deadline, at);
@@ -452,7 +457,18 @@ impl State {
             self.rest.frame_drawn(self.outputs[index].seat, &causes);
         }
         let frame_causes = causes.causes();
-        self.outputs[index].draw_causes.recycle(causes);
+        let late = self
+            .scene_feed
+            .as_ref()
+            .is_some_and(|feed| feed.is_late(output_id));
+        if late {
+            // The GPU still draws it. It is asked again until it is done, whatever the clients do:
+            // they may be waiting for the buffers this frame reads.
+            self.outputs[index].draw_causes.put_back(causes);
+            self.arm_refresh_from(output_id, self.clock.now() + LATE_FRAME_RETRY);
+        } else {
+            self.outputs[index].draw_causes.recycle(causes);
+        }
         // Readers follow the last frame drawn. After a failed drawing, GLES's buffer still holds
         // it; Vulkan's image holds none until the next.
         if !matches!(drawing, Drawing::Failed) {
@@ -1098,6 +1114,10 @@ impl Running {
         }
     }
 }
+
+/// How long an output whose frame is late waits before it asks whether the GPU is done with it: a
+/// GPU that holds a frame for seconds is asked ten times a second.
+const LATE_FRAME_RETRY: Duration = Duration::from_millis(100);
 
 /// What a refresh's drawing did.
 enum Drawing {

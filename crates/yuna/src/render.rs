@@ -8,14 +8,18 @@
 //!   `scene/`.
 //!
 //! The rest of Yuna holds a [`SessionRenderer`] and each output's [`Target`], and names neither
-//! but in `dmabuf.rs`, which imports clients' dmabufs into GLES, and `scene/`.
+//! but in `scene/`.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
+use drm_fourcc::DrmFormat;
+use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::Color32F;
+use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::utils::{Logical, Physical, Point, Rectangle};
-use yuna_types::Rect;
+use yuna_types::{DeviceId, Rect};
 
 use crate::Error;
 use crate::output::{OutputMode, VirtualOutput};
@@ -37,8 +41,7 @@ pub enum RendererKind {
     /// Smithay's GLES, on EGL.
     #[default]
     Gles,
-    /// Yuna's own, on Vulkan. Not on a GPU yet, and clients draw in shared memory alone: no
-    /// `linux-dmabuf` is offered.
+    /// Yuna's own, on Vulkan.
     Vulkan,
 }
 
@@ -50,8 +53,8 @@ pub enum Device {
     #[default]
     Software,
     /// A GPU: the one whose render node is given, such as `/dev/dri/renderD128` or a link to it,
-    /// or with none the primary one, which the firmware showed the boot on, else the first EGL
-    /// lists (ADR-0201).
+    /// or with none the primary one, which the firmware showed the boot on, else the first the
+    /// driver lists (ADR-0201).
     Gpu(Option<PathBuf>),
 }
 
@@ -141,6 +144,51 @@ impl SessionRenderer {
                 let longest_side = renderer.longest_side();
                 Ok((SessionRenderer::Vulkan(Box::new(renderer)), longest_side))
             }
+        }
+    }
+
+    /// The device it draws on, `asked` when it was opened.
+    pub(crate) fn device(&self, asked: &Device) -> Result<DeviceId, Error> {
+        match (self, asked) {
+            (SessionRenderer::Vulkan(renderer), _) => Ok(renderer.device()),
+            (SessionRenderer::Gles(_), Device::Software) => Ok(DeviceId::Processor),
+            (SessionRenderer::Gles(renderer), Device::Gpu(_)) => {
+                let node = gles::render_node(renderer)?;
+                let number = std::fs::metadata(&node)
+                    .map_err(|e| Error::Renderer(format!("cannot read {}: {e}", node.display())))?
+                    .rdev();
+                Ok(DeviceId::Gpu {
+                    major: rustix::fs::major(number),
+                    minor: rustix::fs::minor(number),
+                })
+            }
+        }
+    }
+
+    /// The formats and modifiers of the dmabufs it imports.
+    pub(crate) fn dmabuf_formats(&self) -> Vec<DrmFormat> {
+        match self {
+            SessionRenderer::Gles(renderer) => renderer.dmabuf_formats().iter().copied().collect(),
+            SessionRenderer::Vulkan(renderer) => renderer.dmabuf_formats(),
+        }
+    }
+
+    /// Has it import `dmabuf`, new and for `device`, or says why it cannot. GLES keeps it
+    /// imported for as long as it lives; Vulkan lets it go at once, and imports it again while it
+    /// is shown (ADR-0210).
+    pub(crate) fn try_dmabuf(&mut self, dmabuf: &Dmabuf, device: DeviceId) -> Result<(), String> {
+        match self {
+            SessionRenderer::Gles(renderer) => renderer
+                .import_dmabuf(dmabuf, None)
+                .map(drop)
+                .map_err(|error| error.to_string()),
+            // A flag asks for an image turned upside down or interlaced, which it does not draw.
+            SessionRenderer::Vulkan(_) if !dmabuf.flags().is_empty() => {
+                Err("the renderer draws no turned nor interlaced dmabuf".to_owned())
+            }
+            SessionRenderer::Vulkan(renderer) => renderer
+                .check_dmabuf(&crate::dmabuf::described(dmabuf, device))
+                .map_err(|error| error.to_string()),
         }
     }
 

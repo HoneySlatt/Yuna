@@ -72,18 +72,18 @@ read again.
 - `Compositor::advance`, which the tests use, may run virtual time ahead of real time, while
   [ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md) says never while real clients
   are connected. Kept: MCP's `clock` refuses it, and in the tests every client is the test's own.
-- `--gpu`, its dmabuf feedback and a GPU's dmabufs were checked once, by hand, on the owner's
-  RX 6900 XT ([measurements](measurements.md)), not yet on the RX 9070 XT that replaced it; no
-  test covers them: CI has no GPU, and the tests never use `--gpu`
-  ([ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)). On
+- No test covers `--gpu`, its dmabuf feedback and a GPU's dmabufs: CI has no GPU, and the tests
+  never use it ([ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)).
+  With Vulkan, an agent runs `scripts/compare-devices.py` when the renderer changes; with GLES they
+  were checked once, by hand, on the RX 6900 XT the machine then had
+  ([measurements](measurements.md)). Kept: GLES goes at M2.9. On
   llvmpipe, a GPU client's dmabufs, Mesa's Vulkan's linear copies outside its video memory
   (`dmabuf.rs`), were checked once too, by hand: `gtk4-demo` on that GPU, through `yuna mcp`. How
   fast llvmpipe reads them is not measured: radv puts them in system memory the GPU writes
   combined, which the processor reads uncached. The stories check the feedback that leads such a
   client there, draw a client's dmabuf on llvmpipe from a sealed memfd, and refuse files llvmpipe
   cannot map and strides shorter than a row. No real application in CI uses `linux-dmabuf`: on
-  llvmpipe, Mesa's clients on the processor draw through `wl_shm`. Paid at Stage 2a, M2.8d (the
-  GPU's buffers): an agent's script compares RADV and lavapipe at each renderer milestone.
+  llvmpipe, Mesa's clients on the processor draw through `wl_shm`.
 - On llvmpipe, a GPU client that is not Mesa's may share a buffer in video memory the processor
   cannot map: the `dev_t` 0 of the feedback steers only clients that compare it with their GPU,
   as Mesa does, which the protocol tells them not to rely on
@@ -1205,6 +1205,13 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   program's `DBUS_SESSION_BUS_ADDRESS` in the log once on 2026-12-25, drawn with Vulkan, the load
   average near 40, then passed 9 times out of 9. The log read before the program had printed it all
   is likely, not confirmed. To look at when that test is next changed, or fails again.
+- `mcp.rs`'s test `a_panic_of_the_state_ends_every_program_and_removes_the_folder` gives Yuna a second
+  to stop beside its two waits: on 2026-12-25, load average 50 to 60, it took more twice in 6 runs,
+  4.3 s once. Writing the panic's trace is likely what takes it, not confirmed. The same day, load
+  average 45 to 70, two others of that file missed theirs:
+  `closing_a_seat_ends_its_processes_and_no_other_seats` once, 4.4 s for 4, and
+  `a_slowed_program_runs_half_the_time_and_its_stops_wake_nothing` twice, stopped 0.39 and 0.64 of
+  the time for 0.4 to 0.6. Each passed when run again. To look at when one of them is next changed.
 - The bench does not mark as failed a `game` run in which its client showed no frame: one of
   Mutter's three on 2026-12-23. Until it does, a run's frames are read before its figures. Before
   the rivals are next measured, at Stage 2a's exit.
@@ -1326,25 +1333,50 @@ and Yuna drawing with it
   no more keeps it, 32 MiB for a whole 4K buffer, in each image of its canvas; so does a texture
   forgotten while its frame was drawn, until the next one. 13.5 MiB seen at rest at M2.8c
   ([measurements](measurements.md)). Paid at M2.9 (Vulkan the default), against the budget at rest.
-- Each image and buffer is an allocation of its own, and a device may allow no more than 4,096: past
-  them the renderer makes no more, and an entry without its texture is drawn black or not at all.
-  lavapipe sets no such bound. Paid at M2.8d (the GPU's buffers), which first draws on a device
-  that has one.
+- Each image, buffer and imported dmabuf is an allocation of its own, and a device may allow no more
+  than 4,096, as NVK does; Mesa's drivers for AMD, Intel and the processor set no such bound. Past
+  them the renderer makes no more, and an entry without its texture is drawn black or not at all, a
+  line in the log saying so. Accepted: it takes thousands of surfaces shown at once.
 - A buffer that cannot be read is tried again at each frame, and each frame is drawn whole while it
-  shows. In shared memory it does not last: Yuna checks a buffer when it is made, and a client that
-  shrinks its pool is ended. Looked at again at M2.8d, with the dmabufs a driver refuses.
+  shows. Yuna checks a buffer when it is made, so only a device out of memory leaves one, or, on
+  lavapipe, a client that seals its own file against writing afterwards. Accepted, and logged: trying
+  again is what shows it once there is memory.
+- Yuna's frame may wait for a client's drawing: for a client that commits before its drawing is done,
+  or that draws again in the buffer it shows. On a driver that has no submission wait for it, the
+  window may show an image not finished instead: Mesa's driver for AMD waits, and Intel's on i915;
+  by their sources, Intel's on Xe, NVK and turnip do not. With GLES too. Paid at M2.8d2 (a client's
+  late drawing).
+- A dmabuf is imported at each swap of a client's buffers
+  ([ADR-0210](adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)):
+  the state thread pays 20 to 35 µs at each frame of a game, of the 157 it has
+  ([measurements](measurements.md)). Timed on a loaded machine alone. Timed again at M2.11 (uwui
+  hosted), whose work an unmapping would wait for.
+- With Vulkan, `linux-dmabuf` offers no YUV format, nor a buffer whose planes lie in several files,
+  where GLES offers YUV on a GPU: a video player must convert its images itself. To be put to the owner
+  at M2.9, which removes GLES.
+- Smithay drops the device a client names for its buffer (`set_sampling_device`, of `linux-dmabuf`
+  version 6) unless its DRM backend is built: Yuna takes each dmabuf as one of its own device, and
+  the driver refuses what it cannot read. One device a Yuna today. Paid at M2.15, with Yuna's own
+  `linux-dmabuf`.
 - Without memory for a frame's staging buffer, every buffer it copies is missing, not the largest
   alone. Paid at M2.10 (captures and the GPU's loss), which exhausts the memory on demand.
 - Yuna's loop waits for each frame, as with GLES: a slow one holds the input and the clients for as
   long, up to 3.7 s seen once with `--gpu` and GLES
-  ([#25](https://github.com/HoneySlatt/Yuna/issues/25), its cause not known). Paid at M2.8e (time),
-  which weighs drawing off the loop.
-- After a frame that failed or came late, the output shows nothing new until something changes or is
-  captured: nothing draws it again by itself, with GLES either. A test has one late, by a wait of
-  nothing; none has the renderer refuse one in Yuna. Paid at M2.10, with the GPU lost on demand.
-- A buffer with a side past the renderer's longest, 16,384 pixels on the processor, is not drawn,
-  and nothing says so to the log. Paid at M2.8d (the GPU's buffers), whose drivers have other
-  limits.
+  ([#25](https://github.com/HoneySlatt/Yuna/issues/25)). One cause is found, a wait for what clients
+  draw, and with Vulkan its larger half is gone (ADR-0210); that it made the wait seen is not shown.
+  Paid at M2.8d2 (a client's late drawing) and M2.8e (time), which weighs drawing off the loop.
+- After a frame that failed, the output shows nothing new until something changes or is captured:
+  nothing draws it again by itself, with GLES either; a late one is drawn again. No test has the
+  renderer refuse a frame in Yuna. Paid at M2.10, with the GPU lost on demand.
+- The renderer's tests of imports return at once on a GPU, which imports no plain file; that a buffer
+  in a GPU's own layout fits its file was checked once by hand, on both of the desktop's GPUs, with
+  dma-bufs made by `/dev/udmabuf`. Paid at M2.8d2, which needs such buffers for its fences.
+- With Vulkan, no test sees four faults of Yuna's own: a late frame's causes lost
+  (`crates/yuna/src/frames.rs`); a buffer too large not logged (`scene/mod.rs`); a dmabuf's memory
+  allocated without saying which image it is for, and imports let go but not yet freed left out of
+  their count (`crates/yuna-render`). Paid at M2.10, with the frames that fail on demand.
+- An output removed while its frame is late leaves imported the dmabufs of that frame, until another
+  frame is drawn. Paid at M2.10 (the GPU's loss).
 - A surface hidden keeps the buffer it showed last, one, its pool mapped, though its client
   destroyed it: the feed reads what shows alone. Paid at M2.16 (the store, wired), which owns the
   buffers.
@@ -1360,9 +1392,11 @@ and Yuna drawing with it
   overview is the first to draw windows that small.
 - WLCS runs with GLES alone. Paid at M2.9 (Vulkan the default).
 - No test sees a wait missing between two frames that use one image, or before one is read back, nor
-  memory freed a frame early: the validation layer says nothing, and lavapipe draws right. Nor does
-  one fail a frame half way, lose the device, hang it or exhaust its memory. Paid at M2.10 (captures
-  and the GPU's loss), which loses the GPU on demand.
+  memory freed a frame early: the validation layer says nothing, and lavapipe draws right, but for a
+  client's dmabuf, whose memory freed early crashes the `headless` tests two runs in five. Nor does
+  one see a dmabuf not taken from its client, or not given back: the layer does not follow the
+  layout of an imported image. Nor does one fail a frame half way, lose the device, hang it or
+  exhaust its memory. Paid at M2.10 (captures and the GPU's loss), which loses the GPU on demand.
 - lavapipe turns a pipeline into machine code when it is first drawn with: 60 to 300 ms a pipeline on
   a loaded machine, a few milliseconds once its cache on disk holds it
   ([measurements](measurements.md)). An agent's Yuna given an empty cache pays it at its first frame.

@@ -3,7 +3,8 @@
 //! ([ADR-0106](../../../docs/adr/0106-vulkan-alone-and-uwui-hosted-for-what-yuna-draws.md),
 //! [ADR-0134](../../../docs/adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md),
 //! [ADR-0206](../../../docs/adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md),
-//! [ADR-0208](../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)).
+//! [ADR-0208](../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md),
+//! [ADR-0210](../../../docs/adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)).
 //!
 //! This crate is level 2 of the crate map
 //! ([ADR-0159](../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)):
@@ -18,7 +19,8 @@
 //!   without waiting; [`Renderer::read`] reads a frame's pixels.
 //! - [`Canvas`]: the images one view is drawn into in turn, at most [`CANVAS_IMAGES`]. It knows how
 //!   old each is, so that only the list's damage is drawn again.
-//! - [`ClientBuffers`]: what the caller gives of the clients' memory.
+//! - [`ClientBuffers`]: what the caller gives of the clients' memory: pixels to copy, or a dmabuf
+//!   ([`Dmabuf`]) read where it lies.
 //! - [`PipelineCompiler`]: the pipelines, compiled on a thread of the caller's.
 //!
 //! # A frame
@@ -33,7 +35,8 @@
 //! What to draw is decided first, front to back, on the processor (`plan.rs`): inside the damage of
 //! the image's age, each entry takes the rectangles where it shows, less what the opaque pieces in
 //! front hide. The clients' pixels it needs and lacks are copied to a staging buffer, then to the
-//! buffers' textures. The rectangles are drawn back to front. A view with final steps is drawn into
+//! buffers' textures; a dmabuf is imported once, taken from its client before the drawing and given
+//! back after. The rectangles are drawn back to front. A view with final steps is drawn into
 //! an intermediate image, which one more pass takes through them to the canvas.
 //!
 //! # What it promises
@@ -63,13 +66,18 @@
 //!
 //! - No two scenes share a [`SceneId`](yuna_scene::SceneId): a canvas knows a list by its scene,
 //!   its view and its number. Lists may be skipped.
-//! - A name keeps one size and one format, and is never used again once [`Renderer::forget`] was
-//!   told it. That is called once the caller names nothing by it any more *and* the scene released
-//!   its last use: until then it still shows. The client's buffer behind a name may change: the
-//!   list says what changed with it, as for any new content.
+//! - A name of copied pixels keeps one size and one format, and is never used again once
+//!   [`Renderer::forget`] was told it. That is called once the caller names nothing by it any more
+//!   *and* the scene released its last use: until then it still shows. The client's buffer behind a
+//!   name may change: the list says what changed with it, as for any new content.
+//! - A dmabuf's name is that of one dmabuf for good. It may be forgotten and drawn again, which
+//!   imports it again. **It is forgotten before the first frame that no longer shows it is drawn**:
+//!   a driver may have every frame wait for what a client draws in any buffer still imported.
+//! - A dmabuf's file never shrinks, and its client is not told to draw in it again before the
+//!   frames that read it are done.
 //! - A [`Frame`] is asked about to the renderer that drew it, no other.
-//! - **No two contents of one buffer's name share a generation**: a texture is found by the name and
-//!   tells by the generation alone whether it is up to date.
+//! - **No two contents of one name of copied pixels share a generation**: a texture is found by the
+//!   name and tells by the generation alone whether it is up to date. A dmabuf's means nothing here.
 //! - A list goes back to its scene only once its frame is done, or the device lost, which reads
 //!   nothing more.
 //! - An image being shown is not known here: nothing keeps `draw` from taking it again. Yuna shows
@@ -93,14 +101,17 @@
 //! - What is left to draw is no longer cut past 128 rectangles, those of the damage aside: what an
 //!   opaque piece hides is then drawn too, and covered.
 //! - A pixel of a buffer drawn smaller averages 4 texels a side at most, its middle ones.
-//! - One texture a buffer, as large as it: what bounds a client's buffers bounds its textures.
+//! - One texture a buffer, as large as it: what bounds a client's buffers bounds its textures. A
+//!   dmabuf takes none of the renderer's memory; it is counted apart ([`GpuMemory::imported`]).
 //!   Nothing is thrown out to make room; a texture there is no memory for is a missing buffer.
 //!   Each image and buffer is a piece of memory of its own; past the pieces the device allows, or a
 //!   heap's size, it is refused ([`RenderError::OutOfMemory`]).
 //!
 //! # What it does not do yet
 //!
-//! It copies clients' memory alone, no dma-buf (M2.8d), and shows nothing (Stage 2b). Float images,
+//! It does not wait for a client that still draws in its dmabuf (M2.8d2): the driver may, and holds
+//! the frame, or may not, and the frame shows it unfinished. It reads no YUV dmabuf, nor one whose
+//! planes lie in several files, and shows nothing (Stage 2b). Float images to draw into,
 //! display profiles, colour descriptions and encodings other than gamma 2.2 are Stage 5's: a view
 //! that asks for one is refused ([`RenderError::Unsupported`]); an entry's colour description is
 //! not read. A list that names an image to copy is drawn all the same.
@@ -111,6 +122,7 @@
 //! [the measurements](../../../docs/measurements.md).
 
 mod canvas;
+mod dmabuf;
 mod error;
 mod gpu;
 mod pipelines;
@@ -121,8 +133,9 @@ mod textures;
 mod vulkan;
 
 pub use canvas::{CANVAS_IMAGES, Canvas};
+pub use dmabuf::{Dmabuf, DmabufPlane};
 pub use error::RenderError;
 pub use pipelines::PipelineCompiler;
 pub use renderer::{Frame, GpuMemory, GpuTimes, Renderer};
-pub use textures::{BufferInfo, ClientBuffers};
+pub use textures::{BufferInfo, BufferPixels, ClientBuffers};
 pub use vulkan::{DeviceInfo, DeviceKind, Vulkan};

@@ -1,5 +1,6 @@
-//! The clients' buffers as textures: one a buffer, brought up to date from the client's memory when
-//! an entry that shows it is drawn, by the part that changed alone.
+//! The clients' buffers as textures, one a buffer: a copy, brought up to date from the client's
+//! memory when an entry that shows it is drawn, by the part that changed alone; or a dmabuf, read
+//! where it lies, nothing copied (`dmabuf.rs`).
 
 #![expect(unsafe_code, reason = "every call of Vulkan's is unsafe")]
 
@@ -11,41 +12,54 @@ use rustc_hash::FxHashMap;
 use yuna_scene::{Content, Entry, Owner, RenderList, Upload};
 use yuna_types::{BufferId, BufferRect};
 
+use crate::dmabuf::Dmabuf;
 use crate::error::RenderError;
 use crate::gpu::{Gpu, Image, Use};
 use crate::pipelines::Pipelines;
 
-/// The bytes of a pixel, in every format a client's buffer may have here.
+/// The bytes of a pixel, in every format a client's buffer is copied in.
 pub(crate) const PIXEL: usize = 4;
 
 /// The descriptor sets a pool holds: a pool is made when the last is full.
 const SETS_PER_POOL: u32 = 64;
 
 /// What the renderer asks of a client's buffer to make its texture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BufferInfo {
-    /// Its pixels' format, 32 bits a pixel: `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, or one
-    /// of the four of 10 bits a colour, `Argb2101010` and the like. Alpha is premultiplied.
-    pub format: DrmFourcc,
+#[derive(Debug, Clone)]
+pub struct BufferInfo<'a> {
+    /// Where its pixels are.
+    pub pixels: BufferPixels<'a>,
     /// Whose memory its texture counts as.
     pub owner: Owner,
+}
+
+/// Where a client's pixels are. Alpha is premultiplied.
+#[derive(Debug, Clone)]
+pub enum BufferPixels<'a> {
+    /// In the client's memory, which [`ClientBuffers::copy`] copies from, in this format, 32 bits a
+    /// pixel: `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, or one of the four of 10 bits a
+    /// colour, `Argb2101010` and the like.
+    Copied(DrmFourcc),
+    /// In memory the device reads where it lies.
+    Dmabuf(Dmabuf<'a>),
 }
 
 /// The clients' memory, which the renderer never touches itself: its caller copies from it, and
 /// answers for a client that shrinks its file or writes to it meanwhile.
 pub trait ClientBuffers {
-    /// What `buffer` is; none when it is gone or cannot be read. Asked once, when its texture is
-    /// made.
-    fn info(&mut self, buffer: BufferId) -> Option<BufferInfo>;
+    /// What `buffer` is; none when it is gone or cannot be read. Asked when its texture is made: at
+    /// its first use, and at the first after it was let go ([`Renderer::forget`]).
+    ///
+    /// [`Renderer::forget`]: crate::Renderer::forget
+    fn info(&mut self, buffer: BufferId) -> Option<BufferInfo<'_>>;
 
     /// Copies the pixels `rect` of `buffer` to `into`, row after row with no gap between them:
     /// `into` holds exactly their bytes, 4 a pixel. `false` when they cannot be read; `into` may
-    /// then hold anything.
+    /// then hold anything. Never asked of a dmabuf.
     fn copy(&mut self, buffer: BufferId, rect: BufferRect, into: &mut [u8]) -> bool;
 }
 
-/// Vulkan's name of `format`, and whether it has alpha; none for a format not drawn from memory.
-fn texture_format(format: DrmFourcc) -> Option<(vk::Format, bool)> {
+/// Vulkan's name of `format`, and whether it has alpha; none for a format not drawn.
+pub(crate) fn texture_format(format: DrmFourcc) -> Option<(vk::Format, bool)> {
     // DRM names a format from its highest bits down, Vulkan's unpacked ones from the first byte up.
     match format {
         DrmFourcc::Argb8888 => Some((vk::Format::B8G8R8A8_UNORM, true)),
@@ -56,6 +70,8 @@ fn texture_format(format: DrmFourcc) -> Option<(vk::Format, bool)> {
         DrmFourcc::Xrgb2101010 => Some((vk::Format::A2R10G10B10_UNORM_PACK32, false)),
         DrmFourcc::Abgr2101010 => Some((vk::Format::A2B10G10R10_UNORM_PACK32, true)),
         DrmFourcc::Xbgr2101010 => Some((vk::Format::A2B10G10R10_UNORM_PACK32, false)),
+        DrmFourcc::Abgr16161616f => Some((vk::Format::R16G16B16A16_SFLOAT, true)),
+        DrmFourcc::Xbgr16161616f => Some((vk::Format::R16G16B16A16_SFLOAT, false)),
         _ => None,
     }
 }
@@ -65,14 +81,39 @@ struct Texture {
     image: Image,
     set: vk::DescriptorSet,
     owner: Owner,
+    pixels: Pixels,
+    /// The last submission that uses it.
+    used: u64,
+}
+
+/// How a texture holds its buffer's pixels.
+enum Pixels {
+    Copied(Copied),
+    /// They are the buffer's own memory. `read` when this frame reads it: it is then in `in_place`.
+    InPlace {
+        read: bool,
+    },
+}
+
+/// A copy of a buffer's pixels.
+#[derive(Default)]
+struct Copied {
     /// The generation of the content it holds; none when it holds nothing whole.
     held: Option<u64>,
     /// Whether anything was ever copied into it: its image is then laid out to be read.
     written: bool,
     /// Its copy in this frame's, if it takes one.
     copy: Option<usize>,
-    /// The last submission that uses it.
-    used: u64,
+}
+
+impl Texture {
+    /// Its copy, unless its pixels are read in place.
+    fn copied(&mut self) -> Option<&mut Copied> {
+        match &mut self.pixels {
+            Pixels::Copied(copied) => Some(copied),
+            Pixels::InPlace { .. } => None,
+        }
+    }
 }
 
 /// A part of a buffer on its way to its texture.
@@ -99,6 +140,8 @@ pub(crate) struct Textures {
     sets: Sets,
     /// This frame's copies.
     copies: Vec<Copy>,
+    /// The buffers this frame reads where they lie, each once.
+    in_place: Vec<BufferId>,
 }
 
 impl Textures {
@@ -109,15 +152,25 @@ impl Textures {
             retired: Vec::new(),
             sets: Sets::new(gpu, SETS_PER_POOL),
             copies: Vec::new(),
+            in_place: Vec::new(),
         }
     }
 
-    /// Begins a frame: nothing to copy yet, and the textures the GPU is done with, `done`
+    /// Begins a frame: nothing to copy nor to read yet, and the textures the GPU is done with, `done`
     /// submissions over, go.
     pub(crate) fn begin(&mut self, done: u64) {
         for copy in self.copies.drain(..) {
-            if let Some(texture) = self.by_buffer.get_mut(&copy.buffer) {
-                texture.copy = None;
+            if let Some(copied) = self
+                .by_buffer
+                .get_mut(&copy.buffer)
+                .and_then(Texture::copied)
+            {
+                copied.copy = None;
+            }
+        }
+        for buffer in self.in_place.drain(..) {
+            if let Some(texture) = self.by_buffer.get_mut(&buffer) {
+                texture.pixels = Pixels::InPlace { read: false };
             }
         }
         self.free_retired(done);
@@ -135,7 +188,8 @@ impl Textures {
     }
 
     /// Sees that the texture `entry` shows will hold its content once this frame's copies are
-    /// made. `false` when it cannot: its buffer cannot be read, or there is no memory for it.
+    /// made, or that its dmabuf is imported. `false` when it cannot: its buffer cannot be read, or
+    /// there is no memory for it.
     pub(crate) fn want(
         &mut self,
         list: &RenderList,
@@ -159,7 +213,7 @@ impl Textures {
             self.forget(buffer);
             let Some(texture) = buffers
                 .info(buffer)
-                .and_then(|info| self.make(info, size, pipelines))
+                .and_then(|info| self.make(info, size, pipelines).ok())
             else {
                 return false;
             };
@@ -168,23 +222,33 @@ impl Textures {
         let Some(texture) = self.by_buffer.get_mut(&buffer) else {
             return false;
         };
+        let copied = match &mut texture.pixels {
+            Pixels::InPlace { read } => {
+                // Its memory holds what its client drew last, whatever the generation.
+                if !std::mem::replace(read, true) {
+                    self.in_place.push(buffer);
+                }
+                return true;
+            }
+            Pixels::Copied(copied) => copied,
+        };
         let whole = BufferRect {
             x: 0,
             y: 0,
             width: size.0,
             height: size.1,
         };
-        let changed = match texture.held.map(|held| list.upload(entry, held)) {
+        let changed = match copied.held.map(|held| list.upload(entry, held)) {
             Some(Upload::Nothing) => return true,
             Some(Upload::Rect(rect)) => rect,
             Some(Upload::Whole) | None => whole,
         };
-        texture.held = Some(generation);
-        if let Some(copy) = texture.copy.and_then(|at| self.copies.get_mut(at)) {
+        copied.held = Some(generation);
+        if let Some(copy) = copied.copy.and_then(|at| self.copies.get_mut(at)) {
             // Another entry shows the same buffer at another generation: one copy holds both.
             copy.rect = bounding(copy.rect, changed);
         } else {
-            texture.copy = Some(self.copies.len());
+            copied.copy = Some(self.copies.len());
             self.copies.push(Copy {
                 buffer,
                 rect: changed,
@@ -196,29 +260,57 @@ impl Textures {
 
     fn make(
         &mut self,
-        info: BufferInfo,
+        info: BufferInfo<'_>,
         size: (u32, u32),
         pipelines: &Pipelines,
-    ) -> Option<Texture> {
-        let (format, has_alpha) = texture_format(info.format)?;
+    ) -> Result<Texture, RenderError> {
+        let (image, pixels) = match info.pixels {
+            BufferPixels::Copied(format) => (
+                self.image_to_copy_into(format, size)?,
+                Pixels::Copied(Copied::default()),
+            ),
+            BufferPixels::Dmabuf(dmabuf) if dmabuf.size == size => {
+                (self.import(&dmabuf)?, Pixels::InPlace { read: false })
+            }
+            BufferPixels::Dmabuf(_) => {
+                return Err(RenderError::Refused("it has another size than its name"));
+            }
+        };
+        let set = self.sets.take(pipelines, &image)?;
+        Ok(Texture {
+            image,
+            set,
+            owner: info.owner,
+            pixels,
+            used: 0,
+        })
+    }
+
+    fn image_to_copy_into(
+        &self,
+        format: DrmFourcc,
+        size: (u32, u32),
+    ) -> Result<Image, RenderError> {
+        let (format, has_alpha) = texture_format(format)
+            .filter(|&(format, _)| format != vk::Format::R16G16B16A16_SFLOAT)
+            .ok_or(RenderError::Refused("its format is not copied"))?;
         let wanted = vk::FormatFeatureFlags::SAMPLED_IMAGE
             | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR
             | vk::FormatFeatureFlags::TRANSFER_DST;
         if !self.gpu.supports(format, wanted) {
-            return None;
+            return Err(RenderError::Refused("the device does not read its format"));
         }
         let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
-        let image = Image::new(&self.gpu, size, (format, has_alpha), usage, Use::Texture).ok()?;
-        let set = self.sets.take(pipelines, &image).ok()?;
-        Some(Texture {
-            image,
-            set,
-            owner: info.owner,
-            held: None,
-            written: false,
-            copy: None,
-            used: 0,
-        })
+        Image::new(&self.gpu, size, (format, has_alpha), usage, Use::Texture)
+    }
+
+    /// Makes `dmabuf` an image, of its own memory.
+    pub(crate) fn import(&self, dmabuf: &Dmabuf<'_>) -> Result<Image, RenderError> {
+        self.gpu
+            .importer
+            .as_ref()
+            .ok_or(RenderError::Refused("the device imports none"))?
+            .import(&self.gpu, dmabuf)
     }
 
     /// Lays this frame's copies out one after the other, and gives their bytes.
@@ -239,8 +331,13 @@ impl Textures {
             let read = staging
                 .get_mut(copy.offset..copy.offset + copy.bytes())
                 .is_some_and(|into| buffers.copy(copy.buffer, copy.rect, into));
-            if !read && let Some(texture) = self.by_buffer.get_mut(&copy.buffer) {
-                texture.held = None;
+            if !read
+                && let Some(copied) = self
+                    .by_buffer
+                    .get_mut(&copy.buffer)
+                    .and_then(Texture::copied)
+            {
+                copied.held = None;
             }
         }
     }
@@ -253,9 +350,79 @@ impl Textures {
         submission: u64,
     ) -> Option<vk::DescriptorSet> {
         let texture = self.by_buffer.get_mut(&buffer)?;
-        texture.held?;
+        if let Pixels::Copied(copied) = &texture.pixels {
+            copied.held?;
+        }
         texture.used = submission;
         Some(texture.set)
+    }
+
+    /// Records in `commands`, for `submission`, that the device takes the dmabufs this frame reads
+    /// from whoever drew in them.
+    pub(crate) fn take_in_place(
+        &mut self,
+        commands: vk::CommandBuffer,
+        submission: u64,
+        barriers: &mut Vec<vk::ImageMemoryBarrier2<'static>>,
+    ) {
+        for buffer in &self.in_place {
+            if let Some(texture) = self.by_buffer.get_mut(buffer) {
+                texture.used = submission;
+            }
+        }
+        self.hand_over(commands, barriers, |barrier, ours| {
+            barrier
+                .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+                .dst_queue_family_index(ours)
+                .old_layout(vk::ImageLayout::GENERAL)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+        });
+    }
+
+    /// Records that the device gives them back, once `commands` read them.
+    pub(crate) fn give_back(
+        &self,
+        commands: vk::CommandBuffer,
+        barriers: &mut Vec<vk::ImageMemoryBarrier2<'static>>,
+    ) {
+        self.hand_over(commands, barriers, |barrier, ours| {
+            barrier
+                .src_queue_family_index(ours)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+                .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .new_layout(vk::ImageLayout::GENERAL)
+        });
+    }
+
+    /// Records a change of hands of each dmabuf this frame reads, which `to` completes, given the
+    /// device's queue. After what other frames read of them, and before what later ones do.
+    fn hand_over(
+        &self,
+        commands: vk::CommandBuffer,
+        barriers: &mut Vec<vk::ImageMemoryBarrier2<'static>>,
+        to: impl Fn(vk::ImageMemoryBarrier2<'static>, u32) -> vk::ImageMemoryBarrier2<'static>,
+    ) {
+        barriers.clear();
+        for texture in self
+            .in_place
+            .iter()
+            .filter_map(|buffer| self.by_buffer.get(buffer))
+        {
+            let barrier = vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                .image(texture.image.handle)
+                .subresource_range(crate::gpu::WHOLE_IMAGE);
+            barriers.push(to(barrier, self.gpu.queue_family));
+        }
+        if barriers.is_empty() {
+            return;
+        }
+        let info = vk::DependencyInfo::default().image_memory_barriers(barriers);
+        // SAFETY: `commands` is being recorded, on this device; the images are alive until the
+        // submission is done (`used`), and the barriers live for the call.
+        unsafe { self.gpu.device.cmd_pipeline_barrier2(commands, &info) };
     }
 
     /// Records this frame's copies from `staging` into `commands`, for `submission`, and has every
@@ -275,18 +442,20 @@ impl Textures {
         } = self;
         let device = &gpu.device;
         // A copy whose pixels could not be read is not made: its texture holds nothing.
-        let mut each = |act: &mut dyn FnMut(&Copy, &mut Texture)| {
+        let mut each = |act: &mut dyn FnMut(&Copy, &Image, &mut Copied)| {
             for copy in copies.iter() {
                 if let Some(texture) = by_buffer.get_mut(&copy.buffer)
-                    && texture.held.is_some()
+                    && let Pixels::Copied(copied) = &mut texture.pixels
+                    && copied.held.is_some()
                 {
-                    act(copy, texture);
+                    texture.used = submission;
+                    act(copy, &texture.image, copied);
                 }
             }
         };
         barriers.clear();
-        each(&mut |_, texture| {
-            let from = if texture.written {
+        each(&mut |_, image, copied| {
+            let from = if copied.written {
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
             } else {
                 vk::ImageLayout::UNDEFINED
@@ -299,11 +468,10 @@ impl Textures {
                     .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
                     .old_layout(from)
                     .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                    .image(texture.image.handle)
+                    .image(image.handle)
                     .subresource_range(crate::gpu::WHOLE_IMAGE),
             );
-            texture.written = true;
-            texture.used = submission;
+            copied.written = true;
         });
         if barriers.is_empty() {
             return;
@@ -312,7 +480,7 @@ impl Textures {
         // SAFETY: `commands` is being recorded, on this device; the images are alive until the
         // submission is done (`used`), and the barriers live for the call.
         unsafe { device.cmd_pipeline_barrier2(commands, &info) };
-        each(&mut |copy, texture| {
+        each(&mut |copy, image, _| {
             let region = [vk::BufferImageCopy::default()
                 .buffer_offset(copy.offset as u64)
                 .image_subresource(vk::ImageSubresourceLayers {
@@ -338,7 +506,7 @@ impl Textures {
                 device.cmd_copy_buffer_to_image(
                     commands,
                     staging,
-                    texture.image.handle,
+                    image.handle,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     &region,
                 );
@@ -361,24 +529,27 @@ impl Textures {
     /// Takes back this frame's copies, never submitted: their textures hold nothing.
     pub(crate) fn abandon(&mut self) {
         for copy in self.copies.drain(..) {
-            if let Some(texture) = self.by_buffer.get_mut(&copy.buffer) {
-                texture.held = None;
-                texture.copy = None;
-                // Its image may be laid out either way: started again, it is copied whole.
-                texture.written = false;
+            // Its image may be laid out either way: started again, it is copied whole.
+            if let Some(copied) = self
+                .by_buffer
+                .get_mut(&copy.buffer)
+                .and_then(Texture::copied)
+            {
+                *copied = Copied::default();
             }
         }
     }
 
     /// Lets the texture of `buffer` go, once the GPU is done with it.
     pub(crate) fn forget(&mut self, buffer: BufferId) {
-        if let Some(texture) = self.by_buffer.remove(&buffer) {
-            if let Some(at) = texture.copy {
+        if let Some(mut texture) = self.by_buffer.remove(&buffer) {
+            if let Some(at) = texture.copied().and_then(|copied| copied.copy) {
                 // Only between two frames, when its copy was made, or within one that finds the
                 // buffer changed size, before anything was copied.
                 self.copies.swap_remove(at);
                 if let Some(moved) = self.copies.get(at)
                     && let Some(moved) = self.by_buffer.get_mut(&moved.buffer)
+                    && let Some(moved) = moved.copied()
                 {
                     moved.copy = Some(at);
                 }
@@ -396,12 +567,21 @@ impl Textures {
         }
     }
 
-    /// The bytes of the textures of `owner`'s buffers.
+    /// The dmabufs imported now, those let go that the GPU may still read included.
+    pub(crate) fn imported(&self) -> usize {
+        self.by_buffer
+            .values()
+            .chain(&self.retired)
+            .filter(|texture| matches!(texture.pixels, Pixels::InPlace { .. }))
+            .count()
+    }
+
+    /// The bytes of the textures of `owner`'s buffers, its dmabufs' own memory aside.
     pub(crate) fn bytes_of(&self, owner: Owner) -> u64 {
         self.by_buffer
             .values()
             .chain(&self.retired)
-            .filter(|texture| texture.owner == owner)
+            .filter(|texture| texture.owner == owner && matches!(texture.pixels, Pixels::Copied(_)))
             .map(|texture| texture.image.bytes())
             .sum()
     }

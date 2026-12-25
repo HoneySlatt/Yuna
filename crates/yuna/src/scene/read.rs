@@ -5,7 +5,8 @@
 //! - **a surface's shared memory** is copied by Yuna: the name is of that copy, one a surface, kept
 //!   while the surface has shared memory of the same size and format, whichever `wl_buffer` its
 //!   client draws in. One texture a surface then, and only what changed copied to it (ADR-0208);
-//! - **a dmabuf** is read where it lies: the name is of the `wl_buffer`, for its life.
+//! - **a dmabuf** is read where it lies: the name is of the `wl_buffer`, for its life, whichever
+//!   surfaces show it. The renderer holds it imported only while one does (ADR-0210).
 
 use std::collections::HashMap;
 use std::sync::PoisonError;
@@ -13,7 +14,8 @@ use std::sync::PoisonError;
 use drm_fourcc::DrmFourcc;
 use smithay::backend::renderer::gles::GlesTexture;
 use smithay::backend::renderer::utils::{
-    CommitCounter, RendererSurfaceState, RendererSurfaceStateUserData,
+    Buffer as HeldBuffer, CommitCounter, RendererSurfaceState, RendererSurfaceStateUserData,
+    with_renderer_surface_state,
 };
 use smithay::backend::renderer::{ContextId, Renderer, buffer_dimensions, buffer_has_alpha};
 use smithay::desktop::PopupManager;
@@ -21,6 +23,7 @@ use smithay::utils::{Buffer, Logical, Rectangle, Transform as ClientTransform};
 use smithay::wayland::compositor::{
     SurfaceData, TraversalAction, with_states, with_surface_tree_downward,
 };
+use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::shm::{shm_format_to_fourcc, with_buffer_contents};
 use wayland_server::Resource;
 use wayland_server::backend::ObjectId;
@@ -29,10 +32,11 @@ use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_motion::Drawn;
 use yuna_scene::{BufferSize, NewBuffer, Owner, Placement};
 use yuna_types::{
-    BufferId, BufferRect, BufferSourceRect, ClientId, Point, Rect, Size, SurfaceId, Transform,
+    BufferId, BufferRect, BufferSourceRect, ClientId, DeviceId, Point, Rect, Size, SurfaceId,
+    Transform,
 };
 
-use super::copies::{Copies, SharedMemory};
+use super::copies::{Copies, SharedMemory, ShownDmabuf};
 use super::picture::{
     Bounds, GroupKey, Picture, Place, ShownGroup, ShownSurface, popup_place, whole_of,
 };
@@ -46,10 +50,10 @@ use crate::xwayland::ShownMenus;
 pub(super) struct Reader {
     /// Each surface read and not destroyed.
     surfaces: HashMap<ObjectId, ReadSurface>,
-    /// Each dmabuf read and not destroyed: it keeps its name for its life, so that a renderer
-    /// imports it once.
+    /// Each dmabuf read and not destroyed: it keeps its name for its life, so that the surfaces
+    /// that show one share its import.
     dmabufs: HashMap<ObjectId, ReadBuffer>,
-    /// What each name of a surface's shared memory is copied from, until nothing draws the name.
+    /// What the renderer reads for each name, until nothing draws it.
     copies: Copies,
     /// The names of shared memory that no surface has any more, which the scene may still draw.
     ended: Vec<BufferId>,
@@ -58,6 +62,8 @@ pub(super) struct Reader {
     last_buffer: u64,
     /// Which buffers the renderer draws.
     drawable: Drawable,
+    /// The size of a buffer the last frame read shows without, larger than the renderer draws.
+    too_large: Option<BufferSize>,
 }
 
 /// Which clients' buffers a renderer draws: a surface that holds another shows nothing.
@@ -67,8 +73,8 @@ enum Drawable {
     None,
     /// Those GLES imported, in this context.
     Imported(ContextId<GlesTexture>),
-    /// Shared memory, no side longer than this.
-    SharedMemory { longest_side: u32 },
+    /// Any whose sides are no longer than this, with Vulkan; dmabufs are for `device`.
+    UpTo { longest_side: u32, device: DeviceId },
 }
 
 /// A surface as last read.
@@ -132,19 +138,26 @@ impl Reader {
         self.dmabufs.remove(&buffer.id());
     }
 
-    /// What the renderer copies the clients' shared memory from.
+    /// The size of a buffer the last frame read shows without, larger than the renderer draws.
+    pub(super) fn too_large(&self) -> Option<BufferSize> {
+        self.too_large
+    }
+
+    /// What the renderer reads the clients' buffers from.
     pub(super) fn copies(&mut self) -> &mut Copies {
         &mut self.copies
     }
 
     /// Forgets the names of shared memory that ended and that nothing draws, `is_drawn` says, and
-    /// gives each to `forget`: none comes back.
+    /// the dmabufs nothing shows or whose clients got them back, and gives each to `forget`. A
+    /// dmabuf alone may come back.
     pub(super) fn forget_ended(
         &mut self,
         is_drawn: impl Fn(BufferId) -> bool,
         mut forget: impl FnMut(BufferId),
     ) {
         let copies = &mut self.copies;
+        copies.forget_hidden(&is_drawn, holds, &mut forget);
         self.ended.retain(|&name| {
             let drawn = is_drawn(name);
             if !drawn {
@@ -167,10 +180,12 @@ impl Reader {
     ) {
         self.drawable = match &state.renderer {
             SessionRenderer::Gles(renderer) => Drawable::Imported(renderer.context_id()),
-            SessionRenderer::Vulkan(renderer) => Drawable::SharedMemory {
+            SessionRenderer::Vulkan(renderer) => Drawable::UpTo {
                 longest_side: renderer.longest_side(),
+                device: state.dmabuf_offer.device,
             },
         };
+        self.too_large = None;
         for drawn in shown {
             let Some(toplevel) = state
                 .windows
@@ -463,6 +478,21 @@ impl Reader {
                 self.read_buffer(surface, held, shared)?
             }
         };
+        if let Drawable::UpTo { device, .. } = self.drawable
+            && buffer.shm_format.is_none()
+        {
+            self.copies.show(buffer.new.id, surface, || {
+                Some(ShownDmabuf {
+                    dmabuf: get_dmabuf(held).ok()?.clone(),
+                    device,
+                    owner: owner_of(surface),
+                    // The protocol's object alone: Smithay's `Buffer` held would keep it from its
+                    // client.
+                    buffer: WlBuffer::clone(held),
+                    surfaces: HashMap::from([(surface.id(), surface.clone())]),
+                })
+            });
+        }
         let read = self.surfaces.get_mut(&surface.id())?;
         let damage = picture.damage.len();
         let damaged_since = read.generation;
@@ -509,9 +539,10 @@ impl Reader {
         let format = with_buffer_contents(held, |_, _, data| shm_format_to_fourcc(data.format))
             .ok()
             .flatten();
-        if let Drawable::SharedMemory { longest_side } = self.drawable
-            && (format.is_none() || size.width.max(size.height) > longest_side)
+        if let Drawable::UpTo { longest_side, .. } = self.drawable
+            && size.width.max(size.height) > longest_side
         {
+            self.too_large = Some(size);
             return None;
         }
         let same = |last: &ReadBuffer| last.new.size == size && last.shm_format == format;
@@ -552,6 +583,35 @@ impl Reader {
             self.dmabufs.insert(held.id(), buffer);
         }
         Some(buffer)
+    }
+}
+
+/// Whether `buffer` is the one `surface` shows now, not given back to its client.
+fn holds(surface: &WlSurface, buffer: &WlBuffer) -> bool {
+    with_renderer_surface_state(surface, |state| {
+        state.buffer().is_some_and(|held| **held == *buffer)
+    })
+    .unwrap_or(false)
+}
+
+/// Clients' buffers held: none is released to its client before this is dropped.
+#[derive(Debug)]
+pub(super) struct HeldBuffers {
+    _buffers: Vec<HeldBuffer>,
+}
+
+impl HeldBuffers {
+    /// The dmabufs `surfaces` show now.
+    pub(super) fn dmabufs_of(surfaces: &[WlSurface]) -> HeldBuffers {
+        HeldBuffers {
+            _buffers: surfaces
+                .iter()
+                .filter_map(|surface| {
+                    with_renderer_surface_state(surface, |state| state.buffer().cloned()).flatten()
+                })
+                .filter(|buffer| get_dmabuf(buffer).is_ok())
+                .collect(),
+        }
     }
 }
 

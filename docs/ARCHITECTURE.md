@@ -21,7 +21,7 @@ limits are in its code's documentation, linked from here; why each decision was 
   [clock](#time-and-deadlines) and drawn by Smithay's GLES renderer, on Mesa's llvmpipe or, with
   `--gpu`, on a GPU's render node: the one `--gpu=NODE` names, else the primary GPU
   ([ADR-0201](adr/0201-the-gpu-that-gpu-draws-on-the-one-named-else-the-primary.md)). With
-  `--renderer=vulkan`, Yuna's own renderer draws, on the processor alone for now
+  `--renderer=vulkan`, Yuna's own renderer draws, on Mesa's lavapipe or on the same GPU
   ([Drawn through Vulkan](#drawn-through-vulkan)).
 - **[The MCP server](#the-mcp-server)** around the compositor, for agents: seats, programs,
   input, captures, events, the clipboard and each seat's [accessibility buses](#accessibility).
@@ -119,10 +119,10 @@ One Cargo workspace; its crates live in `crates/`.
   MCP; `png` for captures; `tracing` for the logs. Its tests and measuring examples add proptest,
   the Wayland client crates, and `yuna-bench`'s readers of `/proc` and the DRM statistics.
 - At run time Yuna needs libxkbcommon, linked; libglvnd's EGL and Mesa, loaded, or with
-  `--renderer=vulkan` Vulkan's loader, `libvulkan.so.1`, and Mesa's lavapipe; Xwayland, found
-  on `PATH`; and `dbus-daemon` for the seats' accessibility and session buses, named by
-  `YUNA_DBUS_DAEMON`, else found on `PATH`. The development shell and Yuna's package give them
-  all (`flake.nix`).
+  `--renderer=vulkan` Vulkan's loader, `libvulkan.so.1`, and Mesa's lavapipe, or with `--gpu` the
+  GPU's Vulkan driver; Xwayland, found on `PATH`; and `dbus-daemon` for the seats' accessibility
+  and session buses, named by `YUNA_DBUS_DAEMON`, else found on `PATH`. The development shell and
+  Yuna's package give them all (`flake.nix`).
 - The rules: `yuna-types`, `yuna-colour`, `yuna-ipc`, `yuna-layout`, `yuna-motion`, `yuna-scene` and `yuna-surfaces` hold no
   Wayland or Smithay object;
   `yuna-types` depends on nothing; no crate re-exports another's types: each names the crate
@@ -413,20 +413,30 @@ Only `read.rs`, `copies.rs` and `check.rs` name Smithay. The program drawing wit
 ### Drawn through Vulkan
 
 `--renderer=vulkan` ([ADR-0208](adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md))
-has `yuna-render` draw, on Mesa's lavapipe. GLES is the default until M2.9. At a refresh,
+has `yuna-render` draw, on Mesa's lavapipe, or on a GPU with `--gpu`. GLES is the default until
+M2.9. At a refresh,
 `SceneFeed::draw_frame`:
 
 1. feeds the scene and latches the output's view. Nothing changed, nothing is drawn;
-2. has the renderer draw the list into the output's one image: only the damaged parts. `copies.rs`
-   copies out of the clients' pools what changed of what shows, into one texture a surface;
-3. waits for the drawing, 5 seconds at most (`FRAME_BOUND`), then gives the list back. A list whose
-   frame is late is kept, and the output draws nothing until the renderer has done with it;
-4. forgets the textures of what nothing shows any more.
+2. forgets the textures of what nothing shows any more, before the frame is given to the GPU: a
+   dmabuf still imported could have it wait for its client. One given back to its client by a commit
+   is forgotten at the end of that round, `State::release_textures`
+   ([ADR-0210](adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md));
+3. has the renderer draw the list into the output's one image: only the damaged parts. `copies.rs`
+   copies out of the clients' pools what changed of what shows, into one texture a surface; it gives
+   a dmabuf as it is, which the renderer imports and reads where it lies;
+4. waits for the drawing, 5 seconds at most (`FRAME_BOUND`), then gives the list back. A list whose
+   frame is late is kept with the dmabufs it reads, which their clients do not get back, and the
+   output draws nothing until the renderer has done with it, which it asks every
+   `LATE_FRAME_RETRY`.
 
 A frame that lacked a client's pixels has the next one drawn whole. After one that failed or came
-late, the image holds none: the next change, or an agent's capture, has it drawn whole. Captures
-read the image back, as with GLES (`SessionRenderer::read_pixels`). No `linux-dmabuf` is offered
-yet.
+late, the image holds none: a late one is drawn again once the renderer is done with it, one that
+failed at the next change or an agent's capture. Captures
+read the image back, as with GLES (`SessionRenderer::read_pixels`).
+
+No test draws on a GPU: `scripts/compare-devices.py`, which an agent runs when the renderer changes,
+draws the renderer's tests and real programs on one, and compares them with lavapipe's.
 
 ### A window's life
 
@@ -638,19 +648,19 @@ above S. The pointer on an X11 window is measured from where this element draws 
 Clients' buffers come through `wl_shm` or `linux-dmabuf`
 ([`dmabuf.rs`](../crates/yuna/src/dmabuf.rs),
 [ADR-0123](adr/0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md)).
-`linux-dmabuf` is offered only when the renderer imports a format, which the Vulkan one does not
-yet, with feedback that names one main device: the render node with `--gpu`; on llvmpipe, no device
-(`dev_t` 0), since llvmpipe
-reads a buffer with the processor, through a mapping of its file. Mesa's clients on the processor
-then draw through `wl_shm`, and a GPU client shares buffers llvmpipe can map, or has its buffer
-refused.
+`linux-dmabuf` is offered only when the renderer imports a format, with feedback that names one main
+device: the render node with `--gpu`; on the processor, no device (`dev_t` 0), since llvmpipe and
+lavapipe read a buffer through a mapping of its file. Mesa's clients on the processor
+then draw through `wl_shm`, and a GPU client shares buffers the processor can map, or has its buffer
+refused. lavapipe imports only where Yuna may open `/dev/udmabuf`; elsewhere, and on a device without
+Vulkan's extensions for it, clients share memory.
 
 Each dmabuf is checked and imported when its client creates its buffer, so that the client
 learns at once whether it can be used. Yuna takes only buffers that cannot make it fault when it
-draws: each plane in a file that can never shrink, and on llvmpipe, laid out row by row within
-its file and mapping as llvmpipe maps it. Anything else is refused: `failed`, or for
-`create_immed` the protocol's error, which ends that client alone. The module says why each check
-exists.
+draws: each plane in a file that can never shrink, and on the processor, laid out row by row within
+its file and mapping as llvmpipe maps it; with Vulkan, neither turned nor interlaced, and as large
+as the driver lays it out. Anything else is refused: `failed`, or for `create_immed` the protocol's
+error, which ends that client alone. The module says why each check exists.
 
 ### Seats and input
 
@@ -1209,7 +1219,8 @@ and each test file's documentation says what the file covers.
   layer, any message of which fails the test: `damage.rs`, random changes of random scenes, each
   frame drawn from its damage against the frame drawn whole and against a model in 64-bit floats
   (`common.rs`); `blending.rs`, the ramp of ADR-0134 and what is opaque; `sampling.rs`, each way a
-  buffer is read; `steps.rs`; `frames.rs`, what is copied, refused, counted and given back.
+  buffer is read; `steps.rs`; `canvas.rs`, images drawn in turn; `frames.rs`, what is copied,
+  refused, counted and given back; `in_place.rs`, dmabufs.
 - **The headless compositor**: `crates/yuna/tests/headless/`, one test binary. The compositor
   runs in the test's own thread on the manual clock, beside test clients written with
   `wayland-client`: `client.rs` and `client/`, and the `*_client.rs` files for selections, input,

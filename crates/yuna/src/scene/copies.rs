@@ -1,5 +1,6 @@
-//! What the Vulkan renderer reads of the clients' shared memory: each surface's content by the name
-//! the reader gave Yuna's copy of it, and its rows copied out of its client's pool.
+//! What the Vulkan renderer reads of the clients' buffers, by the names the reader gave them: each
+//! surface's content in shared memory, its rows copied out of its client's pool; and each dmabuf
+//! shown, which the renderer imports and reads where it lies.
 
 #![expect(
     unsafe_code,
@@ -9,19 +10,41 @@
 use std::collections::HashMap;
 
 use drm_fourcc::DrmFourcc;
+use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::wayland::shm::{BufferData, with_buffer_contents};
+use wayland_server::Resource;
+use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_buffer::WlBuffer;
-use yuna_render::{BufferInfo, ClientBuffers};
+use wayland_server::protocol::wl_surface::WlSurface;
+use yuna_render::{BufferInfo, BufferPixels, ClientBuffers};
 use yuna_scene::Owner;
-use yuna_types::{BufferId, BufferRect};
+use yuna_types::{BufferId, BufferRect, DeviceId};
+
+use crate::dmabuf::described;
 
 /// The bytes of a pixel in the two formats of `wl_shm` Yuna announces, ARGB and XRGB in 8 bits.
 const PIXEL: usize = 4;
 
-/// The contents Yuna keeps copies of, by their names.
+/// The contents the renderer reads, by their names.
 #[derive(Debug, Default)]
 pub(super) struct Copies {
     contents: HashMap<BufferId, SharedMemory>,
+    /// The dmabufs surfaces show, until their clients get them back: those the renderer may hold
+    /// imported.
+    shown: HashMap<BufferId, ShownDmabuf>,
+}
+
+/// A dmabuf a surface shows.
+#[derive(Debug)]
+pub(super) struct ShownDmabuf {
+    pub dmabuf: Dmabuf,
+    /// The device it was made for.
+    pub device: DeviceId,
+    /// The client whose surface showed it first.
+    pub owner: Owner,
+    /// Its buffer, and the surfaces read with it.
+    pub buffer: WlBuffer,
+    pub surfaces: HashMap<ObjectId, WlSurface>,
 }
 
 /// A surface's content in its client's shared memory.
@@ -42,17 +65,63 @@ impl Copies {
         self.contents.insert(name, content);
     }
 
-    /// Forgets `name`, which nothing draws any more.
+    /// Has `name` name the dmabuf that `surface` shows, which `dmabuf` gives unless `name` names it
+    /// already.
+    pub(super) fn show(
+        &mut self,
+        name: BufferId,
+        surface: &WlSurface,
+        dmabuf: impl FnOnce() -> Option<ShownDmabuf>,
+    ) {
+        if let Some(shown) = self.shown.get_mut(&name) {
+            shown
+                .surfaces
+                .entry(surface.id())
+                .or_insert_with(|| surface.clone());
+        } else if let Some(shown) = dmabuf() {
+            self.shown.insert(name, shown);
+        }
+    }
+
+    /// Forgets the dmabufs nothing shows any more, as `is_drawn` says, or that no surface holds, as
+    /// `holds` says: Smithay gives a buffer back to its client when its surface takes another, which
+    /// a frame may not show yet. The name of each goes to `forget`: shown again, one comes back under
+    /// it.
+    pub(super) fn forget_hidden(
+        &mut self,
+        is_drawn: impl Fn(BufferId) -> bool,
+        holds: impl Fn(&WlSurface, &WlBuffer) -> bool,
+        mut forget: impl FnMut(BufferId),
+    ) {
+        self.shown.retain(|&name, shown| {
+            shown
+                .surfaces
+                .retain(|_, surface| holds(surface, &shown.buffer));
+            let kept = !shown.surfaces.is_empty() && is_drawn(name);
+            if !kept {
+                forget(name);
+            }
+            kept
+        });
+    }
+
+    /// Forgets `name`, of shared memory, which nothing draws any more.
     pub(super) fn forget(&mut self, name: BufferId) {
         self.contents.remove(&name);
     }
 }
 
 impl ClientBuffers for Copies {
-    fn info(&mut self, buffer: BufferId) -> Option<BufferInfo> {
+    fn info(&mut self, buffer: BufferId) -> Option<BufferInfo<'_>> {
+        if let Some(shown) = self.shown.get(&buffer) {
+            return Some(BufferInfo {
+                pixels: BufferPixels::Dmabuf(described(&shown.dmabuf, shown.device)),
+                owner: shown.owner,
+            });
+        }
         let content = self.contents.get(&buffer)?;
         Some(BufferInfo {
-            format: content.format,
+            pixels: BufferPixels::Copied(content.format),
             owner: content.owner,
         })
     }

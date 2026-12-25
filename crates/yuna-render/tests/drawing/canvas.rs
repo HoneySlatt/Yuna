@@ -91,6 +91,14 @@ fn a_frame_after_one_that_lacked_a_buffer_is_the_frame_drawn_whole() {
     assert_valid();
 }
 
+/// Each canvas, so each output drawn into one, names the device it is on.
+#[test]
+fn a_canvas_is_on_its_renderers_device() {
+    let renderer = renderer(&[FORMAT]);
+    let canvas = renderer.canvas(SIZE, FORMAT, 1).expect("a canvas");
+    assert_eq!(canvas.device(), renderer.device());
+}
+
 /// A canvas given a list of another view of the scene draws it whole.
 #[test]
 fn a_list_of_another_view_is_drawn_whole() {

@@ -1,4 +1,4 @@
-//! `linux-dmabuf` on the software device, llvmpipe, as the tests and CI run Yuna.
+//! `linux-dmabuf` on the software device, llvmpipe or lavapipe, as the tests and CI run Yuna.
 //!
 //! Whether the global exists depends on the Mesa the development shell gives: Yuna offers it only
 //! when the renderer imports a format. Each story checks either branch, and prints which it took.
@@ -11,19 +11,22 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::os::fd::AsFd;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::fs::{SealFlags, fcntl_add_seals};
+use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::{self, Flags};
-use yuna::Compositor;
+use yuna::{Compositor, RendererKind};
+use yuna_ipc::Command;
 use yuna_types::{PixelRect, WindowId};
 
 use crate::client::{
     Client, ProtocolError, memory_file, memory_file_sealed_with, sealed_memory_file, write_only,
 };
+use crate::renderer::test_renderer;
 use crate::{
-    LEAD, OUTPUT, RED, advance_to, assert_rests, boundary, manual_compositor, millis,
-    open_and_commit,
+    BLUE, LEAD, OUTPUT, RED, advance_to, assert_rests, boundary, manual_compositor, millis,
+    open_and_commit, owner, run_armed_deadlines,
 };
 
 /// DRM_FORMAT_ARGB8888, `AR24`.
@@ -246,6 +249,10 @@ fn offers_linear_argb8888(compositor: &Compositor, client: &Client) -> bool {
     let offered = compositor.dmabuf_format_count();
     eprintln!("the software device offers {offered} dmabuf formats (fourcc and modifier pairs)");
     if offered == 0 {
+        assert!(
+            test_renderer() == RendererKind::Gles || std::env::var_os("CI").is_none(),
+            "CI lets lavapipe import dmabufs, through /dev/udmabuf (ci.yml)"
+        );
         eprintln!("no linux-dmabuf global: clients use wl_shm");
         assert_eq!(client.dmabuf_version(), None);
         assert!(client.state.dmabuf_formats.is_empty());
@@ -405,6 +412,217 @@ fn a_dmabuf_in_a_file_sealed_against_shrinking_is_drawn() {
         advance_to(&mut compositor, &mut client, boundary(start, 1));
     }
 
+    assert_rests(&mut compositor);
+}
+
+/// A buffer of `colour`, 256 × 256 pixels, in a file of its own that never shrinks.
+fn shared_buffer(client: &mut Client, colour: u32) -> WlBuffer {
+    let file = sealed_memory_file(&vec![colour; SHARED_FILE_SIZE as usize / 4]);
+    let params = client.create_dmabuf_params();
+    add_shared_plane(&params, &file);
+    client.create_dmabuf_buffer_at_once(&params, (SHARED_SIDE, SHARED_SIDE), ARGB8888)
+}
+
+/// Commits `buffer` to `window`, and runs the frame that shows it.
+fn show(compositor: &mut Compositor, client: &mut Client, window: usize, buffer: &WlBuffer) {
+    client.attach_buffer(window, buffer, SHARED_SIDE, SHARED_SIDE);
+    client.commit(window);
+    client.roundtrip(compositor);
+    run_armed_deadlines(compositor);
+    client.roundtrip(compositor);
+}
+
+/// The Vulkan renderer holds a dmabuf imported while a surface shows it, and no longer: a driver
+/// may have each of Yuna's frames wait for what clients draw in all it holds (ADR-0210). A client
+/// draws in two buffers in turn; each frame is given to the GPU with the buffer it shows alone, a
+/// buffer shown again is right again, and a second window that shows it costs no second import.
+/// Destroyed by its client while it is shown, a buffer shows on. A buffer given back to its client is
+/// let go at once, before any frame shows the next one: a frame of another output could else wait for
+/// what the client draws there. Once the client has left, none is left.
+#[test]
+fn a_dmabuf_is_imported_only_while_it_is_shown() {
+    let mut compositor = manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    if test_renderer() == RendererKind::Gles || !offers_linear_argb8888(&compositor, &client) {
+        return;
+    }
+    let [green, blue] = [GREEN, BLUE].map(|colour| shared_buffer(&mut client, colour));
+    client.roundtrip(&mut compositor);
+    assert_eq!(compositor.counters().dmabuf_imports, 2);
+    assert_eq!(compositor.imported_bytes(), Some(0), "created, not shown");
+
+    let window = client.open_window(&mut compositor);
+    client.ack(window);
+    let inside = PixelRect::pixel(100, 100);
+    let shown = |compositor: &mut Compositor, colour: u32, imported: u64| {
+        let [blue, green, red, alpha] = colour.to_le_bytes();
+        let pixel = compositor.read_pixels(OUTPUT, inside).expect("drawn");
+        assert_eq!(pixel, [red, green, blue, alpha]);
+        assert_eq!(
+            compositor.imported_for_last_frame(OUTPUT),
+            Some(imported as usize)
+        );
+        let bytes = compositor.imported_bytes();
+        assert_eq!(bytes, Some(imported * SHARED_FILE_SIZE));
+    };
+    for (buffer, colour) in [(&green, GREEN), (&blue, BLUE), (&green, GREEN)] {
+        show(&mut compositor, &mut client, window, buffer);
+        shown(&mut compositor, colour, 1);
+    }
+
+    // The same buffer in a second window, whose count of its contents is its own.
+    let second = client.open_window(&mut compositor);
+    client.ack(second);
+    show(&mut compositor, &mut client, second, &green);
+    shown(&mut compositor, GREEN, 1);
+    show(&mut compositor, &mut client, second, &blue);
+    shown(&mut compositor, GREEN, 2);
+
+    green.destroy();
+    show(&mut compositor, &mut client, second, &blue);
+    shown(&mut compositor, GREEN, 2);
+
+    // The first window takes the blue one too, and nothing is drawn.
+    client.attach_buffer(window, &blue, SHARED_SIDE, SHARED_SIDE);
+    client.commit(window);
+    client.roundtrip(&mut compositor);
+    assert_eq!(compositor.imported_bytes(), Some(SHARED_FILE_SIZE));
+    run_armed_deadlines(&mut compositor);
+    shown(&mut compositor, BLUE, 1);
+
+    // The second window, the first that showed the blue one, leaves it to the other.
+    let other = shared_buffer(&mut client, GREEN);
+    client.attach_buffer(second, &other, SHARED_SIDE, SHARED_SIDE);
+    client.commit(second);
+    client.roundtrip(&mut compositor);
+    assert_eq!(compositor.imported_bytes(), Some(SHARED_FILE_SIZE));
+    run_armed_deadlines(&mut compositor);
+    shown(&mut compositor, BLUE, 2);
+
+    drop(client);
+    for _ in 0..2 {
+        compositor
+            .dispatch(Some(Duration::ZERO))
+            .expect("the compositor dispatches");
+        run_armed_deadlines(&mut compositor);
+    }
+    assert_eq!(compositor.imported_bytes(), Some(0), "its client left");
+    assert_rests(&mut compositor);
+}
+
+/// A window hidden gives its buffer back to nobody, so nothing but the frame that no longer shows it
+/// tells Yuna to let it go: it is let go before that frame is given to the GPU. Shown again, the
+/// window shows its buffer, and its client is asked for nothing.
+#[test]
+fn a_hidden_window_is_let_go_before_the_frame_that_no_longer_shows_it() {
+    let mut compositor = manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    if test_renderer() == RendererKind::Gles || !offers_linear_argb8888(&compositor, &client) {
+        return;
+    }
+    for colour in [GREEN, BLUE] {
+        let buffer = shared_buffer(&mut client, colour);
+        let window = client.open_window(&mut compositor);
+        client.ack(window);
+        show(&mut compositor, &mut client, window, &buffer);
+    }
+    let settle = |compositor: &mut Compositor| {
+        while compositor.next_deadline().is_some() {
+            run_armed_deadlines(compositor);
+        }
+    };
+    settle(&mut compositor);
+    assert_eq!(compositor.imported_for_last_frame(OUTPUT), Some(2));
+
+    let special = "aside".to_owned();
+    let to_special = Command::MoveWindowToSpecial {
+        window: Some(WindowId(1)),
+        special: special.clone(),
+    };
+    compositor
+        .command(owner(), to_special)
+        .expect("the window moves");
+    settle(&mut compositor);
+    assert_eq!(compositor.imported_for_last_frame(OUTPUT), Some(1));
+    assert_eq!(compositor.imported_bytes(), Some(SHARED_FILE_SIZE));
+
+    let imports = compositor.counters().dmabuf_imports;
+    compositor
+        .command(owner(), Command::ToggleSpecial(special))
+        .expect("it shows");
+    settle(&mut compositor);
+    assert_eq!(compositor.imported_for_last_frame(OUTPUT), Some(2));
+    assert_eq!(compositor.counters().dmabuf_imports, imports);
+    client.roundtrip(&mut compositor);
+    assert_rests(&mut compositor);
+}
+
+/// With Vulkan, a dmabuf said turned or interlaced is refused: it would be drawn as if it were not.
+#[test]
+fn a_dmabuf_with_flags_is_refused_with_vulkan() {
+    let mut compositor = manual_compositor();
+    if test_renderer() == RendererKind::Gles {
+        return;
+    }
+    for flags in [Flags::YInvert, Flags::Interlaced, Flags::BottomFirst] {
+        let mut client = Client::connect(&mut compositor);
+        if !offers_linear_argb8888(&compositor, &client) {
+            return;
+        }
+        let file = sealed_memory_file(&vec![GREEN; SHARED_FILE_SIZE as usize / 4]);
+        let params = client.create_dmabuf_params();
+        add_shared_plane(&params, &file);
+        params.create(SHARED_SIDE, SHARED_SIDE, ARGB8888, flags);
+        client.roundtrip(&mut compositor);
+        assert_eq!(client.state.dmabuf_results, [false], "{flags:?}");
+    }
+    run_armed_deadlines(&mut compositor);
+    assert_rests(&mut compositor);
+}
+
+/// A frame that takes longer than Yuna waits still reads the buffers it shows: its client gets none
+/// back before the GPU has done with it, though it shows another since. It gets it back then without
+/// having to ask for anything: it may be waiting for that buffer to draw its next image.
+#[test]
+fn a_late_frame_keeps_the_dmabuf_it_reads() {
+    let mut compositor = manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    if test_renderer() == RendererKind::Gles || !offers_linear_argb8888(&compositor, &client) {
+        return;
+    }
+    let window = client.open_window(&mut compositor);
+    client.ack(window);
+    let until = Instant::now() + Duration::from_secs(60);
+    // On a loaded machine a frame may be done before Yuna asks: another is then drawn.
+    let late = loop {
+        assert!(Instant::now() < until, "no frame came late");
+        compositor.set_frame_bound(Duration::ZERO);
+        let drawn = compositor.counters().frames_drawn;
+        let buffer = shared_buffer(&mut client, GREEN);
+        show(&mut compositor, &mut client, window, &buffer);
+        if compositor.counters().frames_drawn == drawn {
+            break buffer;
+        }
+    };
+    // Another takes its place, and nothing draws: Yuna has not asked whether the frame is done.
+    let next = shared_buffer(&mut client, BLUE);
+    client.attach_buffer(window, &next, SHARED_SIDE, SHARED_SIDE);
+    client.commit(window);
+    client.roundtrip(&mut compositor);
+    client.roundtrip(&mut compositor);
+    assert!(!client.state.released.contains(&late), "released too soon");
+
+    compositor.set_frame_bound(Duration::from_secs(60));
+    while !client.state.released.contains(&late) {
+        assert!(Instant::now() < until, "never released");
+        run_armed_deadlines(&mut compositor);
+        client.roundtrip(&mut compositor);
+    }
+    let pixel = compositor
+        .read_pixels(OUTPUT, PixelRect::pixel(100, 100))
+        .expect("drawn");
+    let [blue, green, red, alpha] = BLUE.to_le_bytes();
+    assert_eq!(pixel, [red, green, blue, alpha]);
     assert_rests(&mut compositor);
 }
 

@@ -366,7 +366,11 @@ to [ADR-0042](adr/0042-main-on-smithays-fork.md).
   GL and Vulkan; one user report (wlroots issue 4035, Intel) has Vulkan using more power.
 - **Drivers** (Mesa 26.3.0 source): RADV, ANV and lavapipe offer dmabuf import, DRM format
   modifiers, foreign queues, external semaphores and fences, and timeline semaphores; lavapipe
-  offers modifiers only with `/dev/udmabuf`. RADV reports Vulkan 1.4 on GFX9, the laptop's Vega 3,
+  offers modifiers only with `/dev/udmabuf`. RADV gives the kernel every imported buffer with every
+  submission, which then waits for what other programs draw in them
+  ([ADR-0210](adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)).
+  A device may bound its allocations: RADV, ANV, lavapipe and turnip give none, NVK 4,096 (26.3.2;
+  NVIDIA's own driver not read). RADV reports Vulkan 1.4 on GFX9, the laptop's Vega 3,
   without `host_image_copy`. jay says modifiers fail on AMD before RX 5000; the kernel lists
   modifiers for Raven. The laptop itself is unread.
 - **Bindings**: `ash` 0.38 has had no release since 2024-04-01; `jay-ash` regenerates its
@@ -1210,7 +1214,8 @@ lore.kernel.org (refused; the DRM pulls read as merge commits in Linus's tree), 
   due 2027-01-13. `VK_EXT_present_timing` on Wayland, in Mesa since 26.2.0, reads
   `wp_presentation` and `commit-timing` on `CLOCK_MONOTONIC`, as ADR-0118's clock. *Nothing.*
 - Vulkan 1.4.369 to 1.4.371; `VK_EXT_external_semaphore_drm_syncobj` (1.4.370) imports and
-  exports timeline semaphores as DRM syncobjs, not yet in Mesa. *Read at M2.8d's design.*
+  exports timeline semaphores as DRM syncobjs, not yet in Mesa. *For M2.15*, explicit
+  synchronisation; M2.8d did not need it.
 - Hardware: no AMD or Intel GPU that changes Yuna's tiers; no VESA or HDMI Forum publication.
   *Nothing.*
 

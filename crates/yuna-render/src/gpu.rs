@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use ash::vk;
+use yuna_types::DeviceId;
 
+use crate::dmabuf::{self, Importer};
 use crate::error::RenderError;
 use crate::vulkan::{DeviceInfo, Instance};
 
@@ -23,6 +25,7 @@ pub(crate) const LAST_WAIT: Duration = Duration::from_secs(5);
 /// The device, its queue and its timeline, alive while anything made on it is.
 pub(crate) struct Gpu {
     pub(crate) vulkan: Arc<Instance>,
+    pub(crate) id: DeviceId,
     pub(crate) device: ash::Device,
     pub(crate) queue: vk::Queue,
     pub(crate) queue_family: u32,
@@ -32,9 +35,11 @@ pub(crate) struct Gpu {
     /// Nanoseconds a tick of the queue's clock, and the bits of a tick count that hold; none when
     /// the queue tells no time.
     pub(crate) clock: Option<(f64, u64)>,
+    /// What imports clients' dmabufs; none on a device that cannot.
+    pub(crate) importer: Option<Importer>,
     physical: vk::PhysicalDevice,
     memory_types: vk::PhysicalDeviceMemoryProperties,
-    counted: [AtomicU64; 3],
+    counted: [AtomicU64; 4],
     /// The pieces of memory held.
     pieces: AtomicU32,
     /// The most pieces the device allows at once.
@@ -46,8 +51,10 @@ pub(crate) struct Gpu {
 /// What a piece of memory holds: how it is counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Use {
-    /// A client's buffer, as a texture.
+    /// A copy of a client's buffer, as a texture.
     Texture,
+    /// A client's dmabuf, read where it lies: its client's memory, not the renderer's.
+    Imported,
     /// An image drawn into.
     Target,
     /// What goes to the GPU, or comes back.
@@ -57,6 +64,7 @@ pub(crate) enum Use {
 impl Gpu {
     /// Opens `device`, on its first queue that draws.
     pub(crate) fn open(vulkan: Arc<Instance>, device: &DeviceInfo) -> Result<Gpu, RenderError> {
+        let id = device.id;
         let physical = *vulkan
             .physical_devices()?
             .get(device.index)
@@ -93,6 +101,11 @@ impl Gpu {
             .find(|(_, family)| family.queue_flags.contains(vk::QueueFlags::GRAPHICS))
             .ok_or(RenderError::Lacking("a queue that draws"))?;
 
+        let extensions = if Importer::is_possible(&vulkan.extensions(physical)?) {
+            dmabuf::EXTENSIONS.map(std::ffi::CStr::as_ptr).to_vec()
+        } else {
+            Vec::new()
+        };
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_family)
             .queue_priorities(&[1.0])];
@@ -102,10 +115,11 @@ impl Gpu {
             .synchronization2(true);
         let info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
+            .enabled_extension_names(&extensions)
             .push_next(&mut wanted12)
             .push_next(&mut wanted13);
         // SAFETY: `physical` comes from this instance; `info` and all it points at live for the
-        // call, and asks for the queue and the features just read.
+        // call, and asks for the queue, the features and the extensions just read.
         let device = unsafe { instance.create_device(physical, &info, None) }
             .map_err(RenderError::at("open the device"))?;
         // SAFETY: the family and its queue 0 are those the device was made with.
@@ -130,7 +144,10 @@ impl Gpu {
                 u64::MAX >> (64 - bits.min(64)),
             )),
         };
+        let importer = (!extensions.is_empty()).then(|| Importer::new(&vulkan, physical, &device));
         Ok(Gpu {
+            id,
+            importer,
             device,
             queue,
             queue_family,
@@ -195,11 +212,14 @@ impl Gpu {
         self.counted[held as usize].load(Ordering::Relaxed)
     }
 
-    fn allocate(
+    /// Takes a piece of memory of the first kind of `wanted` that `needs` allows, by `info`, whose
+    /// size and kind are set here.
+    pub(crate) fn allocate(
         self: &Arc<Gpu>,
         needs: vk::MemoryRequirements,
         wanted: &[vk::MemoryPropertyFlags],
         held: Use,
+        info: vk::MemoryAllocateInfo<'_>,
     ) -> Result<Memory, RenderError> {
         let types = self.memory_types.memory_types_as_slice();
         let fits = |flags: vk::MemoryPropertyFlags| {
@@ -219,11 +239,10 @@ impl Gpu {
         {
             return Err(RenderError::OutOfMemory);
         }
-        let info = vk::MemoryAllocateInfo::default()
-            .allocation_size(needs.size)
-            .memory_type_index(index);
+        let info = info.allocation_size(needs.size).memory_type_index(index);
         // SAFETY: the device is alive; the type is one of its own, whose heap is as large as asked
-        // for, and the device allows one more piece; `info` lives for the call.
+        // for, and the device allows one more piece; `info` lives for the call, and what an
+        // import chained to it names is open and the caller's own (`Importer::import`).
         let handle = unsafe { self.device.allocate_memory(&info, None) }.map_err(|result| {
             self.pieces.fetch_sub(1, Ordering::Relaxed);
             RenderError::at("allocate memory")(result)
@@ -258,7 +277,7 @@ impl Drop for Gpu {
 }
 
 /// A piece of the device's memory, counted while it lives.
-struct Memory {
+pub(crate) struct Memory {
     gpu: Arc<Gpu>,
     handle: vk::DeviceMemory,
     bytes: u64,
@@ -303,7 +322,27 @@ impl Image {
                 longest,
             });
         }
-        let info = vk::ImageCreateInfo::default()
+        let wanted = [
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            vk::MemoryPropertyFlags::empty(),
+        ];
+        let info = Image::info((width, height), format, usage);
+        Image::make(
+            gpu,
+            (width, height),
+            (format, has_alpha),
+            &info,
+            |_, needs| gpu.allocate(needs, &wanted, held, vk::MemoryAllocateInfo::default()),
+        )
+    }
+
+    /// What Vulkan is told of an image of one level and layer.
+    pub(crate) fn info(
+        (width, height): (u32, u32),
+        format: vk::Format,
+        usage: vk::ImageUsageFlags,
+    ) -> vk::ImageCreateInfo<'static> {
+        vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(format)
             .extent(vk::Extent3D {
@@ -315,22 +354,27 @@ impl Image {
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(usage);
+            .usage(usage)
+    }
+
+    /// Makes the image `info` describes, of `size` and `format`, on the memory `memory` gives for
+    /// it and what it needs.
+    pub(crate) fn make(
+        gpu: &Arc<Gpu>,
+        (width, height): (u32, u32),
+        (format, has_alpha): (vk::Format, bool),
+        info: &vk::ImageCreateInfo<'_>,
+        memory: impl FnOnce(vk::Image, vk::MemoryRequirements) -> Result<Memory, RenderError>,
+    ) -> Result<Image, RenderError> {
         let device = &gpu.device;
         // SAFETY: the device is alive, `info` lives for the call, the format and its uses were
-        // checked supported (`Gpu::supports`) and the size is within the device's limits.
-        let handle = unsafe { device.create_image(&info, None) }
-            .map_err(RenderError::at("make an image"))?;
+        // checked supported (`Gpu::supports`, `Importer`) and the size is within the device's
+        // limits.
+        let handle =
+            unsafe { device.create_image(info, None) }.map_err(RenderError::at("make an image"))?;
         // SAFETY: the image was just made on this device.
         let needs = unsafe { device.get_image_memory_requirements(handle) };
-        let memory = match gpu.allocate(
-            needs,
-            &[
-                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                vk::MemoryPropertyFlags::empty(),
-            ],
-            held,
-        ) {
+        let memory = match memory(handle, needs) {
             Ok(memory) => memory,
             Err(error) => {
                 // SAFETY: the image was just made, and nothing uses it.
@@ -351,7 +395,8 @@ impl Image {
                 ..Default::default()
             })
             .subresource_range(WHOLE_IMAGE);
-        // SAFETY: the memory is new, of the size and a type the image asked for; the view is of the
+        // SAFETY: the memory is new, of the size and a type the image asked for, and made for this
+        // image alone where it is a client's; the view is of the
         // image, once bound, in its own format, and `info` lives for the call.
         let view = unsafe {
             device
@@ -440,7 +485,12 @@ impl HostBuffer {
         let wanted = [shared | vk::MemoryPropertyFlags::HOST_CACHED, shared];
         let wanted = if read { &wanted[..] } else { &wanted[1..] };
         let made = gpu
-            .allocate(needs, wanted, Use::Transfer)
+            .allocate(
+                needs,
+                wanted,
+                Use::Transfer,
+                vk::MemoryAllocateInfo::default(),
+            )
             .and_then(|memory| {
                 // SAFETY: the memory is new, of the size and a type the buffer asked for, visible
                 // to the processor, mapped once and whole.

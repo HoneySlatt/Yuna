@@ -93,11 +93,31 @@ pub struct FrameId(pub u64);
 /// surface's content in shared memory, whichever of its buffers holds it, while their size and
 /// format stay
 /// ([ADR-0208](../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)).
-/// Never reused within a Yuna once let go, so that a stale id names nothing. The scene holds
-/// buffers by this id, never a GPU object; the renderer and the KMS crate name them the same way
+/// Never given to anything else within a Yuna, so that a stale id names nothing; a dmabuf shown
+/// again has its own back
+/// ([ADR-0210](../../../docs/adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)).
+/// The scene holds buffers by this id, never a GPU object; the renderer and the KMS crate name them
+/// the same way
 /// ([ADR-0133](../../../docs/adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BufferId(pub u64);
+
+/// The device a buffer is for, or that an output is drawn on: every buffer and every output names
+/// its own, and none stands for "the" device
+/// ([ADR-0082](../../../docs/adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md),
+/// item 20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceId {
+    /// The processor, which draws through Mesa's software drivers.
+    Processor,
+    /// A GPU, by the device number of its render node.
+    Gpu {
+        /// The number's major part, 226 for every DRM node.
+        major: u32,
+        /// Its minor part: 128 for `renderD128`.
+        minor: u32,
+    },
+}
 
 /// A direction on screen. Workspaces of an output are stacked vertically: up is the previous one,
 /// down the next.

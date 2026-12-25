@@ -499,6 +499,15 @@ impl PendingCauses {
         std::mem::take(self)
     }
 
+    /// Notes again the causes of a frame that did not come: the next one has them too.
+    pub(crate) fn put_back(&mut self, causes: PendingCauses) {
+        let since = std::mem::replace(self, causes);
+        self.causes.0 |= since.causes.0;
+        for client in since.committers {
+            self.note(DrawCause::Commit(Some(client)));
+        }
+    }
+
     /// Takes back the clients' list of `used`, emptied, unless clients were noted meanwhile: the
     /// next frame's clients then need no new room.
     pub(crate) fn recycle(&mut self, used: PendingCauses) {

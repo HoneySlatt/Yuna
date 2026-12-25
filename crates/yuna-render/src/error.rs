@@ -35,6 +35,8 @@ pub enum RenderError {
         /// The longest side the device draws.
         longest: u32,
     },
+    /// A client's dmabuf that is not imported: why.
+    Refused(&'static str),
     /// The list asks for a colour step the renderer does not have yet: which.
     Unsupported(&'static str),
     /// The device or the system has no memory left for it.
@@ -94,6 +96,7 @@ impl fmt::Display for RenderError {
                 "an image of {width} by {height} pixels, where the device draws from 1 to {longest} \
                  a side"
             ),
+            RenderError::Refused(why) => write!(f, "the buffer is refused: {why}"),
             RenderError::Unsupported(what) => write!(f, "the renderer does not do {what} yet"),
             RenderError::OutOfMemory => write!(f, "no memory left on the device or the system"),
             RenderError::DeviceLost => write!(f, "the GPU was reset or went away"),

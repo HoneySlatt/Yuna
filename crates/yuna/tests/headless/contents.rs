@@ -194,10 +194,11 @@ fn copies_of_what_nothing_shows_are_let_go() {
     assert_eq!(held(&compositor), 0, "its client left");
 }
 
-/// A frame that took longer than Yuna waits is not lost: at rest, nothing draws it again, and an
-/// agent's capture does, once the renderer has done with the late one.
+/// A frame that took longer than Yuna waits is not lost: once the renderer has done with it, Yuna
+/// draws what the output shows, though no client asks for anything, then rests; an agent's capture
+/// shows it.
 #[test]
-fn a_capture_after_a_late_frame_draws_what_the_output_shows() {
+fn after_a_late_frame_the_output_is_drawn_again_by_itself() {
     if test_renderer() == RendererKind::Gles {
         return;
     }
@@ -231,25 +232,24 @@ fn a_capture_after_a_late_frame_draws_what_the_output_shows() {
         }
     };
     compositor.set_frame_bound(Duration::from_secs(60));
+    let drawn = compositor.counters().frames_drawn;
+    while compositor.counters().frames_drawn == drawn {
+        assert!(Instant::now() < until, "nothing draws it again");
+        run_armed_deadlines(&mut compositor);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_rests(&mut compositor);
 
     let whole = CaptureTarget::Output {
         output: Some(output),
         region: None,
     };
-    let image = loop {
-        assert!(Instant::now() < until, "no capture came");
-        compositor
-            .capture(seat, whole, CaptureSize::Physical)
-            .expect("a capture is taken");
-        run_armed_deadlines(&mut compositor);
-        let (_, captured) = compositor.take_captures().pop().expect("it is answered");
-        // Refused while the renderer draws the late frame still.
-        if let Ok(frame) = captured {
-            break frame.image();
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    compositor
+        .capture(seat, whole, CaptureSize::Physical)
+        .expect("a capture is taken");
+    run_armed_deadlines(&mut compositor);
+    let (_, captured) = compositor.take_captures().pop().expect("it is answered");
+    let image = captured.expect("the image holds a frame").image();
     let at = ((1000 * 3840 + 1000) * 3) as usize;
     let [blue, green, red, _] = colour.to_le_bytes();
     assert_eq!(image[at..at + 3], [red, green, blue]);

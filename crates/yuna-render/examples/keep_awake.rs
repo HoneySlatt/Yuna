@@ -30,7 +30,7 @@ use yuna_render::{BufferInfo, ClientBuffers, Renderer, Vulkan};
 use yuna_scene::{
     Batch, Colour, Effects, Filter, Latch, Owner, Scene, SceneId, ViewConfig, ZOrder,
 };
-use yuna_types::{BufferId, BufferRect, FrameId, Point, Rect, Scale, Transform};
+use yuna_types::{BufferId, BufferRect, DeviceId, FrameId, Point, Rect, Scale, Transform};
 
 /// Between an image drawn and the next. On an RX 9070 XT, beside a like load, the kernel's count
 /// grew again from 1.5 ms (docs/measurements.md).
@@ -44,7 +44,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 struct NoBuffers;
 
 impl ClientBuffers for NoBuffers {
-    fn info(&mut self, _: BufferId) -> Option<BufferInfo> {
+    fn info(&mut self, _: BufferId) -> Option<BufferInfo<'_>> {
         None
     }
 
@@ -59,8 +59,8 @@ fn keep_awake(node: &str) -> Result<(), Box<dyn Error>> {
     let info = devices
         .iter()
         .find(|info| {
-            info.render_node
-                .is_some_and(|(_, minor)| node == format!("/dev/dri/renderD{minor}"))
+            matches!(info.id, DeviceId::Gpu { minor, .. }
+                if node == format!("/dev/dri/renderD{minor}"))
         })
         .ok_or_else(|| format!("no Vulkan device draws on {node}"))?;
     let mut renderer = Renderer::open(&vulkan, info, &[FORMAT])?;

@@ -161,6 +161,8 @@ pub struct ClientState {
     pub dmabuf_formats: Vec<(u32, u64)>,
     /// What each `zwp_linux_buffer_params_v1.create` came to: `created` (true) or `failed`.
     pub dmabuf_results: Vec<bool>,
+    /// The buffers the compositor released, in order.
+    pub released: Vec<wl_buffer::WlBuffer>,
     /// The `zwp_linux_dmabuf_feedback_v1` being read, while one is.
     dmabuf_feedback: Option<buffers::DmabufFeedback>,
     /// Each `wl_output` bound, by its registry name.
@@ -987,7 +989,21 @@ delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(ClientState: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
-delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
+
+impl Dispatch<wl_buffer::WlBuffer, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        buffer: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            state.released.push(buffer.clone());
+        }
+    }
+}
 impl Dispatch<wl_output::WlOutput, u32> for ClientState {
     fn event(
         state: &mut Self,

@@ -40,8 +40,9 @@ The shell gives:
   `gtk4-demo`, GTK 3's `gtk3-demo`, Qt's `qml`, `vkcube`, mpv, Wine and D-Bus's `dbus-send`, in
   `YUNA_APPLICATIONS_PATH`, with what the
   tests give them: `YUNA_XWAYLAND_PATH` (Xwayland's folder, Yuna's own `PATH` in the tests),
-  `YUNA_LAVAPIPE_ICD` (Mesa's Vulkan on the CPU), `YUNA_VULKAN_LAYERS` (Vulkan's validation layer,
-  which `yuna-render`'s tests load),
+  `YUNA_LAVAPIPE_ICD` (Mesa's Vulkan on the CPU), `YUNA_VULKAN_DRIVERS` (all of Mesa's Vulkan
+  drivers, for an agent's runs on a GPU, never the tests), `YUNA_VULKAN_LAYERS` (Vulkan's
+  validation layer, which `yuna-render`'s tests load),
   `YUNA_FONTS_CONF` (DejaVu alone), `YUNA_QT_PLUGINS` and `YUNA_QML_IMPORTS` (for `qml`, which
   is not wrapped), and `YUNA_CLIENT_LIBRARY_PATH` (the libraries SlimeEngine's example loads);
 - the sources of the owner's projects whose drivers the tests run, `YUNA_UWUI_SOURCE` and
@@ -251,10 +252,14 @@ and ends the programs it started then.
 `yuna --headless` prints `WAYLAND_DISPLAY=<socket>`; a client started with that variable connects
 to it. It draws on llvmpipe; `--gpu` draws on the primary GPU's render node instead, and
 `--gpu=/dev/dri/renderD128` on that node's GPU; the log's `the renderer's GPU` line names the node.
-`--renderer=vulkan` draws with Yuna's own renderer in place of GLES, on the processor alone for now
+`--renderer=vulkan` draws with Yuna's own renderer in place of GLES
 ([ADR-0208](docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)),
 which `yuna mcp` takes too: in the shell, `VK_DRIVER_FILES=$YUNA_LAVAPIPE_ICD` keeps it to the
-shell's driver, as the package does; without it, Vulkan looks at the machine's.
+shell's driver for the processor, and `VK_DRIVER_FILES=$YUNA_VULKAN_DRIVERS` gives it the shell's
+drivers for `--gpu`, as the package does; without it, Vulkan looks at the machine's.
+`nix develop -c scripts/compare-devices.py` compares what each of the machine's GPUs draws with what
+the processor does: run it when the renderer changes. A render node's name, such as `renderD128`,
+keeps it to that GPU.
 The tests never use `--gpu`. SIGTERM or Ctrl-C stops it and removes its sockets. To run one of the tests'
 applications in it by hand, without a screen of your own:
 `PATH=$YUNA_APPLICATIONS_PATH:$PATH WAYLAND_DISPLAY=<socket> vkcube --wsi wayland`. Its last line,

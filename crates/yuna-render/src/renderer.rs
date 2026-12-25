@@ -7,12 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ash::vk;
+use drm_fourcc::DrmFormat;
 use yuna_colour::description::TransferFunction;
 use yuna_colour::steps::{AffineFilter, BlendFormat, FinalSteps};
 use yuna_scene::{Content, Owner, RenderList};
-use yuna_types::{BufferId, FrameId, PixelRect};
+use yuna_types::{BufferId, DeviceId, FrameId, PixelRect};
 
 use crate::canvas::{Blended, Canvas, Commands, TIMES};
+use crate::dmabuf::Dmabuf;
 use crate::error::RenderError;
 use crate::gpu::{Gpu, HostBuffer, LAST_WAIT, Use, WHOLE_IMAGE};
 use crate::pipelines::{PipelineCompiler, Pipelines, STAGES, Set, target_format};
@@ -52,6 +54,9 @@ pub struct Frame {
     /// texture: black where they are opaque, nothing elsewhere. An entry's opaque pieces and the
     /// rest of it are two draws. The canvas's next frame is then drawn whole.
     pub missing: usize,
+    /// The dmabufs imported when it was given to the GPU, those it does not read included: a driver
+    /// may have it wait for what clients draw in each ([`Renderer::forget`]).
+    pub imported: usize,
     submission: u64,
 }
 
@@ -67,8 +72,10 @@ pub struct GpuTimes {
 /// The bytes of memory the renderer holds on its device, by what they are for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuMemory {
-    /// The clients' buffers ([`Renderer::memory_of`] by client).
+    /// The copies of the clients' buffers ([`Renderer::memory_of`] by client).
     pub textures: u64,
+    /// The clients' dmabufs imported now: their clients' memory, read where it lies.
+    pub imported: u64,
     /// The canvases' images.
     pub targets: u64,
     /// What goes to the GPU and back.
@@ -76,7 +83,7 @@ pub struct GpuMemory {
 }
 
 impl GpuMemory {
-    /// All of it.
+    /// All the renderer took itself: what is imported is its clients'.
     pub fn total(&self) -> u64 {
         self.textures + self.targets + self.transfers
     }
@@ -131,6 +138,28 @@ impl Renderer {
         self.held
             .as_ref()
             .is_some_and(|held| held.pipelines.ready())
+    }
+
+    /// The device it draws on.
+    pub fn device(&self) -> DeviceId {
+        self.gpu.id
+    }
+
+    /// The formats and modifiers of the dmabufs it imports; none on a device that cannot. All are
+    /// as good: a pixel is read whole from each.
+    pub fn dmabuf_formats(&self) -> Vec<DrmFormat> {
+        let importer = self.gpu.importer.as_ref();
+        importer.map_or_else(Vec::new, |importer| importer.formats().collect())
+    }
+
+    /// Whether it can read `dmabuf`, found by importing it, and letting it go at once: its client
+    /// can then be told before it shows it.
+    ///
+    /// Its caller answers for the file: the device, or a driver on the processor, reads it each
+    /// time it draws with it, so it never shrinks and always maps.
+    pub fn check_dmabuf(&self, dmabuf: &Dmabuf<'_>) -> Result<(), RenderError> {
+        let held = self.held.as_ref().ok_or(RenderError::DeviceLost)?;
+        held.textures.import(dmabuf).map(drop)
     }
 
     /// The longest side of an image it draws, in pixels.
@@ -289,6 +318,7 @@ impl Renderer {
             if let Some(staging) = staging {
                 textures.record(recorder.commands, staging, submission, barriers);
             }
+            textures.take_in_place(recorder.commands, submission, barriers);
             recorder.time(1);
             let missing = match &blended {
                 Some(blended) => {
@@ -317,6 +347,7 @@ impl Renderer {
                     missing
                 }
             };
+            textures.give_back(recorder.commands, barriers);
             recorder.to_read(image.image.handle, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
             recorder.time(2);
             image.commands.submit(submission)?;
@@ -334,6 +365,7 @@ impl Renderer {
             image: at,
             locked: list.locked(),
             missing,
+            imported: textures.imported(),
             submission,
         })
     }
@@ -481,9 +513,12 @@ impl Renderer {
     }
 
     /// Lets the texture of `buffer` go: at once if the GPU is done with it, else at a later call of
-    /// this or of [`draw`](Renderer::draw). Its caller names nothing by it any more, and the scene
-    /// released its last use: a client that destroys a buffer does not change what a surface shows.
-    /// The name is never used again.
+    /// this or of [`draw`](Renderer::draw). Drawn again, it is made again.
+    ///
+    /// Its caller lets a copy go once nothing names it any more and the scene released its last
+    /// use: a client that destroys a buffer does not change what a surface shows. It lets a dmabuf
+    /// go as soon as nothing shows it, before the next frame: a driver may have a frame wait for
+    /// what clients draw in every dmabuf imported, those it does not read included (ADR-0210).
     pub fn forget(&mut self, buffer: BufferId) {
         if let Some(held) = &mut self.held {
             held.textures.forget(buffer);
@@ -495,12 +530,13 @@ impl Renderer {
     pub fn memory(&self) -> GpuMemory {
         GpuMemory {
             textures: self.gpu.counted(Use::Texture),
+            imported: self.gpu.counted(Use::Imported),
             targets: self.gpu.counted(Use::Target),
             transfers: self.gpu.counted(Use::Transfer),
         }
     }
 
-    /// The bytes of the textures of `owner`'s buffers.
+    /// The bytes of the copies of `owner`'s buffers.
     pub fn memory_of(&self, owner: Owner) -> u64 {
         self.held
             .as_ref()

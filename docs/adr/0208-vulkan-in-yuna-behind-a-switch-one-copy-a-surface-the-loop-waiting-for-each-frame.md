@@ -1,7 +1,8 @@
 # 0208. Vulkan in Yuna behind a switch: one copy a surface, the loop waiting for each frame
 
 - Status: Accepted; supersedes in part 0205 (the name of a buffer in shared memory, and the files
-  of the feed that name Smithay) and 0206 (whose generations are unique)
+  of the feed that name Smithay) and 0206 (whose generations are unique); superseded in part by 0210
+  (no `--gpu` and no `linux-dmabuf` with Vulkan; a buffer's name never used again once let go)
 - Date: 2026-12-24
 
 ## Context

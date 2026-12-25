@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::{ext, vk};
+use yuna_types::DeviceId;
 
 use crate::error::RenderError;
 
@@ -42,8 +43,8 @@ pub struct DeviceInfo {
     pub name: String,
     /// What it is.
     pub kind: DeviceKind,
-    /// Its render node's device number, major and minor; none on the processor.
-    pub render_node: Option<(i64, i64)>,
+    /// What names it: a GPU is listed only if it has a render node.
+    pub id: DeviceId,
     /// Its place in Vulkan's list.
     pub(crate) index: usize,
 }
@@ -170,7 +171,8 @@ impl Vulkan {
         })
     }
 
-    /// The devices it lists that speak Vulkan 1.3, in its order.
+    /// The devices it lists that speak Vulkan 1.3 and that Yuna can name, in its order: the
+    /// processor, and each GPU with a render node.
     pub fn devices(&self) -> Result<Vec<DeviceInfo>, RenderError> {
         let mut devices = Vec::new();
         for (index, physical) in self.shared.physical_devices()?.into_iter().enumerate() {
@@ -183,19 +185,27 @@ impl Vulkan {
             if properties.api_version < VERSION {
                 continue;
             }
+            let kind = match properties.device_type {
+                vk::PhysicalDeviceType::CPU => DeviceKind::Processor,
+                vk::PhysicalDeviceType::DISCRETE_GPU => DeviceKind::Discrete,
+                vk::PhysicalDeviceType::INTEGRATED_GPU => DeviceKind::Integrated,
+                _ => DeviceKind::Other,
+            };
+            let id = match kind {
+                DeviceKind::Processor => Some(DeviceId::Processor),
+                _ => self.shared.render_node(physical)?,
+            };
+            let Some(id) = id else {
+                continue;
+            };
             devices.push(DeviceInfo {
                 name: properties
                     .device_name_as_c_str()
                     .unwrap_or(c"unnamed")
                     .to_string_lossy()
                     .into_owned(),
-                kind: match properties.device_type {
-                    vk::PhysicalDeviceType::CPU => DeviceKind::Processor,
-                    vk::PhysicalDeviceType::DISCRETE_GPU => DeviceKind::Discrete,
-                    vk::PhysicalDeviceType::INTEGRATED_GPU => DeviceKind::Integrated,
-                    _ => DeviceKind::Other,
-                },
-                render_node: self.shared.render_node(physical)?,
+                kind,
+                id,
                 index,
             });
         }
@@ -225,28 +235,48 @@ impl Instance {
             .map_err(RenderError::at("list the devices"))
     }
 
-    /// The device number of `physical`'s render node, where its driver tells it.
-    fn render_node(&self, physical: vk::PhysicalDevice) -> Result<Option<(i64, i64)>, RenderError> {
+    /// The names of `physical`'s extensions, as its driver gives them.
+    pub(crate) fn extensions(
+        &self,
+        physical: vk::PhysicalDevice,
+    ) -> Result<Vec<vk::ExtensionProperties>, RenderError> {
         // SAFETY: `physical` comes from this instance, alive; the call fills a vector it sizes.
-        let extensions = unsafe {
+        unsafe {
             self.instance
                 .enumerate_device_extension_properties(physical)
         }
-        .map_err(RenderError::at("list a device's extensions"))?;
-        if !extensions.iter().any(|extension| {
-            extension.extension_name_as_c_str() == Ok(ext::physical_device_drm::NAME)
-        }) {
+        .map_err(RenderError::at("list a device's extensions"))
+    }
+
+    /// `physical`, named by its render node, where its driver tells it has one.
+    fn render_node(&self, physical: vk::PhysicalDevice) -> Result<Option<DeviceId>, RenderError> {
+        if !has_extension(&self.extensions(physical)?, ext::physical_device_drm::NAME) {
             return Ok(None);
         }
         let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
         let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
-        // SAFETY: as above; the structure chained is one the device's extension defines.
+        // SAFETY: `physical` comes from this instance, alive; the structure chained is one the
+        // device's extension defines.
         unsafe {
             self.instance
                 .get_physical_device_properties2(physical, &mut properties);
         }
-        Ok((drm.has_render == vk::TRUE).then_some((drm.render_major, drm.render_minor)))
+        Ok((drm.has_render == vk::TRUE)
+            .then(|| {
+                Some(DeviceId::Gpu {
+                    major: u32::try_from(drm.render_major).ok()?,
+                    minor: u32::try_from(drm.render_minor).ok()?,
+                })
+            })
+            .flatten())
     }
+}
+
+/// Whether `extensions` hold the one named `name`.
+pub(crate) fn has_extension(extensions: &[vk::ExtensionProperties], name: &CStr) -> bool {
+    extensions
+        .iter()
+        .any(|extension| extension.extension_name_as_c_str() == Ok(name))
 }
 
 impl Drop for Instance {

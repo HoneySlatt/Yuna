@@ -4,14 +4,16 @@
 //! What it draws are the scene's render lists: `scene/mod.rs` feeds the scene, latches it and draws
 //! ([`SceneFeed::draw_frame`](crate::scene::SceneFeed::draw_frame)).
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use smithay::utils::{Physical, Rectangle};
 use yuna_colour::steps::BlendFormat;
-use yuna_render::{Canvas, DeviceKind, Frame, RenderError, Renderer, Vulkan};
-use yuna_types::PixelRect;
+use yuna_render::{Canvas, DeviceInfo, Frame, RenderError, Renderer, Vulkan};
+use yuna_types::{DeviceId, PixelRect};
 
-use super::Device;
+use super::{Device, gpu};
 use crate::Error;
 use crate::output::OutputMode;
 
@@ -22,34 +24,59 @@ pub(crate) const FRAME_BOUND: Duration = Duration::from_secs(5);
 /// The format an output is drawn in: 8 bits a colour, red first in memory.
 const FORMAT: BlendFormat = BlendFormat::Unorm8;
 
-/// Opens the renderer on the processor, through Mesa's lavapipe, its pipelines compiled: no frame
-/// waits for them.
+/// Opens the renderer on `device`, its pipelines compiled: no frame waits for them.
 pub(super) fn open(device: &Device) -> Result<Renderer, Error> {
-    if *device != Device::Software {
-        return Err(Error::Renderer(
-            "the Vulkan renderer does not draw on a GPU yet: leave out --gpu, or --renderer=vulkan"
-                .to_owned(),
-        ));
-    }
     let failed = |e: RenderError| Error::Renderer(format!("cannot start Vulkan: {e}"));
     let vulkan = Vulkan::load(false).map_err(failed)?;
     let devices = vulkan.devices().map_err(failed)?;
-    let device = devices
-        .iter()
-        .find(|device| device.kind == DeviceKind::Processor)
-        .ok_or_else(|| {
-            Error::Renderer(
-                "no Vulkan device on the processor: is Mesa's lavapipe installed, and does \
-                 VK_DRIVER_FILES, if set, name it?"
-                    .to_owned(),
-            )
-        })?;
+    let device = match device {
+        Device::Software => devices
+            .iter()
+            .find(|device| device.id == DeviceId::Processor)
+            .ok_or_else(|| {
+                Error::Renderer(
+                    "no Vulkan device on the processor: is Mesa's lavapipe installed, and does \
+                     VK_DRIVER_FILES, if set, name it?"
+                        .to_owned(),
+                )
+            })?,
+        Device::Gpu(asked) => find_gpu(&devices, asked.as_deref())?,
+    };
     let renderer = Renderer::open(&vulkan, device, &[FORMAT]).map_err(failed)?;
     if let Some(compiler) = renderer.compiler() {
         compiler.run().map_err(failed)?;
     }
     tracing::info!(device = device.name, "the renderer draws through Vulkan");
     Ok(renderer)
+}
+
+/// The GPU among `devices` to draw on: the one whose render node is `asked`, or the primary one
+/// (ADR-0201). The node and how it was chosen go to the log.
+fn find_gpu<'a>(devices: &'a [DeviceInfo], asked: Option<&Path>) -> Result<&'a DeviceInfo, Error> {
+    let (gpus, nodes): (Vec<&DeviceInfo>, Vec<PathBuf>) = devices
+        .iter()
+        .filter_map(|device| match device.id {
+            DeviceId::Gpu { major, minor } => Some((device, render_node(major, minor))),
+            DeviceId::Processor => None,
+        })
+        .unzip();
+    let (index, chosen) =
+        gpu::choose(&nodes, asked, Path::new(gpu::SYS_CLASS_DRM)).map_err(|reason| {
+            Error::Renderer(format!(
+                "Vulkan: {reason}; does VK_DRIVER_FILES, if set, name the GPU's driver?"
+            ))
+        })?;
+    tracing::info!(node = %nodes[index].display(), ?chosen, "the renderer's GPU");
+    Ok(gpus[index])
+}
+
+/// The path of the render node of device number `major`, `minor`, as the kernel names it.
+fn render_node(major: u32, minor: u32) -> PathBuf {
+    let name = fs::read_link(format!("/sys/dev/char/{major}:{minor}"))
+        .ok()
+        .and_then(|device| device.file_name().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(format!("renderD{minor}")));
+    Path::new("/dev/dri").join(name)
 }
 
 /// What an output is drawn into: one image, drawn again each frame, since the loop waits for each.

@@ -367,7 +367,7 @@ fn headless_serves_its_globals_and_stops_on_sigterm() {
 }
 
 /// `--renderer=vulkan` draws through Mesa's lavapipe, on the processor (ADR-0208): the log says so,
-/// no dmabuf is offered, and SIGTERM stops it cleanly.
+/// dmabufs are offered as it says, and SIGTERM stops it cleanly.
 #[test]
 fn headless_draws_through_vulkan_when_asked() {
     let lavapipe = std::env::var("YUNA_LAVAPIPE_ICD").expect("run inside `nix develop`");
@@ -380,7 +380,7 @@ fn headless_draws_through_vulkan_when_asked() {
     );
     let globals = globals_at(&socket_path);
     assert!(globals.interfaces.contains("wl_shm"));
-    assert!(!globals.interfaces.contains("zwp_linux_dmabuf_v1"));
+    let dmabuf_offered = globals.interfaces.contains("zwp_linux_dmabuf_v1");
     stop_cleanly(&mut running, &socket_path);
     let log = log_reader
         .join()
@@ -388,6 +388,29 @@ fn headless_draws_through_vulkan_when_asked() {
         .expect("its log reads");
     assert!(log.contains("the renderer draws through Vulkan"), "{log}");
     assert!(log.contains("llvmpipe"), "{log}");
+    assert_eq!(
+        log.contains("linux-dmabuf offered"),
+        dmabuf_offered,
+        "{log}"
+    );
+}
+
+/// `--gpu` with Vulkan draws on a GPU or not at all: where Vulkan lists none, here the shell's
+/// lavapipe alone, it stops at once and says so, rather than draw on the processor unasked.
+#[test]
+fn vulkan_asked_for_a_gpu_never_draws_on_the_processor() {
+    let lavapipe = std::env::var("YUNA_LAVAPIPE_ICD").expect("run inside `nix develop`");
+    let runtime_dir = fresh_folder("test-vulkan-no-gpu");
+    let output = Command::new(env!("CARGO_BIN_EXE_yuna"))
+        .args(["--headless", "--renderer=vulkan", "--gpu"])
+        .env("XDG_RUNTIME_DIR", &runtime_dir)
+        .env("VK_DRIVER_FILES", lavapipe)
+        .output()
+        .expect("the yuna binary runs");
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    assert_eq!(output.status.code(), Some(1));
+    let printed = String::from_utf8_lossy(&output.stderr);
+    assert!(printed.contains("no GPU with a render node"), "{printed}");
 }
 
 /// Without a Vulkan driver, `--renderer=vulkan` stops at once and says what it lacks.

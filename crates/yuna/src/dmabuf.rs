@@ -1,8 +1,11 @@
 //! `linux-dmabuf`: clients' buffers in GPU memory, imported where the renderer can import them.
 //! Mesa's EGL and Vulkan on the processor, llvmpipe and lavapipe, fall back on `wl_shm` when the
-//! compositor names no GPU: on llvmpipe, Mesa's clients on the processor never send a dmabuf.
+//! compositor names no GPU: on the processor, Mesa's clients there never send a dmabuf.
 //!
-//! The global offers the formats the renderer imports (`ImportDma::dmabuf_formats`), each a
+//! What is said here of llvmpipe holds for lavapipe too, its Vulkan side, with which the Vulkan
+//! renderer draws: both map each plane's file.
+//!
+//! The global offers the formats the renderer imports (`SessionRenderer::dmabuf_formats`), each a
 //! fourcc code and a modifier, with default feedback, which Smithay offers as version 6: one
 //! tranche of the formats, for the feedback's main device. With `--gpu`, that device is the
 //! render node. On the software device, llvmpipe, it is no device, `dev_t` 0: llvmpipe reads a
@@ -27,9 +30,12 @@
 //! dma-buf or a file sealed against shrinking: any other fails, since a file shrunk under the
 //! renderer would kill Yuna at drawing. On llvmpipe, a buffer must also lie in its file row by
 //! row, and each plane's file map as llvmpipe maps it, checked before the import and the mapping
-//! again after it: Mesa takes a file it cannot map so through a path that reads address zero at
-//! drawing. A buffer that fails later, at drawing, is left out of that frame by Smithay's
-//! renderer, which logs it.
+//! again after it: Mesa's GLES takes a file it cannot map so through a path that reads address zero
+//! at drawing. A buffer that fails later, at drawing, is left out of that frame, which is logged.
+//!
+//! GLES keeps a buffer imported as long as its client keeps it. The Vulkan renderer lets it go once
+//! its client has its answer, and imports it again while a surface shows it (`scene/read.rs`,
+//! [ADR-0210](../../../docs/adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)).
 
 #![expect(
     unsafe_code,
@@ -37,7 +43,6 @@
 )]
 
 use std::os::fd::BorrowedFd;
-use std::os::unix::fs::MetadataExt;
 use std::ptr;
 
 use drm_fourcc::{DrmFormat, DrmFourcc};
@@ -46,15 +51,15 @@ use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 use smithay::backend::allocator::Buffer;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::get_bpp;
-use smithay::backend::renderer::ImportDma;
-use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::wayland::dmabuf::{
-    DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState,
-    ImportNotifier, get_dmabuf,
+    DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
 };
 use wayland_server::DisplayHandle;
 use wayland_server::protocol::wl_buffer::WlBuffer;
+use yuna_render::DmabufPlane;
+use yuna_types::DeviceId;
 
+use crate::Error;
 use crate::render::{Device, SessionRenderer};
 use crate::state::State;
 
@@ -63,20 +68,14 @@ use crate::state::State;
 pub(crate) struct Offer {
     /// How many formats clients are offered; 0 when there is no global.
     pub formats: usize,
+    /// The device every buffer made through the global is for: the renderer's. Smithay keeps no
+    /// device a client names for one (`zwp_linux_buffer_params_v1.set_sampling_device`).
+    pub device: DeviceId,
     /// Whether the renderer reads each plane through a mapping of its file, as llvmpipe does: a
     /// buffer is then offered and taken only in a format of one plane whose pixels Yuna knows the
     /// size of, with rows that lie in its file, and a plane only if its file maps as llvmpipe maps
     /// it.
     pub planes_mapped: bool,
-}
-
-/// The device a renderer's `linux-dmabuf` feedback names as its main device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MainDevice {
-    /// No device, `dev_t` 0 ([`NO_DEVICE`]): llvmpipe reads buffers with the processor.
-    NoDevice,
-    /// The GPU's render node.
-    RenderNode,
 }
 
 /// The `dev_t` that names no device: Linux gives none the number 0, and DRM's nodes have major
@@ -91,16 +90,34 @@ const NO_DEVICE: u64 = 0;
 const MAX_OFFERED_FORMATS: usize = (4_096 - 8 - 4) / 2;
 const _: () = assert!(8 + 4 + 2 * MAX_OFFERED_FORMATS <= 4_096);
 
-/// The main device the feedback of a renderer on `device` that imports `format_count` formats
-/// names; none, and no global, without a format.
-fn main_device(device: &Device, format_count: usize) -> Option<MainDevice> {
-    if format_count == 0 {
-        return None;
+/// The `dev_t` by which the feedback names `device`: none for the processor, which reads buffers
+/// through a mapping, on no device of the client's.
+fn device_number(device: DeviceId) -> u64 {
+    match device {
+        DeviceId::Processor => NO_DEVICE,
+        DeviceId::Gpu { major, minor } => rustix::fs::makedev(major, minor),
     }
-    Some(match device {
-        Device::Software => MainDevice::NoDevice,
-        Device::Gpu(_) => MainDevice::RenderNode,
-    })
+}
+
+/// `dmabuf`, for `device`, as the Vulkan renderer takes it.
+pub(crate) fn described(dmabuf: &Dmabuf, device: DeviceId) -> yuna_render::Dmabuf<'_> {
+    // Smithay takes sizes above 0 alone.
+    let side = |value: i32| u32::try_from(value).unwrap_or(0);
+    let size = dmabuf.size();
+    yuna_render::Dmabuf {
+        device,
+        size: (side(size.w), side(size.h)),
+        format: dmabuf.format(),
+        planes: dmabuf
+            .handles()
+            .zip(dmabuf.offsets().zip(dmabuf.strides()))
+            .map(|(file, (offset, stride))| DmabufPlane {
+                file,
+                offset,
+                stride,
+            })
+            .collect(),
+    }
 }
 
 /// The bytes the planes of `buffer` take, if it is a dmabuf: each plane's rows over the buffer's
@@ -116,56 +133,47 @@ pub(crate) fn plane_bytes(buffer: &WlBuffer) -> Option<u64> {
     )
 }
 
-/// Creates the `linux-dmabuf` global for `renderer`, on `device`, and returns what it offers.
+/// Creates the `linux-dmabuf` global for `renderer`, on the device `asked`, and returns what it
+/// offers.
 pub(crate) fn create_global(
     display: &DisplayHandle,
     dmabuf_state: &mut DmabufState,
     renderer: &SessionRenderer,
-    device: &Device,
-) -> Offer {
-    let planes_mapped = *device == Device::Software;
-    let SessionRenderer::Gles(renderer) = renderer else {
-        tracing::info!("the Vulkan renderer imports no dmabuf yet: clients use wl_shm");
-        return Offer {
-            formats: 0,
-            planes_mapped,
-        };
-    };
+    asked: &Device,
+) -> Result<Offer, Error> {
+    let device = renderer.device(asked)?;
+    let planes_mapped = device == DeviceId::Processor;
     let imported = renderer.dmabuf_formats();
-    let formats = formats_to_offer(imported.iter().copied(), planes_mapped);
+    let left_out = imported.len();
+    let formats = formats_to_offer(imported.into_iter(), planes_mapped);
     let count = formats.len();
-    let left_out = imported.indexset().len() - count;
-    let Some(main_device) = main_device(device, count) else {
+    let left_out = left_out - count;
+    let offer = Offer {
+        formats: count,
+        device,
+        planes_mapped,
+    };
+    if count == 0 {
         tracing::info!(
             "the renderer imports no dmabuf Yuna can offer: no linux-dmabuf global, clients use wl_shm"
         );
-        return Offer {
-            formats: 0,
-            planes_mapped,
-        };
-    };
-    match default_feedback(renderer, main_device, formats.clone()) {
+        return Ok(offer);
+    }
+    match DmabufFeedbackBuilder::new(device_number(device), formats.clone()).build() {
         Ok(feedback) => {
             dmabuf_state.create_global_with_default_feedback::<State>(display, &feedback);
         }
-        Err(reason) => {
+        Err(error) => {
             tracing::warn!(
-                %reason,
-                "no dmabuf feedback; linux-dmabuf is offered without it"
+                %error,
+                "the dmabuf feedback's format table cannot be written; linux-dmabuf is offered \
+                 without it"
             );
             dmabuf_state.create_global::<State>(display, formats);
         }
     }
-    tracing::info!(
-        formats = count,
-        left_out,
-        ?main_device,
-        "linux-dmabuf offered"
-    );
-    Offer {
-        formats: count,
-        planes_mapped,
-    }
+    tracing::info!(formats = count, left_out, ?device, "linux-dmabuf offered");
+    Ok(offer)
 }
 
 /// The formats of `imported` the global offers: on a device whose planes the processor maps, only
@@ -187,29 +195,6 @@ fn formats_to_offer(
         formats.truncate(MAX_OFFERED_FORMATS);
     }
     formats
-}
-
-/// The feedback a renderer gives: `main_device`, and one tranche of the formats offered.
-fn default_feedback(
-    renderer: &GlesRenderer,
-    main_device: MainDevice,
-    formats: Vec<DrmFormat>,
-) -> Result<DmabufFeedback, String> {
-    let device_number = match main_device {
-        MainDevice::NoDevice => NO_DEVICE,
-        MainDevice::RenderNode => render_node_number(renderer)?,
-    };
-    DmabufFeedbackBuilder::new(device_number, formats)
-        .build()
-        .map_err(|error| format!("cannot write the format table: {error}"))
-}
-
-/// The device number of the render node `renderer` draws on, read without opening it.
-fn render_node_number(renderer: &GlesRenderer) -> Result<u64, String> {
-    let node = crate::render::gles::render_node(renderer).map_err(|error| error.to_string())?;
-    std::fs::metadata(&node)
-        .map(|metadata| metadata.rdev())
-        .map_err(|error| format!("cannot read {}: {error}", node.display()))
 }
 
 /// `DMA_BUF_MAGIC` in `linux/magic.h`: the file system type `fstatfs` gives a real dma-buf.
@@ -385,12 +370,11 @@ impl DmabufHandler for State {
         dmabuf: Dmabuf,
         notifier: ImportNotifier,
     ) {
-        let SessionRenderer::Gles(renderer) = &mut self.renderer else {
-            // No global is offered: no client asks.
-            notifier.failed();
-            return;
-        };
-        let planes_mapped = self.dmabuf_offer.planes_mapped;
+        let Offer {
+            device,
+            planes_mapped,
+            ..
+        } = self.dmabuf_offer;
         if !planes_are_safe_to_read(&dmabuf, planes_mapped) {
             tracing::debug!("a client's dmabuf lies in a file the renderer cannot always read");
             notifier.failed();
@@ -400,18 +384,18 @@ impl DmabufHandler for State {
         if let Some(hook) = &mut self.dmabuf_import_hook {
             hook();
         }
-        match renderer.import_dmabuf(&dmabuf, None) {
+        match self.renderer.try_dmabuf(&dmabuf, device) {
             // Its client may have sealed a plane's file against writing while Mesa imported it,
             // which sends Mesa down the path that reads address zero at drawing. A seal is never
             // taken off, nor a descriptor's mode changed, and the file never shrinks: whatever
             // its client does, a file that maps now mapped when Mesa mapped it.
-            Ok(_) if planes_mapped && !dmabuf.handles().all(maps_as_llvmpipe_maps_it) => {
+            Ok(()) if planes_mapped && !dmabuf.handles().all(maps_as_llvmpipe_maps_it) => {
                 tracing::debug!("a client's dmabuf stopped mapping while it was imported");
                 // Its texture goes with the dmabuf, dropped at the end of this call.
                 self.surfaces_gone = true;
                 notifier.failed();
             }
-            Ok(_) => {
+            Ok(()) => {
                 if notifier.successful::<State>().is_err() {
                     tracing::debug!("a client left before its dmabuf's buffer was created");
                     // Its texture goes with the dmabuf, dropped at the end of this call.
@@ -455,15 +439,14 @@ mod tests {
     }
 
     #[test]
-    fn feedback_names_no_device_on_the_software_device_the_render_node_on_a_gpu() {
-        assert_eq!(
-            main_device(&Device::Software, 12),
-            Some(MainDevice::NoDevice)
-        );
-        assert_eq!(main_device(&Device::Software, 0), None);
-        let gpu = Device::Gpu(None);
-        assert_eq!(main_device(&gpu, 12), Some(MainDevice::RenderNode));
-        assert_eq!(main_device(&gpu, 0), None);
+    fn feedback_names_no_device_for_the_processor_and_a_gpu_by_its_render_node() {
+        assert_eq!(device_number(DeviceId::Processor), NO_DEVICE);
+        let gpu = DeviceId::Gpu {
+            major: 226,
+            minor: 128,
+        };
+        // Linux's `makedev(226, 128)`.
+        assert_eq!(device_number(gpu), 226 << 8 | 128);
     }
 
     /// The bytes of a pixel are known for formats of one plane alone: never for YUV, packed or

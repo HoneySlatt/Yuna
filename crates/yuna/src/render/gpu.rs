@@ -1,8 +1,8 @@
 //! Which GPU `--gpu` draws on
 //! ([ADR-0201](../../../../docs/adr/0201-the-gpu-that-gpu-draws-on-the-one-named-else-the-primary.md)):
 //! the one whose render node was named, else the primary one, the GPU the firmware showed the boot
-//! on, else the first EGL lists. Nothing here opens a device: it compares paths and reads one
-//! sysfs file a node.
+//! on, else the first the driver lists. Both renderers choose by it. Nothing here opens a device: it
+//! compares paths and reads one sysfs file a node.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,13 +17,13 @@ pub(super) enum Chosen {
     Asked,
     /// The firmware showed the boot on it: its PCI device's `boot_vga` is 1.
     Primary,
-    /// No GPU is marked primary; the first EGL lists.
+    /// No GPU is marked primary; the first the driver lists.
     First,
 }
 
-/// The index, among `nodes`, the render nodes of the GPUs EGL lists in its order, of the GPU to
-/// draw on, and how it was chosen. `asked` is `--gpu=NODE`'s node; the primary GPU is read from
-/// `sys_class_drm`. Refused, with a reason that names every node, when `nodes` is empty or none
+/// The index, among `nodes`, the render nodes of the GPUs EGL or Vulkan lists in its order, of the
+/// GPU to draw on, and how it was chosen. `asked` is `--gpu=NODE`'s node; the primary GPU is read
+/// from `sys_class_drm`. Refused, with a reason that names every node, when `nodes` is empty or none
 /// of them is `asked`.
 pub(super) fn choose(
     nodes: &[PathBuf],
@@ -31,7 +31,7 @@ pub(super) fn choose(
     sys_class_drm: &Path,
 ) -> Result<(usize, Chosen), String> {
     if nodes.is_empty() {
-        return Err("no EGL device with a render node".to_owned());
+        return Err("no GPU with a render node that the renderer draws on".to_owned());
     }
     let Some(asked) = asked else {
         let primary = nodes
@@ -40,7 +40,7 @@ pub(super) fn choose(
         return Ok(primary.map_or((0, Chosen::First), |index| (index, Chosen::Primary)));
     };
     // Links, such as /dev/dri/by-path/'s, are followed; a node that cannot be resolved is
-    // compared as EGL gave it.
+    // compared as it is.
     let wanted = fs::canonicalize(asked).map_err(|e| format!("--gpu={}: {e}", asked.display()))?;
     nodes
         .iter()
@@ -49,7 +49,7 @@ pub(super) fn choose(
         .ok_or_else(|| {
             let listed: Vec<String> = nodes.iter().map(|n| n.display().to_string()).collect();
             format!(
-                "--gpu={} is not the render node of a GPU EGL lists; they are {}",
+                "--gpu={} is not the render node of a GPU the renderer draws on; they are {}",
                 asked.display(),
                 listed.join(", ")
             )

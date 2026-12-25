@@ -1639,6 +1639,24 @@ impl Compositor {
         }
     }
 
+    /// The bytes of the clients' dmabufs the Vulkan renderer holds imported; none with GLES.
+    pub fn imported_bytes(&self) -> Option<u64> {
+        match &self.state.renderer {
+            SessionRenderer::Vulkan(renderer) => Some(renderer.memory().imported),
+            SessionRenderer::Gles(_) => None,
+        }
+    }
+
+    /// The dmabufs the Vulkan renderer held imported when `output`'s last frame was given to the
+    /// GPU, those of other outputs included; none with GLES, or without a frame.
+    pub fn imported_for_last_frame(&self, output: OutputId) -> Option<usize> {
+        let index = self.state.output_index(output)?;
+        match &self.state.outputs[index].target {
+            crate::render::Target::Vulkan(target) => target.frame.map(|frame| frame.imported),
+            crate::render::Target::Gles(_) => None,
+        }
+    }
+
     /// Sets the hook run just before the renderer imports a client's dmabuf, once Yuna's checks
     /// before the import took it: a test makes there what a client could do while the renderer
     /// imports, such as seal the file against writing.

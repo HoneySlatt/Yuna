@@ -35,12 +35,14 @@ use drm_fourcc::DrmFourcc;
 use yuna_bench::machine::{MachineState, MachineWatch};
 use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget, ChannelGains, FinalSteps};
-use yuna_render::{BufferInfo, Canvas, ClientBuffers, Renderer, Vulkan};
+use yuna_render::{BufferInfo, BufferPixels, Canvas, ClientBuffers, Renderer, Vulkan};
 use yuna_scene::{
     Batch, BufferSize, Colour, Effects, Filter, Latch, NewBuffer, NodeId, Owner, Scene, SceneId,
     ViewConfig, ViewId, ZOrder,
 };
-use yuna_types::{BufferId, BufferRect, ClientId, FrameId, Point, Rect, Scale, Transform};
+use yuna_types::{
+    BufferId, BufferRect, ClientId, DeviceId, FrameId, Point, Rect, Scale, Transform,
+};
 
 const FORMATS: [BlendFormat; 2] = [BlendFormat::Unorm8, BlendFormat::Unorm10];
 const CASES: [&str; 9] = [
@@ -67,9 +69,9 @@ const COMMIT: u32 = 256;
 struct Pixels(Vec<u8>);
 
 impl ClientBuffers for Pixels {
-    fn info(&mut self, _: BufferId) -> Option<BufferInfo> {
+    fn info(&mut self, _: BufferId) -> Option<BufferInfo<'_>> {
         Some(BufferInfo {
-            format: DrmFourcc::Xrgb8888,
+            pixels: BufferPixels::Copied(DrmFourcc::Xrgb8888),
             owner: Owner::Client(ClientId(1)),
         })
     }
@@ -357,9 +359,10 @@ fn measure(device: usize, size: (u32, u32), frames: usize) -> Result<(), Box<dyn
         bench.forget_times();
     }
 
-    let node = info.render_node.map_or(String::new(), |(_, minor)| {
-        format!("/dev/dri/renderD{minor}")
-    });
+    let node = match info.id {
+        DeviceId::Gpu { minor, .. } => format!("/dev/dri/renderD{minor}"),
+        DeviceId::Processor => String::new(),
+    };
     let watch = MachineWatch::start(&node);
     let start = Instant::now();
     let count = benches.len();
