@@ -1191,17 +1191,12 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   `fatal.rs`) no macro of `clippy.toml`'s `disallowed-macros` is refused. The
   map refuses a second `thread_local!`'s static there. Kept: tried again at each toolchain raise,
   and gone when the mark is, the `expect` then unfulfilled.
-- The process's memory grows by 0.0119 MiB a window, measured on 2026-12-23, against Hyprland's
-  0.0021 the same day and the budget's 0.0063
-  ([ADR-0077](adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)). It was
+- The process's memory grows by 0.0119 MiB a window, measured on 2026-12-23, against the budget's
+  0.0021, Hyprland's the same day
+  ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)). It was
   0.0087 on 2026-11-16; neither its cause nor its rise is isolated
   ([measurements](measurements.md)). Paid at Stage 2a, M2.16 (the store, wired behind a switch): the new store is
   measured against the budget.
-- The bench's `game` scenario does not keep the GPU awake between two frames, so the kernel's
-  counter adds up to about 135 µs to a frame's GPU time and ranks nothing
-  ([measurements](measurements.md#a-game-again-the-gpu-kept-awake-2026-12-25)). With a small load
-  started by hand beside it, three runs of each compositor stay within 3 µs, but for sway on
-  Vulkan; the bench is to start that load itself, once the owner agrees to the method. Before Stage 2a's exit.
 - The bench does not mark as failed a `game` run in which its client showed no frame: one of
   Mutter's three on 2026-12-23. Until it does, a run's frames are read before its figures. Before
   the rivals are next measured, at Stage 2a's exit.

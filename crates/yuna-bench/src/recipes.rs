@@ -528,8 +528,8 @@ pub fn tour_only(name: &str) -> Option<&'static TourOnly> {
     TOUR_ONLY.iter().find(|rival| rival.name == name)
 }
 
-/// What the bench made before the cases: Yuna's program and commit, and KWin's output
-/// configuration at 240 Hz.
+/// What the bench made before the cases: Yuna's program and commit, KWin's output configuration
+/// at 240 Hz, and the program that keeps the GPU awake.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Prepared {
     /// `yuna`, built for release from the workspace.
@@ -538,6 +538,8 @@ pub struct Prepared {
     pub yuna_version: Option<String>,
     /// KWin's `kwinoutputconfig.json`, edited to 240 Hz; none if it could not be made.
     pub kwin_output_config: Option<String>,
+    /// `keep_awake`, which keeps the GPU awake during `game`; none if it was not built.
+    pub keep_awake: Option<PathBuf>,
 }
 
 /// A compositor's start, as a recipe and a configuration make it.

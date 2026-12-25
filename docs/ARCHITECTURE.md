@@ -1349,6 +1349,8 @@ A *case* is one compositor, one configuration and one scenario. A run of a case:
    thread's time and wake-ups and each DRM client's engine times from readers every 250 ms
    (`sampler.rs`); the machine's state each second (`machine.rs`); memory once ready and after
    the cost window.
+   In `game`, a small program beside keeps the GPU awake
+   ([`awake.rs`](../crates/yuna-bench/src/awake.rs), [ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)).
 5. **The frames**: a cost a frame only from an exact count of the window's own frames, by KWin's
    frame log, Umbriel's commits, or mpv in `game`. A count through `ext-image-copy-capture`, in a
    window apart, is a lower bound.

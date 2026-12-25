@@ -8,7 +8,8 @@
 //! the GPU's time and memory of its DRM clients ([`drm`]), its memory between windows. Beside
 //! each window it reads the machine's state and the load of its other programs ([`machine`]). How
 //! each compositor is run is a recipe, as data ([`recipes`]); one driven by its keys alone gets
-//! the bench's virtual keyboard ([`keys`]). Each run writes a versioned JSON file ([`record`]);
+//! the bench's virtual keyboard ([`keys`]). While a game is measured, a program of its own keeps
+//! the GPU awake ([`awake`]). Each run writes a versioned JSON file ([`record`]);
 //! [`report`] summarises them in Markdown.
 //!
 //! Beside the bench, [`parity`] compares two builds of Yuna: in CI, on figures the machine's load
@@ -27,6 +28,7 @@
     reason = "the bench measures Yuna from outside: its threads are not Yuna's tasks (ADR-0152)"
 )]
 
+pub mod awake;
 pub mod capture;
 pub mod cgroup;
 pub mod cli;

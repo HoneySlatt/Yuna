@@ -13,7 +13,7 @@
 //!    then the time from the spawn to the reply, read as it arrives, and to the first frame drawn
 //!    on the seat's output, read from the time of Yuna's `frame drawn` log line; then, once its
 //!    log has stayed the same for [`QUIET`], its memory at rest: `Pss_Anon` + `Pss_File` of its
-//!    `smaps_rollup`, its own ([ADR-0077](../../../docs/adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)),
+//!    `smaps_rollup`, its own ([ADR-0209](../../../docs/adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)),
 //!    and with `--gpu` its GPU memory, the kernel's DRM `resident-vram` + `resident-gtt`.
 //!    `--starts` starts, 20 by default, each a new Yuna: *cold*, each with a new home, so with
 //!    Mesa's shader cache empty, as an agent's thrown-away folders leave it (ADR-0082, item 27);

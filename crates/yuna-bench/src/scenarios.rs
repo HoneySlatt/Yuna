@@ -7,6 +7,7 @@
 //!   240 frames a second as fast as the compositor takes them (`--untimed`, a FIFO swap chain):
 //!   each of its frames is one the compositor shows. [`Durations::window`] measured after
 //!   [`Durations::warm_up`]: CPU and GPU a frame, its frames counted by mpv in the window itself.
+//!   A small program beside keeps the GPU awake ([`crate::awake`]).
 //! - `film`: mpv fullscreen playing a clip the bench makes, 3840 × 2160 at 24 frames a second;
 //!   its dropped and delayed frames from its own counters, over its IPC. Both clips are long
 //!   enough never to loop inside a window ([`Clip::seconds`]).
@@ -37,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::Signal;
 
+use crate::awake::KeptAwake;
 use crate::cgroup::Cgroup;
 use crate::clock::monotonic_ns;
 use crate::drm;
@@ -1488,6 +1490,12 @@ impl MpvFrames {
 
 fn game(bench: &mut Bench, running: &Running, run: &mut CaseRun) -> Result<Windows, Stop> {
     let clip = make_clip(bench, GAME)?;
+    let keep_awake = bench
+        .prepared
+        .keep_awake
+        .as_ref()
+        .ok_or_else(|| "the program that keeps the GPU awake was not built".to_owned())?;
+    let mut awake = KeptAwake::start(keep_awake, &bench.shell)?;
     let socket = running.folders.runtime().join("mpv.sock");
     // Every frame decoded is shown, as soon as the compositor takes it: a FIFO swap chain paces
     // mpv by the compositor's frames, as a game's.
@@ -1506,6 +1514,8 @@ fn game(bench: &mut Bench, running: &Running, run: &mut CaseRun) -> Result<Windo
              {}-frame-a-second clip of {}, decoded on the CPU",
             GAME.fps, GAME.size
         ));
+        run.notes
+            .push("game: the GPU kept awake by a small program beside (ADR-0209)".to_owned());
         let window = bench.durations.window;
         let mut shown = Vec::new();
         let mut activity = || {
@@ -1515,6 +1525,7 @@ fn game(bench: &mut Bench, running: &Running, run: &mut CaseRun) -> Result<Windo
             Ok(())
         };
         let mut windows = cost_and_frames(bench, running, &[&client], &mut activity, run)?;
+        awake.check()?;
         windows.client_frames = shown;
         Ok(windows)
     })();
@@ -1996,7 +2007,7 @@ fn memory_of(rollups: &[String], files: &[drm::DrmFile]) -> MemorySum {
     }
 }
 
-/// Makes what the cases need before any runs: Yuna built, KWin's output configuration at
+/// Makes what the cases need before any runs: Yuna and `keep_awake` built, KWin's output configuration at
 /// 240 Hz, the clips. Each failure is written into the run's notes rather than stopping the
 /// other compositors.
 pub fn prepare(
@@ -2012,6 +2023,15 @@ pub fn prepare(
                 bench.prepared.yuna_version = Some(version);
             }
             Err(error) => notes.push(format!("yuna could not be built: {error}")),
+        }
+    }
+    if scenarios.contains(&GAME.name) {
+        match build(
+            &["-p", "yuna-render", "--example", "keep_awake"],
+            "examples/keep_awake",
+        ) {
+            Ok(program) => bench.prepared.keep_awake = Some(program),
+            Err(error) => notes.push(format!("keep_awake could not be built: {error}")),
         }
     }
     if compositors.contains(&"kwin") {
@@ -2055,29 +2075,28 @@ pub fn commit(paths: &[&str]) -> Option<String> {
     Some(if dirty { format!("{head}-dirty") } else { head })
 }
 
-/// Builds Yuna for release from the workspace; gives its program and its commit.
-fn build_yuna() -> Result<(PathBuf, String), String> {
+/// Builds for release, from the workspace, what `target` asks of cargo; gives its program, at
+/// `path` in cargo's `release` folder.
+fn build(target: &[&str], path: &str) -> Result<PathBuf, String> {
     let status = Command::new("cargo")
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "yuna",
-            "--bin",
-            "yuna",
-        ])
+        .args(["build", "--release", "--locked"])
+        .args(target)
         .current_dir(workspace())
         .status()
         .map_err(|e| format!("cargo: {e}"))?;
     if !status.success() {
         return Err(format!("cargo build ended with {status}"));
     }
-    let target = std::env::var_os("CARGO_TARGET_DIR")
+    let folder = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace().join("target"));
-    let program = fs::canonicalize(target.join("release/yuna"))
-        .map_err(|e| format!("target/release/yuna: {e}"))?;
+    fs::canonicalize(folder.join("release").join(path))
+        .map_err(|e| format!("target/release/{path}: {e}"))
+}
+
+/// Builds Yuna; gives its program and its commit.
+fn build_yuna() -> Result<(PathBuf, String), String> {
+    let program = build(&["-p", "yuna", "--bin", "yuna"], "yuna")?;
     let version = commit(&[
         "Cargo.toml",
         "Cargo.lock",

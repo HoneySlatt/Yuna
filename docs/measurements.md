@@ -486,7 +486,7 @@ command and were not run.
 Against [ADR-0077](adr/0077-the-budgets-of-a-frame-memory-and-rest-set-from-the-rivals.md)'s rule,
 at most the best peer's lowest run the same day: the CPU a frame, the process's memory and the
 GPU's memory and its growth are met; the process's growth is missed; the GPU a frame is not judged.
-The budgets' figures stay ADR-0077's until an ADR replaces them. The run file is kept locally with
+The budgets' figures are since [ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)'s. The run file is kept locally with
 the bench's others.
 
 ### A game again, the GPU kept awake (2026-12-25)
@@ -540,8 +540,25 @@ disturbed run.
 - Two of Mutter's three runs failed, its clip not starting, and the third lost frames; alone, two
   of three ran at 54 and 67 frames a second. The cause was not looked for: Mutter is not a peer
   the budgets are set from.
-- The load is not part of the bench yet: these figures come from a program patched by hand, and
-  cannot be had again from the repository alone ([debt](debt.md)).
+- `compose` was patched by hand for this. The bench now starts a like load itself, `keep_awake`
+  ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)).
+
+**At `profile_peak`**, Yuna `d93978a`, the same code: 27 cases without the load, from 00:02 UTC on
+2026-12-25 (seed `1798156972824226083`), then with the bench's own, from 00:13 (seed
+`1798157591024969129`). During the second series the level went back to `high`: 14 good cases came
+before, 12 after, and one of Mutter's failed. The clock stayed between 2,341 and 2,374 MHz in both.
+
+| Compositor | GPU a frame alone, µs | With the load, µs | CPU a frame with it, µs |
+|---|---:|---:|---:|
+| Yuna | 275–309 | 74; at `high`, 75 | 129; at `high`, 131–133 |
+| Umbriel | 377–427 | 77; at `high`, 77–79 | 157; at `high`, 155–157 |
+| Hyprland | 345–374 | 159–162; at `high`, 159 | 176–180; at `high`, 175 |
+| KWin | 114–116 | 114–115 | 197–202 |
+
+- **A still clock is not enough**: without the load, the figures rank nothing at `profile_peak`
+  either.
+- **With the load, the level hardly counts**, but for the power: about 153 W at `profile_peak`, 67 W
+  at `high`.
 
 ## M2.7b — Captures, the lock and cursors in the scene (2026-12-14)
 

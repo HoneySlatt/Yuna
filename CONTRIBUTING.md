@@ -189,6 +189,10 @@ nix develop .#bench -c cargo run --release -p yuna-bench -- headless --composito
 nix develop .#bench -c cargo run --release -p yuna-bench -- report target/yuna-bench/run-*.json
 ```
 
+Timed measures on the GPU run at its performance level `profile_peak`, which the owner sets. While
+`game` is measured, the bench keeps the GPU awake with a small program it builds
+([ADR-0209](docs/adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)).
+
 `headless` takes lists separated by commas: `--compositor` (`sway`, `sway-vulkan`, `kwin`,
 `yuna`, `dwl`, `mango`, `umbriel`, `hyprland`, `mutter`; `sway,kwin,yuna` by default),
 `--scenario` (`rest`, `game`, `film`, `pacing`, `motion`), `--windows` (`rest`'s, 1, 15 and 150

@@ -1,6 +1,7 @@
 # 0077. The budgets of a frame, memory and rest, set from the rivals
 
-- Status: Accepted; superseded in part by
+- Status: Superseded by
+  [0209](0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md); superseded in part by
   [0083](0083-a-windows-last-wl-shm-buffer-kept-until-its-next.md) (the clients' buffers Yuna
   holds), [0127](0127-motions-budget-no-frame-lost-to-motion.md) (motion's budget)
 - Date: 2026-11-16
