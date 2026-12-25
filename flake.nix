@@ -277,6 +277,23 @@
       devShells.${system} = {
         default = pkgs.mkShell shell;
 
+        # The fuzz targets' shell (fuzz/, scripts/fuzz.sh, ADR-0125): the default shell with a
+        # nightly toolchain, which the sanitizers need, in place of the stable one, and
+        # `cargo fuzz`. The nightly is pinned by date, raised with rust-overlay, and used for
+        # nothing else: scripts/check.sh refuses this shell.
+        fuzz = pkgs.mkShell (
+          shell
+          // {
+            packages = [
+              pkgs.rust-bin.nightly."2026-12-12".minimal
+              pkgs.cargo-fuzz
+            ]
+            ++ builtins.filter (package: package != toolchain) shell.packages;
+            YUNA_DEV_SHELL = null;
+            YUNA_FUZZ_SHELL = "1";
+          }
+        );
+
         # The parity script (`yuna-bench parity`, docs/ARCHITECTURE.md, ADR-0142): the default
         # shell and valgrind, whose callgrind counts a frame's instructions and whose DHAT counts
         # its allocations (ADR-0143). Kept out of the default shell, which every check fetches;

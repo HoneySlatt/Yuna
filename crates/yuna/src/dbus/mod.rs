@@ -8,6 +8,7 @@
 //! - `connection.rs`: a connection on a non-blocking Unix socket, SASL's EXTERNAL authentication,
 //!   `Hello`, then calls, replies, errors and signals both ways. Its owner watches its socket on
 //!   its event loop: nothing here waits or runs a thread.
+//! - `fuzzing.rs`: what the fuzz targets run (`fuzz/`), and the tests on the targets' seeds.
 //! - [`find_daemon`]: which `dbus-daemon` runs a bus: the one [`DAEMON_VARIABLE`] names, which
 //!   Yuna's package and its development shell set to nixpkgs' own, else the first on `PATH`.
 //!
@@ -20,6 +21,8 @@
 //! is read at a time ([`connection::READ_BUDGET`]). Yuna never sends or takes file descriptors.
 
 mod connection;
+#[cfg(any(test, fuzzing))]
+pub mod fuzzing;
 mod message;
 mod names;
 

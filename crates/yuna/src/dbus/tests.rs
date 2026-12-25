@@ -1212,3 +1212,22 @@ fn an_answer_to_the_authentication_past_its_bound_is_refused_whole_or_in_pieces(
         }
     }
 }
+
+/// Reads each seed of `target` as the weekly fuzzing reads it: what once broke it is among them.
+fn run_seeds(target: &str, run: fn(&[u8])) {
+    let seeds = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds");
+    let files: Vec<PathBuf> = std::fs::read_dir(seeds.join(target))
+        .expect("the target's seeds")
+        .map(|entry| entry.expect("a seed").path())
+        .collect();
+    assert!(!files.is_empty(), "{target} has no seed");
+    for file in files {
+        run(&std::fs::read(file).expect("a seed's bytes"));
+    }
+}
+
+#[test]
+fn the_fuzz_targets_seeds_break_nothing() {
+    run_seeds("dbus_message", fuzzing::message);
+    run_seeds("dbus_stream", fuzzing::stream);
+}

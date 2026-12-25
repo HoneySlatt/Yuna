@@ -692,9 +692,6 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   both serve accessibility alone, and a wake names its seat.
 - A Flatpak program's connection is its D-Bus proxy's, whose process is not the program's: its
   nodes would get no window. Kept: no agent runs a Flatpak program.
-- The D-Bus code has property tests on random and broken messages, no fuzz target yet
-  ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md),
-  item 22). Paid at Stage 2a, M2.14 (selections and text).
 
 ## Motion
 

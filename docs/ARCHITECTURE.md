@@ -1361,6 +1361,11 @@ To add a test:
   `opium.yml` Opium's window, each weekly and on a push that changes what its test builds or
   reads (`scripts/test_workflows.py` checks their filters), Opium built from its Nix package at a
   pinned revision, uncached ([ADR-0122](adr/0122-real-applications-in-ci-and-rest-checked-on-the-program.md)).
+- [`fuzz/`](../fuzz/Cargo.toml): the fuzz targets, a project of its own outside the workspace, so
+  that nothing it brings enters Yuna. Each target calls a function of the module it fuzzes, compiled
+  for it and for the tests, which run its seeds (`crates/yuna/src/dbus/fuzzing.rs`).
+  `scripts/fuzz.sh` runs them in the `fuzz` shell, on a pinned nightly toolchain, and `fuzz.yml`
+  weekly.
 - `deny.toml`: the dependency policy. `clippy.toml`: the rule that every event source goes
   through the rest auditor, and the refusal of `thread_local!`. `crates/map.toml`: the crate map.
 - The measuring examples, each documented in its file, their figures in

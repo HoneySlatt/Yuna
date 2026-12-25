@@ -98,6 +98,7 @@ nix develop -c cargo build -p yuna-process  # yuna-init, which `yuna mcp`'s prog
 nix develop -c cargo test --workspace     # the tests alone
 nix develop -c cargo test --locked -p yuna --test headless <name>   # the stories whose name holds <name>
 nix develop -c scripts/check.sh only wlcs   # WLCS's tests expected to pass, the module built first
+nix develop .#fuzz -c scripts/fuzz.sh     # the fuzz targets, a minute each, on a nightly toolchain
 nix develop -c cargo fmt --all            # formats, as the check's `format` step wants
 nix develop -c cargo run --release -p yuna-layout --example timing   # the layout's timings
 ```
@@ -392,6 +393,8 @@ changing `check.sh` or a check, and before a release; it takes about as long as 
 building in `target/test-check`.
 
 Every cargo command of the check passes `--locked`: `Cargo.lock` changes only on purpose.
+`fuzz/Cargo.lock` follows it: once Yuna's dependencies change,
+`cargo metadata --manifest-path fuzz/Cargo.toml --offline >/dev/null` updates it.
 
 A new crate goes in `crates/` and its `Cargo.toml` holds the two lines `[lints]` and `workspace = true`, so
 that the workspace's lints (the `// SAFETY:` comment, documentation) reach it; the check refuses it

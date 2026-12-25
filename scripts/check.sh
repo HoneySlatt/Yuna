@@ -46,11 +46,29 @@ check_rules() {
         echo "$named"
         return 1
     fi
+    # The fuzz targets, a project of their own (fuzz/Cargo.toml), read Yuna with the versions it
+    # ships, and bring what the owner accepted alone.
+    local other
+    other=$(LC_ALL=C comm -13 <(locked_versions Cargo.lock) <(locked_versions fuzz/Cargo.lock) |
+        grep -Ev '^(arbitrary|jobserver|libfuzzer-sys|yuna-fuzz) ' || true)
+    if [ -n "$other" ]; then
+        echo "fuzz/Cargo.lock holds what Cargo.lock does not:"
+        echo "$other"
+        echo "take Yuna's versions: cp Cargo.lock fuzz/ && cargo metadata --manifest-path fuzz/Cargo.toml"
+        return 1
+    fi
+}
+
+# Each package of a Cargo.lock, `name version`, sorted.
+locked_versions() {
+    awk -F'"' '/^name = /{name=$2} /^version = /{if (name) print name, $2; name=""}' "$1" |
+        LC_ALL=C sort
 }
 
 check_format() {
     step "Formatting"
     cargo fmt --all --check
+    cargo fmt --manifest-path fuzz/Cargo.toml --check
 }
 
 # Twice: the second with the parity script's canaries, code that only their feature compiles
@@ -117,6 +135,7 @@ check_rustdoc() {
 check_dependencies() {
     step "Dependencies: licences compatible with GPL-3.0-or-later, advisories, sources (deny.toml)"
     cargo deny --locked check
+    cargo deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check
 }
 
 check_links() {

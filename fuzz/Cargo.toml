@@ -1,0 +1,39 @@
+# Yuna's fuzz targets (ADR-0125): what programs and buses send, on a nightly toolchain, weekly in CI
+# (.github/workflows/fuzz.yml) and by hand:
+#
+#   nix develop .#fuzz -c scripts/fuzz.sh
+#
+# A project of its own, outside Yuna's workspace, with its own Cargo.lock: what libFuzzer brings
+# never enters Yuna nor its dependencies. Its Cargo.lock holds Yuna's versions of the rest, and
+# `scripts/check.sh only rules` says when it no longer does.
+[package]
+name = "yuna-fuzz"
+description = "Yuna's fuzz targets"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# LLVM's libFuzzer, which `cargo fuzz` drives. It brings `arbitrary` and `jobserver`.
+libfuzzer-sys = "0.4.13"
+yuna = { path = "../crates/yuna" }
+
+[workspace]
+
+[[bin]]
+name = "dbus_message"
+path = "targets/dbus_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbus_stream"
+path = "targets/dbus_stream.rs"
+test = false
+doc = false
+bench = false

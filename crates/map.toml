@@ -73,7 +73,9 @@ yuna-keeper = { level = 4 }
 yuna-portal = { level = 4 }
 # WLCS's C interface, and two calls of libwayland-client (ADR-0149).
 yuna-wlcs = { level = 4, unsafe-code = true }
-# The fuzz targets are of level 4, each listed here when it is made.
+# The fuzz targets, of level 4 (fuzz/, ADR-0125): a project of its own, outside the workspace, which
+# this file's checks do not see; `scripts/check.sh only rules` holds its libraries to Yuna's.
+yuna-fuzz = { level = 4 }
 
 # The outside libraries the map's crates depend on, by normal dependencies: either the one crate
 # that owns it, or the lowest level that may use it. A library not listed fails the check; a new

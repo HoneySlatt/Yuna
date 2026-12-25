@@ -1,0 +1,34 @@
+# Yuna's fuzz targets (fuzz/, ADR-0125): each reads random messages, made from its seeds, for ten
+# minutes. Weekly and on demand: what they find is no fault of the change just pushed. Actions are
+# pinned to commit SHAs, their release in a comment.
+name: Fuzz
+
+on:
+  # Every Tuesday at 06:37 UTC, apart from the other weekly runs. Off the hour, when GitHub delays
+  # scheduled runs.
+  schedule:
+    - cron: "37 6 * * 2"
+  workflow_dispatch:
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # No later step pushes: the token need not stay in the checkout's configuration.
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      # An input that breaks a target is printed in base64 at the end of the log.
+      - name: Fuzz
+        run: nix develop --no-update-lock-file .#fuzz --command scripts/fuzz.sh 600
