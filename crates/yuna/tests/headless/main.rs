@@ -76,6 +76,7 @@ mod x11_misbehaving;
 mod x11_pairing;
 mod x11_refused;
 mod x11_selections;
+mod x11_text;
 mod x11_windows;
 mod xdnd_client;
 mod xwayland;

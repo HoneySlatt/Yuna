@@ -588,9 +588,9 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   calls wait, or while its reservation would pass the 32 MiB reserved: the bounds are checked
   before Yuna knows who holds the selection, so that no program is asked for data in vain. Kept:
   the bounds are checked before any program is asked.
-- A `clipboard get` that the X11 bridge refuses, past its 8 transfers, or whose program closes
-  its pipe at once, answers empty data, as a paste would: nothing tells a refusal from an empty
-  copy. Paid at Stage 2a, M2.14 (selections and text): the X11 bridge moves with the selections.
+- A `clipboard get` of a Wayland program that closes its pipe at once answers empty data, as a
+  paste would: nothing tells a refusal from an empty copy. Kept: Wayland gives a source no way to
+  refuse.
 - Yuna's writes of an agent's text, and the transfers between X11 and Wayland, are bounded per
   seat, not per program: 8 at once, each ended after 5 s without progress. A Wayland client that
   starts 8 reads and never drains them holds every other program's paste of the agent's text, or
@@ -965,22 +965,16 @@ Yuna's code were not traced.
 - Between X11 and Wayland, the targets `MULTIPLE`, `SAVE_TARGETS` and `DELETE` are refused: an
   X11 clipboard manager cannot keep a Wayland selection after its source goes, and nothing asks
   several targets at once of Yuna yet. Kept: nothing asks them.
-- Text crosses as its bytes, never encoded again: `STRING`, Latin-1 by ICCCM, is served from
-  UTF-8 text as it is, an agent's text included, and an X11 reply is passed in whatever type and
-  format its owner gave. Paid at Stage 2a, M2.14 (selections and text): `STRING` served as UTF-8
-  garbles accents for a program that asks `STRING` alone.
-- MCP's `clipboard clear` of a selection an X11 program owns empties it on Wayland's side alone:
-  the X11 program keeps X11's selection, and the seat's other X11 programs still paste it. The
-  manager would have to take X11's selection and release it. A test pins it
-  (`an_x11_copy_is_read_through_the_bridge_and_cleared_on_waylands_side_alone`). Paid at Stage 2a,
-  M2.14 (selections and text).
+- X11's `COMPOUND_TEXT`, given for a text target, is read as Latin-1, as a title's is: the other
+  character sets it may switch to come out wrong. Kept: every program that writes them offers
+  `UTF8_STRING`, which Yuna reads first.
 - An X11 owner that lost its selection, then exits mid-transfer, ends its transfers only at the
   time limit, 5 s: XFixes tells of a client gone only while it owns the selection. Kept: XFixes
   tells no more.
-- The MIME types of Wayland selections are interned as atoms in Xwayland, which never frees one:
-  a client of the seat setting selections of ever new types grows Xwayland's table of atoms, 64 a
-  selection, until Xwayland ends. Paid at Stage 2a, M2.14 (selections and text): on the desktop
-  Xwayland lives a session, so the table needs a bound.
+- The bound on the MIME types made known to X11, 4,096 (`MAX_X11_MIME_ATOMS`), is the seat's, not
+  each program's: one that offers thousands of invented types keeps the others from offering X11 a
+  type it never saw, until Xwayland starts again. Paid at Stage 2a, M2.15 (the other protocols),
+  with per-client budgets.
 - An X11 requestor window the manager does not follow, given a Wayland selection through INCR,
   keeps the manager's `PropertyChange` mask for its life: its property changes wake the manager,
   which leaves them. Kept: the wakes are harmless.

@@ -766,14 +766,17 @@ through MCP. A client's devices, and a source's MIME types, are bounded (`MAX_DE
   ([`xwayland/selections.rs`](../crates/yuna/src/xwayland/selections.rs)) and never touches X11's
   data. X11 reads the seat's Wayland selections only while one of the seat's X11 windows has the
   keyboard. Transfers are bounded in time, size and number (`X11_TRANSFER_TIMEOUT`,
-  `MAX_X11_TRANSFER_BYTES`, `MAX_X11_TRANSFERS`); each failure ends its own transfer alone.
+  `MAX_X11_TRANSFER_BYTES`, `MAX_X11_TRANSFERS`); each failure ends its own transfer alone. X11's
+  `STRING` is Latin-1, converted both ways; a selection cleared on Wayland's side is lost in X11
+  too; and the MIME types made known to X11 are bounded (`MAX_X11_MIME_ATOMS`;
+  [ADR-0221](adr/0221-between-x11-and-wayland-text-in-its-encoding-a-clear-for-both-a-refusal-told-atoms-bounded.md)).
 - **An agent's clipboard**, MCP's `clipboard` tool
   ([ADR-0101](adr/0101-an-agents-clipboard-through-mcp.md),
   [ADR-0132](adr/0132-an-agents-clipboard-data-with-control-characters-in-base64.md)). `get`
   reads the selection as a client's paste would; the server watches the pipe on the loop and never
   waits. `set` makes text the seat's selection, held by Yuna, which writes it into each reader's
   pipe at the reader's pace (`MAX_CLIPBOARD_WRITES`, `CLIPBOARD_TIMEOUT`). `clear` empties the
-  selection; an X11 owner's stays its own in X11 ([debt](debt.md#xwayland)).
+  selection, whoever holds it. A read that the X11 bridge refuses fails the call.
 
 #### Drag and drop
 

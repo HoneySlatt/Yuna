@@ -34,6 +34,7 @@ mod writes;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
 use rustix::fs::{OFlags, fcntl_setfl};
 use rustix::pipe::{PipeFlags, pipe_with};
@@ -44,7 +45,7 @@ use yuna_types::SeatId;
 
 use crate::sent_actions::ActionNumber;
 use crate::state::State;
-use crate::xwayland::{MAX_MIME_TYPE_BYTES, MAX_MIME_TYPES, Selection};
+use crate::xwayland::{MAX_MIME_TYPE_BYTES, MAX_MIME_TYPES, Selection, TransferEnd, WaylandReader};
 
 pub(crate) use drag::{DragOffer, DragSource};
 use protocol::{ClientSource, Device};
@@ -137,9 +138,13 @@ pub(crate) enum SelectionRead {
     Empty,
     /// An agent's text, which Yuna holds whole.
     Held(Arc<[u8]>),
-    /// The read end of a pipe, non-blocking, that the selection's source writes into, then
-    /// closes.
-    Pipe(OwnedFd),
+    /// The read end of a pipe, non-blocking, that a client writes into, then closes: whether it
+    /// wrote all it had, Wayland has no way to say.
+    Client(OwnedFd),
+    /// The read end of a pipe, non-blocking, that an X11 owner's manager writes into, then
+    /// closes; and how the transfer ended, told before the pipe closes, unless the manager itself
+    /// ended.
+    X11(OwnedFd, Receiver<TransferEnd>),
 }
 
 impl SelectionOwner {
@@ -395,22 +400,30 @@ impl State {
 
     /// Empties `seat`'s `selection` for an agent, whoever owns it: a client's is cancelled, and
     /// X11 is told at the round's end, the manager releasing the X11 selection it holds for
-    /// Wayland. An X11 owner's stays its own in X11 (`docs/debt.md`).
+    /// Wayland; an X11 owner loses it in X11 too.
     pub(crate) fn clear_selection_for_agent(&mut self, seat: SeatId, selection: Selection) {
         self.note_answer(seat, selection, None);
         self.set_selection_on_wayland(seat, selection, None);
     }
 
     /// Wayland's side sets `seat`'s `selection`, a client or an agent, or clears it, or its
-    /// source is gone: X11 is told at the round's end.
+    /// source is gone: X11 is told at the round's end, and an X11 owner whose selection is
+    /// cleared loses it.
     fn set_selection_on_wayland(
         &mut self,
         seat: SeatId,
         selection: Selection,
         owner: Option<SelectionOwner>,
     ) {
+        let cleared = match self.selection_owner(seat, selection) {
+            Some(SelectionOwner::X11 { offer, .. }) if owner.is_none() => Some(*offer),
+            _ => None,
+        };
         if !self.replace_selection(seat, selection, owner) {
             return;
+        }
+        if let Some(offer) = cleared {
+            self.x11_disown_selection(offer);
         }
         if let Some(selections) = self.seat_selections(seat) {
             selections.selection_mut(selection).wayland_serial += 1;
@@ -491,8 +504,13 @@ impl State {
         let (read, write) = reader_pipe().ok_or_else(|| {
             crate::Error::Refused("no pipe can be made to read the selection".into())
         })?;
+        if let SelectionOwner::X11 { offer, .. } = owner {
+            let (reader, end) = WaylandReader::told(write);
+            self.x11_send_selection(offer, mime_type, reader);
+            return Ok(SelectionRead::X11(read, end));
+        }
         self.send_selection(seat, &owner, mime_type, write);
-        Ok(SelectionRead::Pipe(read))
+        Ok(SelectionRead::Client(read))
     }
 
     /// Reads `seat`'s `selection`, as Wayland's side set it, as `mime_type`, for X11: the read
@@ -531,7 +549,7 @@ impl State {
                 true
             }
             SelectionOwner::X11 { offer, .. } => {
-                self.x11_send_selection(*offer, mime_type, pipe);
+                self.x11_send_selection(*offer, mime_type, WaylandReader::of_client(pipe));
                 true
             }
             SelectionOwner::Agent(text) => self.write_agent_selection(seat, pipe, text.clone()),

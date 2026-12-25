@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use x11rb::protocol::xproto::Window;
 
-use crate::xwayland::bridge::Selection;
+use crate::xwayland::bridge::{Selection, WaylandReader};
 use crate::xwayland::drag_session::DragAction;
 use crate::xwayland::properties::{Properties, X11Rect};
 
@@ -283,13 +283,18 @@ pub(crate) enum Command {
         serial: u64,
         mime_types: Option<Vec<String>>,
     },
-    /// A Wayland client reads `selection`, offered by X11 owner `owner`, as `mime_type`, into
-    /// `pipe`. Its end is posted, [`ManagerEvent::TransferToWaylandEnded`].
+    /// Wayland's side emptied `selection`, offered by X11 owner `owner`: that owner loses it in
+    /// X11 too, if it still has it.
+    DisownSelection { selection: Selection, owner: u64 },
+    /// A Wayland client reads `selection`, offered by X11 owner `owner`, as `mime_type`, for
+    /// `reader`. Its end is posted, [`ManagerEvent::TransferToWaylandEnded`].
     SendToWayland {
         selection: Selection,
         owner: u64,
         mime_type: String,
-        pipe: OwnedFd,
+        /// In a box: the commands owed are bounded in bytes
+        /// (`owed.rs`), and none grows for the few that carry one.
+        reader: Box<WaylandReader>,
     },
     /// The read end of the pipe the Wayland source writes into for transfer `transfer` of
     /// [`ManagerEvent::ReadWayland`] or [`ManagerEvent::ReadWaylandDrag`]; none when the source
@@ -306,12 +311,13 @@ pub(crate) enum Command {
         accepted: bool,
         action: DragAction,
     },
-    /// A Wayland target reads X11 drag `drag` as `mime_type` into `pipe`. Its end is posted,
+    /// A Wayland target reads X11 drag `drag` as `mime_type`, for `reader`. Its end is posted,
     /// [`ManagerEvent::TransferToWaylandEnded`].
     SendX11Drag {
         drag: u64,
         mime_type: String,
-        pipe: OwnedFd,
+        /// In a box, as [`Command::SendToWayland`]'s.
+        reader: Box<WaylandReader>,
     },
     /// Ends X11 drag `drag` with `XdndFinished`: accepted and the action performed, or refused.
     FinishX11Drag {

@@ -34,7 +34,7 @@ use wayland_server::protocol::wl_data_device_manager::DndAction;
 use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_types::SeatId;
 
-use super::bridge::MAX_X11_TRANSFERS;
+use super::bridge::{MAX_X11_TRANSFERS, WaylandReader};
 use super::drag_session::{DragAction, DragKey, Effect, Pick, Pressed, SeatDrags};
 use super::manager::{Command, ManagerEvent};
 use crate::clock::Deadline;
@@ -713,7 +713,7 @@ impl State {
             Command::SendX11Drag {
                 drag,
                 mime_type,
-                pipe,
+                reader: Box::new(WaylandReader::of_client(pipe)),
             },
         );
     }

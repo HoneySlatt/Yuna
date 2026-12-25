@@ -128,7 +128,7 @@ pub(crate) fn open_wayland_window(seat: &mut X11Seat, wl: &mut SelectionClient) 
 }
 
 /// Gives the seat's keyboard to `window` and waits until it has it.
-fn focus(seat: &mut X11Seat, window: WindowId) {
+pub(crate) fn focus(seat: &mut X11Seat, window: WindowId) {
     let seat_id = seat.seat;
     seat.compositor
         .command(Caller::on_seat(seat_id), Command::FocusWindow(window))
@@ -139,7 +139,11 @@ fn focus(seat: &mut X11Seat, window: WindowId) {
 }
 
 /// Opens an X11 window, mapped and drawn, and waits until it has the seat's keyboard.
-fn open_x11_window(seat: &mut X11Seat, client: X11Client, title: &str) -> (X11Client, Window) {
+pub(crate) fn open_x11_window(
+    seat: &mut X11Seat,
+    client: X11Client,
+    title: &str,
+) -> (X11Client, Window) {
     let (client, window, described, _) =
         open_drawn(&mut seat.compositor, client, &WindowSpec::named(title));
     focus(seat, described.id);
@@ -368,17 +372,17 @@ pub(crate) fn paste_at(
 
 /// A Wayland paste in progress: the pipe given with `receive`, and what came through it.
 #[derive(Default)]
-struct WaylandPaste {
+pub(crate) struct WaylandPaste {
     pipe: Option<Pipe>,
-    data: Vec<u8>,
+    pub(crate) data: Vec<u8>,
     /// When the pipe ended: every writer closed it.
-    ended: Option<Instant>,
+    pub(crate) ended: Option<Instant>,
 }
 
 impl WaylandPaste {
     /// Reads `wl`'s events; once the last selection event of the kind `of` picks offers
     /// `mime_type`, asks for it; reads what came.
-    fn advance(
+    pub(crate) fn advance(
         &mut self,
         wl: &mut SelectionClient,
         mime_type: &str,
@@ -405,7 +409,7 @@ impl WaylandPaste {
 }
 
 /// What a clipboard event offers, an offer or nothing; none for another event.
-fn clipboard(event: &SelectionEvent) -> Option<Option<usize>> {
+pub(crate) fn clipboard(event: &SelectionEvent) -> Option<Option<usize>> {
     match *event {
         SelectionEvent::Clipboard(offer) => Some(offer),
         _ => None,
@@ -422,7 +426,7 @@ fn primary(event: &SelectionEvent) -> Option<Option<usize>> {
 
 /// The offer of `wl`'s last selection event of the kind `of` picks: none when it offered
 /// nothing, an older offer being replaced.
-fn last_offer(
+pub(crate) fn last_offer(
     wl: &SelectionClient,
     of: impl Fn(&SelectionEvent) -> Option<Option<usize>>,
 ) -> Option<usize> {
@@ -919,7 +923,10 @@ fn x11_reads_the_wayland_selection_only_while_an_x11_window_has_the_keyboard() {
 }
 
 /// Waits for the next request for `owner`'s selection, among the events that came and come.
-fn next_request(client: &mut X11Client, owner: Window) -> Result<SelectionRequestEvent, String> {
+pub(crate) fn next_request(
+    client: &mut X11Client,
+    owner: Window,
+) -> Result<SelectionRequestEvent, String> {
     match client.wait_for(
         "a selection request",
         |event| matches!(event, Event::SelectionRequest(request) if request.owner == owner),
@@ -1292,7 +1299,11 @@ pub(crate) fn owner_of(client: &X11Client, selection: Atom) -> Result<Window, St
 }
 
 /// Waits until `selection` is owned, or not, as `owned` says.
-fn owner_becomes(client: &X11Client, selection: Atom, owned: bool) -> Result<(), String> {
+pub(crate) fn owner_becomes(
+    client: &X11Client,
+    selection: Atom,
+    owned: bool,
+) -> Result<(), String> {
     let deadline = Instant::now() + PATIENCE;
     while (owner_of(client, selection)? != x11rb::NONE) != owned {
         if Instant::now() > deadline {

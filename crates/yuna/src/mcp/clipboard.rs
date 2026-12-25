@@ -3,7 +3,8 @@
 //!
 //! A `clipboard get` waits for the program that copied to write into a pipe, which each round
 //! reads as far as it goes, never waiting, and is answered once the program closes it, past its
-//! `max_bytes`, or at [`CLIPBOARD_TIMEOUT`] with what came. It counts among the calls that wait,
+//! `max_bytes`, or at [`CLIPBOARD_TIMEOUT`] with what came. An X11 program's selection that the
+//! bridge refuses, or ends short, fails the call, which an empty copy does not. It counts among the calls that wait,
 //! and reserves its answer's worst line, four times `max_bytes` with its list of types
 //! (`waits.rs`, `tools::clipboard_reservation`); what it holds while it reads, `max_bytes` and
 //! one more byte at most, is in a buffer that never grows past them. The selections themselves,
@@ -11,6 +12,7 @@
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
 use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
@@ -24,7 +26,7 @@ use super::tools::{self, ClipboardCall, ClipboardData, MAX_CLIPBOARD_TEXT_BYTES,
 use crate::CLIPBOARD_TIMEOUT;
 use crate::rest::{Source, Wake, insert_source};
 use crate::selection::SelectionRead;
-use crate::xwayland::Selection;
+use crate::xwayland::{Selection, TransferEnd};
 
 /// A `clipboard get` reading its selection from the program that copied it, until it is
 /// answered.
@@ -43,6 +45,8 @@ pub(super) struct ClipboardRead {
     max_bytes: usize,
     /// The read end of the pipe the program writes into, non-blocking.
     pipe: OwnedFd,
+    /// How the transfer of an X11 program's selection ended, told before its pipe closes.
+    x11_end: Option<Receiver<TransferEnd>>,
     /// What came, up to one byte past `max_bytes`, which tells that the program had more; its
     /// capacity never passes that byte (`append_within`).
     data: Vec<u8>,
@@ -55,8 +59,10 @@ pub(super) struct ClipboardRead {
 /// How a `clipboard get`'s read ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadEnd {
-    /// The program closed its pipe: the data came whole.
+    /// The pipe closed: the data came whole, as far as Wayland says for a client's.
     Closed,
+    /// The transfer of an X11 program's selection was refused, or ended short, for this reason.
+    Refused(&'static str),
     /// It wrote more than `max_bytes`.
     Truncated,
     /// Its time is up, with what came.
@@ -146,11 +152,12 @@ impl Server {
             Ok(reserved) => reserved,
             Err(refused) => return Some(refused),
         };
-        let pipe = match self
+        let (pipe, x11_end) = match self
             .compositor
             .read_selection(seat, selection, mime.clone())
         {
-            Ok(SelectionRead::Pipe(pipe)) => pipe,
+            Ok(SelectionRead::Client(pipe)) => (pipe, None),
+            Ok(SelectionRead::X11(pipe, end)) => (pipe, Some(end)),
             Ok(SelectionRead::Empty) => {
                 return Some(ToolResult::done(tools::clipboard_json(&[], None)));
             }
@@ -182,6 +189,7 @@ impl Server {
             mime,
             max_bytes,
             pipe,
+            x11_end,
             data: Vec::new(),
             source,
             timer,
@@ -253,7 +261,15 @@ impl Server {
             // One byte past max_bytes tells that the program had more.
             let room = (read.max_bytes + 1 - read.data.len()).min(buffer.len());
             match rustix::io::read(&read.pipe, &mut buffer[..room]) {
-                Ok(0) => return Some(ReadEnd::Closed),
+                Ok(0) => {
+                    let end = read.x11_end.as_ref().map_or(Ok(()), |end| {
+                        end.try_recv().unwrap_or(Err("its X11 manager ended"))
+                    });
+                    return Some(match end {
+                        Ok(()) => ReadEnd::Closed,
+                        Err(reason) => ReadEnd::Refused(reason),
+                    });
+                }
                 Ok(count) => {
                     append_within(&mut read.data, &buffer[..count], read.max_bytes + 1);
                     if read.data.len() > read.max_bytes {
@@ -274,6 +290,9 @@ impl Server {
         let result = match end {
             ReadEnd::Failed(error) => {
                 ToolResult::failed(format!("the selection could not be read: {error}"))
+            }
+            ReadEnd::Refused(reason) => {
+                ToolResult::failed(format!("the X11 selection could not be read: {reason}"))
             }
             ReadEnd::Closed | ReadEnd::Truncated | ReadEnd::TimedOut => {
                 let mut bytes = read.data;

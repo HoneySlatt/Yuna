@@ -227,11 +227,14 @@ impl Manager<'_> {
                 selection,
                 owner,
                 mime_type,
-                pipe,
+                reader,
             } => {
                 return self
                     .bridge
-                    .send_to_wayland(selection, owner, &mime_type, pipe);
+                    .send_to_wayland(selection, owner, &mime_type, *reader);
+            }
+            Command::DisownSelection { selection, owner } => {
+                self.bridge.disown(selection, owner)?;
             }
             Command::WaylandData { transfer, source } => {
                 return self.bridge.wayland_data(transfer, source);
@@ -245,11 +248,11 @@ impl Manager<'_> {
             Command::SendX11Drag {
                 drag,
                 mime_type,
-                pipe,
+                reader,
             } => {
                 return self
                     .xdnd
-                    .send_to_wayland(drag, &mime_type, pipe, &mut self.bridge);
+                    .send_to_wayland(drag, &mime_type, *reader, &mut self.bridge);
             }
             Command::FinishX11Drag {
                 drag,

@@ -13,19 +13,22 @@
 //! Yuna offers them as the seat's Wayland selection, held by itself. A Wayland client that reads
 //! it sends its pipe, which comes back as a command: the manager converts the selection to the
 //! target of that type onto a new window, child of its own, reads the property in pieces, or
-//! INCR's chunks as the owner appends them, and writes them into the pipe as it drains. An owner
-//! gone, its selection set to none, its window destroyed or its client gone, empties the Wayland
-//! selection; a client gone also ends the transfers it was serving.
+//! INCR's chunks as the owner appends them, and writes them into the pipe as it drains. The text
+//! an owner gives as `STRING` or `COMPOUND_TEXT` is Latin-1, and goes as UTF-8. An owner gone, its
+//! selection set to none, its window destroyed or its client gone, empties the Wayland selection; a
+//! client gone also ends the transfers it was serving.
 //!
 //! **Wayland to X11.** When a Wayland client of the seat sets a selection, Yuna's loop sends its
 //! MIME types; the manager takes the X11 selection for them, and answers each `SelectionRequest`:
 //! `TARGETS`, `TIMESTAMP`, and each data target ([`targets_of_offer`]) by asking Yuna's loop for
 //! the read end of a pipe the Wayland source writes into. What comes is set on the requestor's
 //! property whole, or, above the core protocol's maximum request, in INCR chunks, each once the
-//! requestor deleted the last. An unknown target, or a failure before the answer, is refused
+//! requestor deleted the last. `STRING` is Latin-1 by ICCCM, and the source's UTF-8 is made so
+//! (`latin1.rs`). An unknown target, or a failure before the answer, is refused
 //! with the property none, as is a request named with a time before Yuna took the selection
 //! (ICCCM 2.2), and a request for the manager's other selections, `WM_S0` and `_XSETTINGS_S0`,
-//! which serve no data. When the Wayland selection ends, the X11 selection is released.
+//! which serve no data. When the Wayland selection ends, the X11 selection is released. When
+//! Wayland's side empties a selection that an X11 client owns, that client loses it in X11 too.
 //!
 //! **Answers made up.** Any X11 client can send any window a `SelectionNotify`: an answer that
 //! names another selection or target than the conversion waiting on its window is left. One that
@@ -52,8 +55,9 @@
 //! the X11 target's requests, which `xdnd.rs` checks first. A drag's transfers that ended keep
 //! when they last moved, from which its time limits run.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::sync::mpsc::{Receiver, SyncSender as Teller, sync_channel};
 use std::time::Duration;
 
 use calloop::channel::SyncSender;
@@ -71,6 +75,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::wrapper::ConnectionExt as _;
 
+use super::latin1::{self, FromUtf8};
 use super::manager::{Atoms, Failure, GoOn, ManagerConnection, ManagerEvent, ManagerTime};
 
 /// How long a transfer of a selection between X11 and Wayland may go without progress, no byte
@@ -96,6 +101,9 @@ fn overdue(progress: Duration, now: Duration) -> bool {
 /// How many transfers run at once on a seat, each way: a paste asks for a type or two, a
 /// clipboard manager for a few more. One past them is refused.
 pub const MAX_X11_TRANSFERS: usize = 8;
+
+/// Why a transfer past [`MAX_X11_TRANSFERS`] is refused.
+pub(super) const TOO_MANY_TRANSFERS: &str = "too many transfers run";
 
 /// The most bytes one transfer carries: an uncompressed 8K image is 133 MB. Past it, the
 /// transfer ends. Its bytes go through in pieces, never held whole.
@@ -124,6 +132,13 @@ const CHANGE_PROPERTY_HEADER: usize = 24;
 /// longer than [`MAX_MIME_TYPE_BYTES`] is not kept: it is no MIME type, nor any target the
 /// bridge reads, and X11 allows 65,535 bytes, so that 4,096 of them would hold 256 MiB.
 const MAX_NAMES: usize = 4096;
+
+/// The most names of MIME types the manager has Xwayland make atoms of, for as long as it runs:
+/// Xwayland frees none before it ends, and a program may offer ever new types. They hold about
+/// 1 MiB there, and as much here, were they all of `MAX_MIME_TYPE_BYTES`; the programs of a
+/// session offer a few hundred types between them. Past them, a type is offered to X11 only when
+/// its atom is there already, as those of X11's own names of text always are.
+pub const MAX_X11_MIME_ATOMS: usize = 4096;
 
 /// How many atoms' names the manager asks at once: a name may be 65,535 bytes, which x11rb holds
 /// until the manager reads its answer, so that 16 answers hold 1 MiB at most where an owner's
@@ -178,9 +193,10 @@ fn is_mime_type(name: &str) -> bool {
 
 /// What an X11 owner's targets, with their names, offer Wayland: each MIME type with the target
 /// it is converted from. A target named as a MIME type is offered as it is; then `UTF8_STRING`
-/// is `text/plain;charset=utf-8`, and `STRING`, else `TEXT`, is `text/plain`, unless the owner
-/// named those types itself. The others, `TARGETS`, `TIMESTAMP`, `COMPOUND_TEXT` among them, have
-/// no MIME type.
+/// is `text/plain;charset=utf-8`, and `STRING` or `TEXT` is `text/plain`, unless the owner named
+/// those types itself. That `text/plain` is read from `UTF8_STRING` when the owner has it, as
+/// `STRING` lacks most characters, else from `STRING`, then `TEXT`. The others, `TARGETS`,
+/// `TIMESTAMP`, `COMPOUND_TEXT` among them, have no MIME type.
 pub(super) fn offer_of_targets(targets: &[(Atom, String)]) -> Vec<(String, Atom)> {
     let mut offer: Vec<(String, Atom)> = Vec::new();
     for (atom, name) in targets {
@@ -188,16 +204,19 @@ pub(super) fn offer_of_targets(targets: &[(Atom, String)]) -> Vec<(String, Atom)
             offer.push((name.clone(), *atom));
         }
     }
-    for (alias, mime_type) in [
-        ("UTF8_STRING", UTF8_TEXT),
-        ("STRING", PLAIN_TEXT),
-        ("TEXT", PLAIN_TEXT),
-    ] {
-        let target = targets.iter().find(|(_, name)| name == alias);
-        if let Some((atom, _)) = target
+    let named = |alias: &str| {
+        targets
+            .iter()
+            .find(|(_, name)| name == alias)
+            .map(|&(atom, _)| atom)
+    };
+    let utf8 = named("UTF8_STRING");
+    let plain = named("STRING").or(named("TEXT"));
+    for (mime_type, target) in [(UTF8_TEXT, utf8), (PLAIN_TEXT, plain.and(utf8.or(plain)))] {
+        if let Some(atom) = target
             && !offer.iter().any(|(offered, _)| offered == mime_type)
         {
-            offer.push((mime_type.to_owned(), *atom));
+            offer.push((mime_type.to_owned(), atom));
         }
     }
     offer
@@ -206,8 +225,8 @@ pub(super) fn offer_of_targets(targets: &[(Atom, String)]) -> Vec<(String, Atom)
 /// The targets X11 is offered for a Wayland selection's MIME types, by name, each with the MIME
 /// type it is read as: each MIME type under its own name; `UTF8_STRING` from
 /// `text/plain;charset=utf-8`, else `text/plain`; `STRING` and `TEXT` from `text/plain`, else
-/// `text/plain;charset=utf-8`. The bytes go as the source writes them: text is never encoded
-/// again. `TARGETS` and `TIMESTAMP` are the manager's own.
+/// `text/plain;charset=utf-8`. The bytes go as the source writes them, but for `STRING`'s, which
+/// become Latin-1. `TARGETS` and `TIMESTAMP` are the manager's own.
 pub(super) fn targets_of_offer(mime_types: &[String]) -> Vec<(String, String)> {
     let mut targets: Vec<(String, String)> = mime_types
         .iter()
@@ -253,10 +272,53 @@ struct Held {
 struct X11Owner {
     /// Its number among the owners the manager saw: a paste names the owner it was offered.
     number: u64,
+    /// When it took the selection, as XFixes reported: the time its release names, so that it
+    /// never releases a later owner's.
+    taken_at: Timestamp,
     /// What it offers, once its `TARGETS` are read: each MIME type with its target.
     offer: Option<Vec<(String, Atom)>>,
     /// The window its `TARGETS` are converted onto, and when they were asked, until they come.
     asking: Option<(Window, Duration)>,
+}
+
+/// A Wayland reader of X11's data: the pipe it reads, and, for a reader of Yuna's own, where it
+/// is told how the transfer ended ([`WaylandReader::told`]), which its pipe's end alone does not
+/// say. Dropped, it closes the pipe.
+#[derive(Debug)]
+pub(crate) struct WaylandReader {
+    pipe: OwnedFd,
+    told: Option<Teller<TransferEnd>>,
+}
+
+/// How a transfer to a Wayland reader ended: whole, or short, for this reason.
+pub(crate) type TransferEnd = Result<(), &'static str>;
+
+impl WaylandReader {
+    /// A client's reader: it sees its pipe end, as with any source.
+    pub(crate) fn of_client(pipe: OwnedFd) -> WaylandReader {
+        WaylandReader { pipe, told: None }
+    }
+
+    /// A reader of Yuna's own, told how the transfer ended before its pipe closes; told nothing
+    /// when the manager itself ends first.
+    pub(crate) fn told(pipe: OwnedFd) -> (WaylandReader, Receiver<TransferEnd>) {
+        let (told, end) = sync_channel(1);
+        (
+            WaylandReader {
+                pipe,
+                told: Some(told),
+            },
+            end,
+        )
+    }
+
+    /// Tells how the transfer ended, and closes the pipe.
+    pub(crate) fn end(self, end: TransferEnd) {
+        if let Some(told) = &self.told {
+            // Its reader may be gone, out of time: no one is left to tell.
+            let _ = told.try_send(end);
+        }
+    }
 }
 
 /// What a transfer to Wayland reads.
@@ -279,8 +341,8 @@ struct ToWayland {
     /// The time its conversion named, and how many times it was asked.
     time: Timestamp,
     asks: u8,
-    /// The reader's pipe, non-blocking.
-    pipe: OwnedFd,
+    /// Its reader, whose pipe is non-blocking.
+    reader: WaylandReader,
     stage: Fetch,
     /// What was read and not written yet, from `written` on.
     pending: Vec<u8>,
@@ -350,6 +412,8 @@ struct ToX11 {
     served: Served,
     /// The type of the property set: the target, `UTF8_STRING` for `TEXT`.
     type_: Atom,
+    /// What makes the source's UTF-8 Latin-1, for the target `STRING`.
+    latin1: Option<FromUtf8>,
     /// The read end of the source's pipe, non-blocking, once Yuna's loop gives it.
     source: Option<OwnedFd>,
     /// Whether the source closed its end: all its bytes are read.
@@ -377,7 +441,7 @@ enum Step<T> {
     /// It goes on: it waits for a pipe or for X11.
     Going(T),
     /// It ended whole.
-    Ended,
+    Ended(T),
     /// It ends short, for this reason.
     Failed(T, &'static str),
 }
@@ -411,6 +475,8 @@ pub(super) struct Bridge<'a> {
     /// The names of the atoms met in owners' targets; none for an atom X11 does not know, or
     /// whose name is longer than [`MAX_MIME_TYPE_BYTES`].
     names: HashMap<Atom, Option<String>>,
+    /// The names the manager asked Xwayland to make atoms of, [`MAX_X11_MIME_ATOMS`] at most.
+    made: HashSet<String>,
     /// When the transfers of the latest drags last moved, once they ended, each way, by drag:
     /// a drag's time limit runs from its last move, ended transfers included.
     drags_to_wayland_moved: Vec<(u64, Duration)>,
@@ -454,6 +520,7 @@ impl<'a> Bridge<'a> {
             next_transfer: 1,
             next_owner: 1,
             names: HashMap::new(),
+            made: HashSet::new(),
             drags_to_wayland_moved: Vec::new(),
             drags_to_x11_moved: Vec::new(),
         }
@@ -560,6 +627,19 @@ impl<'a> Bridge<'a> {
         Ok(())
     }
 
+    /// Wayland's side emptied `selection`, which X11 owner `owner` offered: that owner loses it in
+    /// X11 too, unless another took it since.
+    pub(super) fn disown(&mut self, selection: Selection, owner: u64) -> Result<(), Failure> {
+        let atom = self.atom_of(selection);
+        let held = self.held(selection);
+        if let Some(x11) = held.x11.as_ref().filter(|x11| x11.number == owner) {
+            let taken_at = x11.taken_at;
+            self.connection
+                .set_selection_owner(x11rb::NONE, atom, taken_at)?;
+        }
+        Ok(())
+    }
+
     /// XFixes says `selection`'s owner changed: Yuna's own taking, reported; or an X11 client's,
     /// whose targets are asked; or none. A change reported while one of Yuna's takings is not
     /// came before it, in X11's order: that taking ends it, and it is left.
@@ -625,6 +705,7 @@ impl<'a> Bridge<'a> {
         )?;
         self.held(selection).x11 = Some(X11Owner {
             number,
+            taken_at: changed.selection_timestamp,
             offer: None,
             asking: Some((window, self.time.now())),
         });
@@ -812,24 +893,25 @@ impl<'a> Bridge<'a> {
             .collect())
     }
 
-    /// The atoms of `targets`' names, asked at once, each with its MIME type.
+    /// The atoms of `targets`' names, asked at once, each with its MIME type: past
+    /// [`MAX_X11_MIME_ATOMS`] names made, only those X11 has already.
     pub(super) fn intern(
         &mut self,
         targets: &[(String, String)],
     ) -> Result<Vec<(Atom, String)>, Failure> {
-        let cookies = targets
-            .iter()
-            .map(|(name, mime_type)| {
-                Ok((
-                    name,
-                    mime_type,
-                    self.connection.intern_atom(false, name.as_bytes())?,
-                ))
-            })
-            .collect::<Result<Vec<_>, ConnectionError>>()?;
+        let mut cookies = Vec::with_capacity(targets.len());
+        for (name, mime_type) in targets {
+            let only_if_exists = !self.may_make(name);
+            let cookie = self
+                .connection
+                .intern_atom(only_if_exists, name.as_bytes())?;
+            cookies.push((name, mime_type, cookie));
+        }
         let mut interned: Vec<(Atom, String)> = Vec::with_capacity(cookies.len());
         for (name, mime_type, cookie) in cookies {
-            let Some(reply) = refused_is_none(cookie.reply())? else {
+            let Some(reply) =
+                refused_is_none(cookie.reply())?.filter(|reply| reply.atom != x11rb::NONE)
+            else {
                 continue;
             };
             if !interned.iter().any(|(atom, _)| *atom == reply.atom) {
@@ -842,15 +924,34 @@ impl<'a> Bridge<'a> {
         Ok(interned)
     }
 
-    /// A Wayland client reads `selection`, offered by X11 owner `owner`, as `mime_type`, into
-    /// `pipe`: converted onto a new window, or refused, the pipe closed, when that owner no
+    /// Whether Xwayland may make an atom of `name`: one it made for the manager already, or one
+    /// more within [`MAX_X11_MIME_ATOMS`].
+    fn may_make(&mut self, name: &str) -> bool {
+        if self.made.contains(name) {
+            return true;
+        }
+        if self.made.len() >= MAX_X11_MIME_ATOMS {
+            return false;
+        }
+        self.made.insert(name.to_owned());
+        if self.made.len() == MAX_X11_MIME_ATOMS {
+            tracing::warn!(
+                bound = MAX_X11_MIME_ATOMS,
+                "Wayland's programs offered this many MIME types to X11: it is offered no new one"
+            );
+        }
+        true
+    }
+
+    /// A Wayland client reads `selection`, offered by X11 owner `owner`, as `mime_type`, for
+    /// `reader`: converted onto a new window, or refused, its pipe closed, when that owner no
     /// longer holds it, its offer lacks the type, or [`MAX_X11_TRANSFERS`] run.
     pub(super) fn send_to_wayland(
         &mut self,
         selection: Selection,
         owner: u64,
         mime_type: &str,
-        pipe: OwnedFd,
+        reader: WaylandReader,
     ) -> Result<GoOn, Failure> {
         let target = self
             .held(selection)
@@ -862,25 +963,25 @@ impl<'a> Bridge<'a> {
             .map(|&(_, target)| target);
         let from = ReadFrom::Selection { selection, owner };
         let atom = self.atom_of(selection);
-        self.start_to_wayland(from, atom, target, x11rb::CURRENT_TIME, pipe)
+        self.start_to_wayland(from, atom, target, x11rb::CURRENT_TIME, reader)
     }
 
     /// A Wayland target reads X11 drag `drag`, its `XdndSelection`, as `target`, the target of
-    /// one of its MIME types, none when it offers no such type, into `pipe`: converted with the
+    /// one of its MIME types, none when it offers no such type, for `reader`: converted with the
     /// drag's `time`, as XDND asks, or refused as [`Bridge::send_to_wayland`] refuses.
     pub(super) fn send_drag_to_wayland(
         &mut self,
         drag: u64,
         target: Option<Atom>,
         time: Timestamp,
-        pipe: OwnedFd,
+        reader: WaylandReader,
     ) -> Result<GoOn, Failure> {
         let atom = self.atoms.XdndSelection;
-        self.start_to_wayland(ReadFrom::Drag(drag), atom, target, time, pipe)
+        self.start_to_wayland(ReadFrom::Drag(drag), atom, target, time, reader)
     }
 
     /// Starts a transfer to Wayland: `selection` converted to `target` at `time` onto a new
-    /// window, its answer written into `pipe`. Refused, the pipe closed, without a target, with
+    /// window, its answer written for `reader`. Refused, its pipe closed, without a target, with
     /// a pipe that cannot be made non-blocking, or when [`MAX_X11_TRANSFERS`] run. Its end, a
     /// refusal included, is posted.
     fn start_to_wayland(
@@ -889,20 +990,23 @@ impl<'a> Bridge<'a> {
         selection: Atom,
         target: Option<Atom>,
         time: Timestamp,
-        pipe: OwnedFd,
+        reader: WaylandReader,
     ) -> Result<GoOn, Failure> {
-        let non_blocking =
-            fcntl_getfl(&pipe).and_then(|flags| fcntl_setfl(&pipe, flags | OFlags::NONBLOCK));
-        let refusal = match (target, non_blocking) {
-            (None, _) => Some("its owner or type is gone"),
-            (_, Err(_)) => Some("its pipe cannot be made non-blocking"),
-            _ if self.to_wayland.len() >= MAX_X11_TRANSFERS => Some("too many transfers run"),
-            _ => None,
+        let non_blocking = fcntl_getfl(&reader.pipe)
+            .and_then(|flags| fcntl_setfl(&reader.pipe, flags | OFlags::NONBLOCK));
+        let startable = match (target, non_blocking) {
+            (None, _) => Err("its owner or type is gone"),
+            (_, Err(_)) => Err("its pipe cannot be made non-blocking"),
+            _ if self.to_wayland.len() >= MAX_X11_TRANSFERS => Err(TOO_MANY_TRANSFERS),
+            (Some(target), Ok(())) => Ok(target),
         };
-        let Some(target) = target.filter(|_| refusal.is_none()) else {
-            tracing::debug!(reason = refusal, "X11's data is not sent to Wayland");
-            drop(pipe);
-            return Ok(self.post(ManagerEvent::TransferToWaylandEnded));
+        let target = match startable {
+            Ok(target) => target,
+            Err(reason) => {
+                tracing::debug!(reason, "X11's data is not sent to Wayland");
+                reader.end(Err(reason));
+                return Ok(self.post(ManagerEvent::TransferToWaylandEnded));
+            }
         };
         let window = self.transfer_window()?;
         self.connection.convert_selection(
@@ -920,7 +1024,7 @@ impl<'a> Bridge<'a> {
                 target,
                 time,
                 asks: 1,
-                pipe,
+                reader,
                 stage: Fetch::Converting,
                 pending: Vec::new(),
                 written: 0,
@@ -943,14 +1047,13 @@ impl<'a> Bridge<'a> {
                 self.to_wayland.insert(window, transfer);
                 Ok(true)
             }
-            Step::Ended => {
+            Step::Ended(transfer) => {
                 self.ended_to_wayland(from, self.time.now());
-                self.closed_to_wayland(window, None)
+                self.closed_to_wayland(window, transfer.reader, Ok(()))
             }
-            // Dropped, the transfer closes its pipe.
             Step::Failed(transfer, reason) => {
                 self.ended_to_wayland(from, transfer.progress);
-                self.closed_to_wayland(window, Some(reason))
+                self.closed_to_wayland(window, transfer.reader, Err(reason))
             }
         }
     }
@@ -972,7 +1075,10 @@ impl<'a> Bridge<'a> {
         let property = self.atoms._YUNA_SELECTION;
         loop {
             while transfer.written < transfer.pending.len() {
-                match rustix::io::write(&transfer.pipe, &transfer.pending[transfer.written..]) {
+                match rustix::io::write(
+                    &transfer.reader.pipe,
+                    &transfer.pending[transfer.written..],
+                ) {
                     Ok(written) => {
                         transfer.written += written;
                         transfer.progress = self.time.now();
@@ -989,7 +1095,7 @@ impl<'a> Bridge<'a> {
                 Fetch::Converting | Fetch::AwaitingChunk { arrived: false } => {
                     return Ok(Step::Going(transfer));
                 }
-                Fetch::Done => return Ok(Step::Ended),
+                Fetch::Done => return Ok(Step::Ended(transfer)),
                 Fetch::AwaitingChunk { arrived: true } => (0, true),
                 Fetch::Reading { offset, incr } => (offset, incr),
             };
@@ -1045,30 +1151,50 @@ impl<'a> Bridge<'a> {
                     Fetch::Done
                 }
             };
-            transfer.pending = piece.value;
+            transfer.pending = if self.is_latin1(transfer.target, piece.type_) {
+                latin1::to_utf8(piece.value)
+            } else {
+                piece.value
+            };
         }
     }
 
-    /// Ends transfer `window` to Wayland, taken from the transfers already: its window goes,
-    /// its pipe closes, and Yuna's loop counts it ended.
-    fn closed_to_wayland(&mut self, window: Window, failed: Option<&str>) -> Result<GoOn, Failure> {
-        if let Some(reason) = failed {
+    /// Whether an owner's answer of type `type_` to a conversion to `target` is text in Latin-1:
+    /// `STRING`, and `COMPOUND_TEXT` read as a title's is (`properties.rs`), right but for the
+    /// other character sets it may switch to. Only X11's own names of text are judged so: a
+    /// target named as a MIME type is what that type says.
+    fn is_latin1(&self, target: Atom, type_: Atom) -> bool {
+        let string = Atom::from(AtomEnum::STRING);
+        (target == string || target == self.atoms.TEXT)
+            && (type_ == string || type_ == self.atoms.COMPOUND_TEXT)
+    }
+
+    /// Ends transfer `window` to Wayland, taken from the transfers already: its window goes, its
+    /// `reader` is told its `end`, and its pipe closes, and Yuna's loop counts it ended.
+    fn closed_to_wayland(
+        &mut self,
+        window: Window,
+        reader: WaylandReader,
+        end: TransferEnd,
+    ) -> Result<GoOn, Failure> {
+        if let Err(reason) = end {
             tracing::debug!(
                 reason,
                 "a transfer of an X11 selection to Wayland ends short"
             );
         }
+        reader.end(end);
         self.connection.destroy_window(window)?;
         Ok(self.post(ManagerEvent::TransferToWaylandEnded))
     }
 
     /// Ends transfer `window` to Wayland short, for `reason`.
-    fn end_to_wayland(&mut self, window: Window, reason: &str) -> Result<GoOn, Failure> {
+    fn end_to_wayland(&mut self, window: Window, reason: &'static str) -> Result<GoOn, Failure> {
         let Some(transfer) = self.to_wayland.remove(&window) else {
             return Ok(true);
         };
         self.ended_to_wayland(transfer.from, transfer.progress);
-        self.closed_to_wayland(window, Some(reason))
+        self.closed_to_wayland(window, transfer.reader, Err(reason))
     }
 
     /// An X11 client asks for one of the seat's selections that Yuna holds: served
@@ -1170,12 +1296,14 @@ impl<'a> Bridge<'a> {
         } else {
             request.target
         };
+        let latin1 = (type_ == Atom::from(AtomEnum::STRING)).then(FromUtf8::default);
         self.to_x11.insert(
             transfer,
             ToX11 {
                 request,
                 served,
                 type_,
+                latin1,
                 source: None,
                 ended: false,
                 buffer: Vec::new(),
@@ -1256,7 +1384,7 @@ impl<'a> Bridge<'a> {
                 self.to_x11.insert(transfer, sending);
                 Ok(true)
             }
-            Step::Ended => {
+            Step::Ended(_) => {
                 self.moved_to_x11(served, self.time.now());
                 Ok(true)
             }
@@ -1285,12 +1413,20 @@ impl<'a> Bridge<'a> {
             {
                 let room = self.chunk + 1 - sending.buffer.len();
                 sending.buffer.reserve_exact(room);
+                let held = sending.buffer.len();
                 match rustix::io::read(source, spare_capacity(&mut sending.buffer)) {
                     Ok(0) => {
+                        if let Some(latin1) = &mut sending.latin1 {
+                            latin1.finish(&mut sending.buffer);
+                        }
                         sending.ended = true;
                         moved = true;
                     }
                     Ok(read) => {
+                        if let Some(latin1) = &mut sending.latin1 {
+                            let came = sending.buffer.split_off(held);
+                            latin1.push(&came, &mut sending.buffer);
+                        }
                         sending.total += read as u64;
                         sending.progress = self.time.now();
                         moved = true;
@@ -1336,7 +1472,7 @@ impl<'a> Bridge<'a> {
                         &sending.buffer,
                     )?;
                     self.notify(&request, request.property)?;
-                    return Ok(Step::Ended);
+                    return Ok(Step::Ended(sending));
                 }
                 Answer::Incr { deleted: true }
                     if sending.buffer.len() >= self.chunk
@@ -1363,7 +1499,7 @@ impl<'a> Bridge<'a> {
                         sending.type_,
                         &[],
                     )?;
-                    return Ok(Step::Ended);
+                    return Ok(Step::Ended(sending));
                 }
                 Answer::Collecting | Answer::Incr { .. } if !moved => {
                     return Ok(Step::Going(sending));
@@ -1481,7 +1617,7 @@ impl<'a> Bridge<'a> {
             .to_wayland
             .values()
             .filter(|transfer| transfer.written < transfer.pending.len())
-            .map(|transfer| (transfer.pipe.as_fd(), PollFlags::OUT));
+            .map(|transfer| (transfer.reader.pipe.as_fd(), PollFlags::OUT));
         let reads = self.to_x11.values().filter_map(|sending| {
             let source = sending.source.as_ref()?;
             let room = !sending.ended && sending.buffer.len() <= self.chunk;
@@ -1663,9 +1799,14 @@ mod tests {
                 ("text/html".to_owned(), 7),
                 ("image/png".to_owned(), 8),
                 (UTF8_TEXT.to_owned(), 3),
-                // STRING before TEXT, whatever the owner's order.
-                (PLAIN_TEXT.to_owned(), 6),
+                // Plain text is read from UTF8_STRING too: STRING lacks most characters.
+                (PLAIN_TEXT.to_owned(), 3),
             ]
+        );
+        // STRING before TEXT, whatever the owner's order.
+        assert_eq!(
+            offer_of_targets(&named(&[(5, "TEXT"), (6, "STRING")])),
+            [(PLAIN_TEXT.to_owned(), 6)]
         );
     }
 
@@ -1674,7 +1815,7 @@ mod tests {
         let targets = named(&[(3, "UTF8_STRING"), (9, UTF8_TEXT), (5, "TEXT")]);
         assert_eq!(
             offer_of_targets(&targets),
-            [(UTF8_TEXT.to_owned(), 9), (PLAIN_TEXT.to_owned(), 5)]
+            [(UTF8_TEXT.to_owned(), 9), (PLAIN_TEXT.to_owned(), 3)]
         );
     }
 

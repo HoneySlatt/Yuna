@@ -121,7 +121,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0098](0098-on-llvmpipe-dmabufs-offered-for-no-device-and-checked-as-llvmpipe-maps-them.md) | On llvmpipe, dmabufs offered for no device and checked as llvmpipe maps them | Superseded by 0123 |
 | [0099](0099-a-workspace-switch-keeps-each-workspace-on-its-row.md) | A workspace switch keeps each workspace on its row | Superseded by 0109 |
 | [0100](0100-the-budgets-of-yuna-mcp-at-their-conditions.md) | The budgets of `yuna mcp`, at their conditions | Accepted; supersedes 0097 |
-| [0101](0101-an-agents-clipboard-through-mcp.md) | An agent's clipboard through MCP | Accepted; superseded in part by 0132 |
+| [0101](0101-an-agents-clipboard-through-mcp.md) | An agent's clipboard through MCP | Accepted; superseded in part by 0132 and 0221 |
 | [0102](0102-drag-and-drop-between-x11-and-wayland-a-drag-session-beside-smithays-grabs.md) | Drag and drop between X11 and Wayland: a drag session beside Smithay's grabs | Accepted |
 | [0103](0103-crates-updates-wait-three-days.md) | Crates' updates wait three days | Accepted |
 | [0104](0104-stage-1s-exit-opium-in-aeriths-place-and-its-exceptions-written.md) | Stage 1's exit: Opium in Aerith's place, and its exceptions written | Accepted; superseded in part by 0122; amends 0025 |
@@ -240,6 +240,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md) | A group faded or rounded: one picture, an image only where its layers overlap | Accepted; supersedes in part 0188, 0199, 0206 and 0213 |
 | [0219](0219-who-sets-a-selection-the-keyboard-or-a-later-action.md) | Who sets a selection: the client with the keyboard, or one answering a later action | Accepted |
 | [0220](0220-sensitive-protocols-hidden-from-sandboxed-programs-data-control-on-every-seat.md) | Sensitive protocols are hidden from sandboxed programs; data control is on every seat | Accepted |
+| [0221](0221-between-x11-and-wayland-text-in-its-encoding-a-clear-for-both-a-refusal-told-atoms-bounded.md) | Between X11 and Wayland: text in its encoding, a clear for both sides, a refusal told, atoms bounded | Accepted; supersedes in part 0101 |
 | [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md) | `yuna mcp`: a small front that starts a Yuna for each seat | Accepted; supersedes in part 0117, 0120 and 0184 |
 | [0223](0223-the-seats-rules-a-pure-crate-and-one-input-chain.md) | The seat's rules: a pure crate, and one input chain | Accepted; supersedes in part 0136 and 0159 |
 | [0224](0224-keyboards-that-share-a-keymap-share-a-state-compiled-on-the-state-thread.md) | Keyboards that share a keymap share a state, compiled on the state thread | Accepted |

@@ -20,14 +20,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
+use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, PropMode, Window};
+use x11rb::wrapper::ConnectionExt as _;
 use yuna::mcp::{
     DEFAULT_CLIPBOARD_BYTES, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES, MAX_PROMISED,
     MAX_TEXT_REPLY, MAX_WAITING_CALLS,
 };
 use yuna::{
-    CLIPBOARD_TIMEOUT, ClockMode, Compositor, Config, MAX_CLIPBOARD_WRITES, X11Display,
-    XwaylandConfig,
+    CLIPBOARD_TIMEOUT, ClockMode, Compositor, Config, MAX_CLIPBOARD_WRITES, MAX_X11_TRANSFERS,
+    X11Display, XwaylandConfig,
 };
 use yuna_ipc::{Caller, Command};
 use yuna_types::SeatId;
@@ -35,7 +36,9 @@ use yuna_types::SeatId;
 use crate::mcp::{Mcp, modern};
 use crate::selection_client::{Pipe, SelectionClient, SelectionEvent};
 use crate::x11_client::{PATIENCE, WindowSpec, X11Client, connect};
-use crate::x11_selections::{Pasted, atoms_of, paste, serve, take_selection};
+use crate::x11_selections::{
+    Pasted, atoms_of, next_request, notify, owner_becomes, paste, serve, take_selection,
+};
 use crate::x11_windows::{Folder, open_drawn, pump};
 
 const TEXT: &str = "text/plain;charset=utf-8";
@@ -951,10 +954,10 @@ fn paste_once_owned(
 }
 
 /// An X11 program copies text: `get` reads it through Yuna's X11 manager, as a Wayland paste
-/// does, offered as UTF-8 text alone. `clear` then empties it on Wayland's side alone: the X11
-/// program still owns X11's clipboard, as `docs/debt.md` says.
+/// does, offered as UTF-8 text alone. `clear` then empties it on both sides: no one owns X11's
+/// clipboard any more, so that no X11 program pastes what was cleared.
 #[test]
-fn an_x11_copy_is_read_through_the_bridge_and_cleared_on_waylands_side_alone() {
+fn an_x11_copy_is_read_through_the_bridge_and_cleared_in_x11_too() {
     let mut x = X11Mcp::new("clip-x11-copy");
     let seat = x.seat;
     let mut client = x.client();
@@ -981,7 +984,7 @@ fn an_x11_copy_is_read_through_the_bridge_and_cleared_on_waylands_side_alone() {
         thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(got["json"], text_read(&[TEXT], TEXT, text));
-    let (client, owner) = owner
+    let (client, _) = owner
         .join()
         .expect("the X11 owner ends")
         .expect("it served its copy");
@@ -996,11 +999,75 @@ fn an_x11_copy_is_read_through_the_bridge_and_cleared_on_waylands_side_alone() {
             .call("clipboard", json!({"action": "get", "seat": seat}))["json"],
         empty()
     );
-    let (_client, still) = x.step(client, |client| {
+    let (_client, ()) = x.step(client, |client| {
         let clipboard = atoms_of(client).CLIPBOARD;
-        owner_of(client, clipboard)
+        owner_becomes(client, clipboard, false)
     });
-    assert_eq!(still, owner, "the X11 program keeps X11's clipboard");
+}
+
+/// An X11 program copies, then answers no request but the first: `get`, whose data it refuses,
+/// fails and says so, as an empty copy does not; then, nine at once, the ninth fails at once,
+/// past the transfers that run at once.
+#[test]
+fn a_read_that_the_x11_bridge_or_its_owner_refuses_fails_the_call() {
+    let mut x = X11Mcp::new("clip-x11-refused");
+    let seat = x.seat;
+    let client = x.client();
+    let (client, owner) = x.step(client, |client| {
+        let atoms = atoms_of(client);
+        let owner = take_selection(client, atoms.CLIPBOARD)?;
+        let targets = next_request(client, owner)?;
+        client
+            .connection
+            .change_property32(
+                PropMode::REPLACE,
+                targets.requestor,
+                targets.property,
+                AtomEnum::ATOM,
+                &[atoms.TARGETS, atoms.UTF8_STRING],
+            )
+            .map_err(|error| error.to_string())?;
+        notify(client, &targets, targets.property)?;
+        Ok(owner)
+    });
+    let deadline = Instant::now() + PATIENCE;
+    // A type it does not offer fails the call before any program is asked, once the copy came.
+    let other = json!({"action": "get", "seat": seat, "mime": "image/png"});
+    while x.mcp.call("clipboard", other.clone())["isError"] == json!(false) {
+        assert!(Instant::now() < deadline, "the X11 copy never comes");
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    let get = json!({"action": "get", "seat": seat});
+    let asked = send_clipboard(&mut x.mcp, get.clone());
+    let (_client, ()) = x.step(client, move |client| {
+        let request = next_request(client, owner)?;
+        notify(client, &request, x11rb::NONE)
+    });
+    let refused = answer_to(&mut x.mcp, asked);
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    let said = refused["content"][0]["text"].as_str().expect("a text");
+    assert!(said.contains("its owner refused it"), "{said}");
+
+    let asked: Vec<u64> = (0..=MAX_X11_TRANSFERS)
+        .map(|_| send_clipboard(&mut x.mcp, get.clone()))
+        .collect();
+    let ninth = answer_to(&mut x.mcp, asked[MAX_X11_TRANSFERS]);
+    assert_eq!(ninth["isError"], json!(true), "{ninth}");
+    let said = ninth["content"][0]["text"].as_str().expect("a text");
+    assert!(said.contains("too many transfers run"), "{said}");
+}
+
+/// Runs the server until the answer to request `id` comes, for [`PATIENCE`] at most; its result.
+fn answer_to(mcp: &mut Mcp, id: u64) -> Value {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(reply) = mcp.replies().into_iter().find(|r| r["id"] == json!(id)) {
+            return reply["result"].clone();
+        }
+        assert!(Instant::now() < deadline, "no answer to request {id}");
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// The agent sets text while an X11 window has the seat's keyboard: an X11 program pastes it

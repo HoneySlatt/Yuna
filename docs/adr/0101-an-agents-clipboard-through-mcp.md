@@ -1,6 +1,8 @@
 # 0101. An agent's clipboard through MCP
 
 - Status: Accepted; superseded in part by [0132](0132-an-agents-clipboard-data-with-control-characters-in-base64.md) (how `clipboard get` gives its data)
+  and by [0221](0221-between-x11-and-wayland-text-in-its-encoding-a-clear-for-both-a-refusal-told-atoms-bounded.md) (what
+  `clipboard clear` empties, and a refused `clipboard get`)
 - Date: 2026-11-18
 
 ## Context

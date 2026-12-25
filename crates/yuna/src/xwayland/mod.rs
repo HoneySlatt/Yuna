@@ -49,6 +49,7 @@ mod bridge;
 mod display;
 mod drag_session;
 mod drags;
+mod latin1;
 mod manager;
 mod menus;
 mod properties;
@@ -82,8 +83,12 @@ use crate::rest::{Source, Wake, insert_source};
 use crate::state::State;
 use crate::tasks::{Task, TaskThread};
 pub use answers::{X11_PING_TIMEOUT, X11_SYNC_TIMEOUT};
-pub(crate) use bridge::{MAX_MIME_TYPE_BYTES, MAX_MIME_TYPES, Selection};
-pub use bridge::{MAX_X11_TRANSFER_BYTES, MAX_X11_TRANSFERS, X11_TRANSFER_TIMEOUT};
+pub(crate) use bridge::{
+    MAX_MIME_TYPE_BYTES, MAX_MIME_TYPES, Selection, TransferEnd, WaylandReader,
+};
+pub use bridge::{
+    MAX_X11_MIME_ATOMS, MAX_X11_TRANSFER_BYTES, MAX_X11_TRANSFERS, X11_TRANSFER_TIMEOUT,
+};
 use display::Display;
 pub use display::{MAX_DISPLAYS, remove_displays_after_panic};
 pub(crate) use drags::{WaylandDragSource, X11DragSource};

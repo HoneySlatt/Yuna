@@ -10,11 +10,9 @@
 //! manager. It counts the transfers to Wayland it passed on, so that a client's reads past
 //! [`MAX_X11_TRANSFERS`] are refused here, never queued.
 
-use std::os::fd::OwnedFd;
-
 use yuna_types::SeatId;
 
-use super::bridge::{MAX_X11_TRANSFERS, Selection};
+use super::bridge::{MAX_X11_TRANSFERS, Selection, TOO_MANY_TRANSFERS, WaylandReader};
 use super::manager::{Command, ManagerEvent};
 use crate::selection::{SelectionOwner, X11Offer};
 use crate::state::State;
@@ -124,12 +122,30 @@ impl State {
         }
     }
 
+    /// Wayland's side emptied a selection Yuna held for an X11 owner: its manager is told, so
+    /// that the owner loses it in X11 too, and no X11 program pastes what was cleared.
+    pub(crate) fn x11_disown_selection(&mut self, offer: X11Offer) {
+        self.x11.send(
+            offer.server,
+            Command::DisownSelection {
+                selection: offer.selection,
+                owner: offer.owner,
+            },
+        );
+    }
+
     /// A Wayland client, or an agent through MCP's `clipboard get`, reads a selection Yuna holds
-    /// for an X11 owner, as `mime_type`, into `pipe`: the pipe goes to the owner's manager,
-    /// unless its Xwayland is gone or
-    /// [`MAX_X11_TRANSFERS`] run already; then it closes, and the reader sees it end.
-    pub(crate) fn x11_send_selection(&mut self, offer: X11Offer, mime_type: String, pipe: OwnedFd) {
+    /// for an X11 owner, as `mime_type`: `reader` goes to the owner's manager, unless its
+    /// Xwayland is gone or [`MAX_X11_TRANSFERS`] run already; then it is told so, and its pipe
+    /// closes.
+    pub(crate) fn x11_send_selection(
+        &mut self,
+        offer: X11Offer,
+        mime_type: String,
+        reader: WaylandReader,
+    ) {
         let Some(record) = self.x11.servers.get_mut(&offer.server) else {
+            reader.end(Err("its Xwayland is gone"));
             return;
         };
         if record.transfers_to_wayland >= MAX_X11_TRANSFERS {
@@ -137,6 +153,7 @@ impl State {
                 seat = record.seat.0,
                 "a Wayland client's read of an X11 selection is refused: too many transfers run"
             );
+            reader.end(Err(TOO_MANY_TRANSFERS));
             return;
         }
         record.transfers_to_wayland += 1;
@@ -146,7 +163,7 @@ impl State {
                 selection: offer.selection,
                 owner: offer.owner,
                 mime_type,
-                pipe,
+                reader: Box::new(reader),
             },
         );
     }

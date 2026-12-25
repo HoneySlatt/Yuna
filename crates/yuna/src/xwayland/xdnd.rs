@@ -61,7 +61,8 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::bridge::{
-    Bridge, Served, X11_TRANSFER_TIMEOUT, offer_of_targets, refused_is_none, targets_of_offer,
+    Bridge, Served, WaylandReader, X11_TRANSFER_TIMEOUT, offer_of_targets, refused_is_none,
+    targets_of_offer,
 };
 use super::drag_session::DragAction;
 use super::manager::{Atoms, Failure, GoOn, ManagerConnection, ManagerEvent, ManagerTime};
@@ -770,13 +771,13 @@ impl<'a> Xdnd<'a> {
             .map(|of| of.time)
     }
 
-    /// A Wayland target reads X11 drag `drag` as `mime_type` into `pipe`: `XdndSelection`
+    /// A Wayland target reads X11 drag `drag` as `mime_type`, for `reader`: `XdndSelection`
     /// converted with the drag's latest time, through the bridge.
     pub(super) fn send_to_wayland(
         &mut self,
         drag: u64,
         mime_type: &str,
-        pipe: std::os::fd::OwnedFd,
+        reader: WaylandReader,
         bridge: &mut Bridge<'_>,
     ) -> Result<GoOn, Failure> {
         let (target, time) = match self.x11_drag(drag) {
@@ -789,7 +790,7 @@ impl<'a> Xdnd<'a> {
             ),
             None => (None, x11rb::CURRENT_TIME),
         };
-        bridge.send_drag_to_wayland(drag, target, time, pipe)
+        bridge.send_drag_to_wayland(drag, target, time, reader)
     }
 
     /// Yuna ends X11 drag `drag` with `XdndFinished`: for a move accepted, once the source
