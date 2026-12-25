@@ -150,7 +150,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0127](0127-motions-budget-no-frame-lost-to-motion.md) | Motion's budget: no frame lost to motion, judged against a still baseline | Accepted; supersedes 0056; supersedes in part 0077; superseded in part by 0144 |
 | [0128](0128-hdr-virtual-outputs-and-when-colour-is-chosen.md) | HDR virtual outputs, and when Yuna's colour pipeline is chosen | Accepted; supersedes 0048; superseded in part by 0134 |
 | [0129](0129-configuration-in-kdl-its-includes-and-variants.md) | Configuration in KDL, its includes and variants | Accepted; supersedes 0008 and 0057; supersedes in part 0064 |
-| [0130](0130-oled-care-chosen-at-stage-5s-design.md) | OLED care chosen at Stage 5's design, from a survey | Accepted; supersedes in part 0062 |
+| [0130](0130-oled-care-chosen-at-stage-5s-design.md) | OLED care chosen at Stage 5's design, from a survey | Superseded by 0214; supersedes in part 0062 |
 | [0131](0131-bounds-on-what-a-client-or-an-agent-may-ask.md) | Bounds on what a client or an agent may ask | Accepted; supersedes 0028 and 0070; superseded in part by 0164 and 0183 |
 | [0132](0132-an-agents-clipboard-data-with-control-characters-in-base64.md) | An agent's clipboard: data with control characters in base64 | Accepted; supersedes in part 0101 |
 | [0133](0133-yunas-scene-retained-its-damage-found-at-each-latch.md) | Yuna's scene: retained, changed by batches, its damage found at each latch | Accepted; superseded in part by 0198 |
@@ -232,3 +232,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0209](0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md) | The budgets of a frame and memory on the new high tier, a game measured with the GPU kept awake | Accepted; supersedes 0077 |
 | [0212](0212-one-repository-for-yuna-a-part-for-each-role-a-repository-for-what-lives-without-it.md) | One repository for Yuna, a part for each role; a repository for what lives without it | Accepted |
 | [0213](0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md) | Colours joined as applications author them, computed in light, the panel once at the end | Accepted; supersedes 0134; supersedes in part 0206 |
+| [0214](0214-yuna-never-alters-the-picture-to-protect-a-panel.md) | Yuna never alters the picture to protect a panel | Accepted; supersedes 0130 |

@@ -190,6 +190,7 @@ audit.
 | The Vulkan renderer's tools | `ash` ([ADR-0203](adr/0203-the-vulkan-binding-ash.md)); shaders in GLSL, compiled by glslang ([ADR-0204](adr/0204-the-shaders-in-glsl-compiled-by-glslang.md)) |
 | Priority against a game | Agents at normal priority; no privilege by default; on AMD the DRM master's override, turned on at 2b on a measure; the KMS thread at a high nice ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)) |
 | A client that stops reading | 1 MiB of buffer; its pointer motion merged while congested; never ended by motion ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)) |
+| OLED | The picture never altered to protect a panel; idle dims and turns the screen off ([ADR-0214](adr/0214-yuna-never-alters-the-picture-to-protect-a-panel.md)) |
 | Planes | Yuna's own allocator at Stage 4; direct scanout of a fullscreen surface and the cursor plane at 2b ([ADR-0137](adr/0137-planes-yunas-own-allocator-scanout-and-the-cursor-plane-at-2b.md)) |
 | Rust 1.100 | No custom allocator, no allocation a frame in Yuna's own code as the target; `bool::toggle`, `DropGuard` where it fits, `!` in new code ([ADR-0140](adr/0140-rust-1-100s-features-what-yuna-takes.md)) |
 
@@ -363,9 +364,6 @@ latency and frames at least as good as gamescope's.
   fullscreen HDR content, a setting ([ADR-0064](adr/0064-what-the-best-desktops-taught-yuna.md)).
 - The night light, captures and screen sharing correct under HDR; films at an exact multiple of
   their rate, and told apart in the fullscreen state; no sleep while a video plays.
-- OLED care: luminance read from the panel, static elements protected from burn-in. Its means
-  are chosen at Stage 5's design, from a survey of what panels, other systems and studies of
-  burn-in do; a wear map of each output is one candidate ([ADR-0062](adr/0062-the-compositors-comfort-and-look.md)).
 
 **Exit.** The owner's films and HDR games show correctly, measured against KWin on the same content.
 

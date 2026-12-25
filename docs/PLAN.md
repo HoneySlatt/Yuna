@@ -28,7 +28,7 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories
   (ADR-0212); colour
   ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md));
-  games before the image. To put to the owner: OLED care against fidelity, X11 windows that place
+  games before the image; no OLED care (ADR-0214). To put to the owner: X11 windows that place
   themselves, captures, VR, accessibility, remote desktop.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.

@@ -1,6 +1,6 @@
 # 0130. OLED care chosen at Stage 5's design, from a survey
 
-- Status: Accepted; supersedes in part [0062](0062-the-compositors-comfort-and-look.md) (point 8,
+- Status: Superseded by [0214](0214-yuna-never-alters-the-picture-to-protect-a-panel.md); supersedes in part [0062](0062-the-compositors-comfort-and-look.md) (point 8,
   OLED care)
 - Date: 2026-11-18
 
