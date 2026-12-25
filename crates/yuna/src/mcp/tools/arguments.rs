@@ -477,8 +477,12 @@ pub fn first_text_type(mime_types: &[String]) -> Option<String> {
 
 /// `clock`'s arguments. `seat` names whose clock, for the front, which holds a Yuna for each
 /// seat; a server's own seats share its one clock.
+///
+/// Read through [`ClockArguments`], not by its tag as the other tools' are: serde copies a tagged
+/// enum's fields before it reads them, and an agent that steps a manual clock calls this at every
+/// frame.
 #[derive(Debug, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(try_from = "ClockArguments")]
 pub enum ClockCall {
     Now {
         seat: Option<u64>,
@@ -488,6 +492,43 @@ pub enum ClockCall {
         by_ns: Option<u64>,
         by_ms: Option<f64>,
     },
+}
+
+/// `clock`'s arguments, whatever its action.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClockArguments {
+    action: ClockAction,
+    seat: Option<u64>,
+    by_ns: Option<u64>,
+    by_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ClockAction {
+    Now,
+    Advance,
+}
+
+impl TryFrom<ClockArguments> for ClockCall {
+    type Error = &'static str;
+
+    fn try_from(arguments: ClockArguments) -> Result<ClockCall, &'static str> {
+        let ClockArguments {
+            action,
+            seat,
+            by_ns,
+            by_ms,
+        } = arguments;
+        match action {
+            ClockAction::Now if by_ns.is_some() || by_ms.is_some() => {
+                Err("`by_ns` and `by_ms` are for `advance` alone")
+            }
+            ClockAction::Now => Ok(ClockCall::Now { seat }),
+            ClockAction::Advance => Ok(ClockCall::Advance { seat, by_ns, by_ms }),
+        }
+    }
 }
 
 impl ClockCall {

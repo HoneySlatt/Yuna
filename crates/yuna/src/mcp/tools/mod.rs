@@ -294,6 +294,29 @@ mod tests {
         ));
     }
 
+    /// `clock` is read through one struct for its two actions: each still takes its own fields
+    /// alone, and an unknown field, action or type is refused.
+    #[test]
+    fn clock_refuses_what_its_action_does_not_take() {
+        let read = |value: Value| arguments::<ClockCall>(args(value));
+        assert!(matches!(
+            read(json!({"action": "now", "seat": 3})),
+            Ok(ClockCall::Now { seat: Some(3) })
+        ));
+        for refused in [
+            json!({"action": "now", "by_ns": 1}),
+            json!({"action": "now", "by_ms": 1.0}),
+            json!({"action": "stop"}),
+            json!({"action": "advance", "by": 1}),
+            json!({"action": "advance", "by_ns": -1}),
+            json!({"action": "advance", "seat": "3"}),
+            json!({"by_ns": 1}),
+            json!({}),
+        ] {
+            assert!(read(refused.clone()).is_err(), "{refused} was read");
+        }
+    }
+
     #[test]
     fn configure_reads_every_value_of_a_mode_and_needs_its_output() {
         let call: Result<OutputsCall, _> = arguments(args(json!({

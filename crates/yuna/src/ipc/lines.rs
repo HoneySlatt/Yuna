@@ -104,13 +104,16 @@ impl OutputQueue {
     /// Queues `line` as it is: JSON in compact form, written by serde_json, which holds no raw
     /// newline.
     pub fn push_line(&mut self, line: impl AsRef<[u8]>) {
-        self.push_joined(&[line.as_ref()]);
+        let line = line.as_ref();
+        // Room for the newline too, reserved with the line: pushed after it, it would double a
+        // buffer that the line alone filled, 5 MB more for a capture's line in an empty queue.
+        self.bytes.reserve(line.len() + 1);
+        self.bytes.extend_from_slice(line);
+        self.bytes.push(b'\n');
     }
 
     /// Queues the line that `parts` make, one after the other, as [`OutputQueue::push_line`] does.
     pub fn push_joined(&mut self, parts: &[&[u8]]) {
-        // Room for the newline too, reserved with the line: pushed after it, it would double a
-        // buffer that the line alone filled, 5 MB more for a capture's line in an empty queue.
         let length: usize = parts.iter().map(|part| part.len()).sum();
         self.bytes.reserve(length + 1);
         for part in parts {

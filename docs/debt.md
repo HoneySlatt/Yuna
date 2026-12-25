@@ -862,6 +862,12 @@ Yuna's code were not traced.
   runner seen, past the job's 40-minute timeout. How to keep a move's push inside it is put to the
   owner before the first move. Paid before the baseline's first move: M2.2 made none; the next
   foreseen is M2.9 (Vulkan the default).
+- Yuna's own instructions a frame are close to parity's limit, 0.6 % over the baseline: on
+  2026-12-25, `partial`, `scaled`, `full` and `many` were 0.49 to 0.55 % over it, `idle` 0.27 %.
+  M2.8e took most of it. A milestone that adds about 100 instructions to a frame, or to an MCP call
+  that a frame waits for, fails the `parity` job; a figure called worse also has the job build and
+  run the push before, which passed its 40-minute timeout. Paid by the next milestone that touches
+  the frame's path, by making it cheaper, never by a looser limit.
 - The parity script's timed tier has no control for a frame's CPU time (`spin-draw` moves it 3 %
   against 4 % in `partial`), the GPU tier's memory or the soak; inside `agent-headless` the other
   programs' GPU load cannot be read, so a timed case on the GPU is void unless asked by hand. Paid
