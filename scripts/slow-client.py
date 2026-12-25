@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Shows a program that keeps a GPU busy tens of milliseconds an image beside a light one, and says
-how long Yuna's frames took: a client's late drawing should hold none (ADR-0211). An agent runs it by
-hand; no test and no CI does, since it opens the GPUs' render nodes (never a display):
+how long Yuna's frames took: a client's late drawing should hold none (ADR-0211), nor a frame hold
+Yuna's event loop (ADR-0226). An agent runs it by hand; no test and no CI does, since it opens the
+GPUs' render nodes (never a display):
 
     nix develop -c scripts/slow-client.py [loops]
 
 For each GPU Yuna draws on and each the slow program draws on, with each renderer: the time of
-Yuna's frames, how many times Yuna woke for a client's fence, and how many images the slow program
-showed. `loops` is the work of each of its pixels (3000 by default).
+Yuna's frames, how long one held Yuna's event loop, how many times Yuna woke for a client's fence,
+and how many images the slow program showed. `loops` is the work of each of its pixels (3000 by
+default).
 
 It exits with 1 if Yuna waited for no fence: the run then proves nothing. The times are to be read,
 not checked: on one GPU, Yuna's drawing also waits its turn behind the program's, and whatever else
@@ -59,10 +61,11 @@ def mpvs_name(node, variables):
     return found[1]
 
 
-def frame_times(log):
-    """The time each frame took to draw, in milliseconds, in order of length."""
+def frame_times(log, field):
+    """What each frame's record says under `field`, in milliseconds, in order of length."""
     plain = re.sub(r"\x1b\[[0-9;]*m", "", log)
-    return sorted(int(took) / 1000 for took in re.findall(r"frame drawn.*?took_us=(\d+)", plain))
+    found = re.findall(rf"frame drawn.*?\b{field}=(\d+)", plain)
+    return sorted(int(microseconds) / 1000 for microseconds in found)
 
 
 def show(program, renderer, node, clients_node, loops):
@@ -107,12 +110,14 @@ def show(program, renderer, node, clients_node, loops):
         for one in started:
             number = one["program"]["id"]
             yuna.tool("spawn", action="stop", seat=yuna.seat, program=number, force=True)
-        times = frame_times(yuna.stop())
+        log = yuna.stop()
+        times = frame_times(log, "took_us")
         at = lambda part: times[int((len(times) - 1) * part)]
         fences = woke.get("client_fence", 0)
         print(
             f"{renderer} on {node}, the slow program on {clients_node}: {len(times)} frames, "
             f"median {at(0.5):.1f} ms, 99 % under {at(0.99):.1f}, longest {times[-1]:.1f}; "
+            f"the event loop held {frame_times(log, 'on_the_loop_us')[-1]:.1f} at most by one; "
             f"woken for {fences} fences; {trace.count('.commit()')} commits of the slow program",
             flush=True,
         )
