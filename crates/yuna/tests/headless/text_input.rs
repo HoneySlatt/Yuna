@@ -316,3 +316,54 @@ fn a_key_name_holding_a_nul_is_refused() {
     assert!(compositor.key(a, "a\0", true).is_err());
     assert!(compositor.tap_keys(a, "ctrl+\0").is_err());
 }
+
+/// A text field made once its client has the keyboard is entered at once, that one alone, and
+/// takes text when enabled.
+#[test]
+fn a_field_made_after_the_keyboard_came_is_entered_at_once() {
+    let (mut compositor, a, mut client) = focused_field();
+    client.add_text_field();
+    client.roundtrip(&mut compositor);
+    assert!(
+        matches!(
+            client.state.text_events.as_slice(),
+            [TextEvent::Enter(_), TextEvent::Enter(_)]
+        ),
+        "{:?}",
+        client.state.text_events
+    );
+    client.enable_text_field(true);
+    client.roundtrip(&mut compositor);
+    assert!(compositor.text_field_enabled(a));
+    compositor.type_text(a, "é").expect("typed");
+    client.roundtrip(&mut compositor);
+    assert_eq!(client.state.received, "é");
+}
+
+/// While a field is enabled, another's `enable` is left, as the protocol asks: it takes no text
+/// until the first is disabled and it is enabled again.
+#[test]
+fn one_field_is_enabled_at_a_time() {
+    let (mut compositor, a, mut client) = focused_field();
+    client.enable_text_field(true);
+    client.add_text_field();
+    client.enable_text_field(true);
+    // The second is not the one enabled: disabling it leaves the first so.
+    client.enable_text_field(false);
+    client.roundtrip(&mut compositor);
+    assert!(compositor.text_field_enabled(a));
+}
+
+/// A client's fields past 32 on a seat are inert, never entered, and the client goes on.
+#[test]
+fn a_clients_fields_are_bounded() {
+    let (mut compositor, a, mut client) = focused_field();
+    for _ in 0..100 {
+        client.add_text_field();
+    }
+    client.roundtrip(&mut compositor);
+    assert_eq!(client.state.text_events.len(), 32);
+    client.enable_text_field(true);
+    client.roundtrip(&mut compositor);
+    assert!(!compositor.text_field_enabled(a), "the last is inert");
+}

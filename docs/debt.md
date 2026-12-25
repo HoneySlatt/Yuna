@@ -283,18 +283,9 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 
 ## Text input
 
-- Smithay `8fd9fe0` sends `enter` to a text field made after its surface took the keyboard only
-  when an input method program runs, not when the compositor is the input method
-  (`zwp_text_input_manager_v3.get_text_input`): a client that makes its text field late is
-  entered at its surface's next keyboard focus. winit makes it at start.
-- Smithay `8fd9fe0` drops what an enabled text field tells of itself, its surrounding text, its
-  cursor's rectangle and the content type it changes later, when no input method program runs.
-  The content type it is enabled with reaches `TextInputActivation::activated`, which Yuna
-  ignores: an agent reads none of them.
-- Smithay `8fd9fe0` keeps every text field a client makes, unbounded, in its seat's list, and
-  walks the list at each `commit` and each object destroyed: a client that makes n fields and
-  leaves costs about n² steps on the main thread (`text_input_handle.rs`). Not measured; Yuna's
-  own text-input at Stage 2a, M2.14 (selections and text), is bounded as ADR-0131 bounds the like.
+- What an enabled text field tells of itself, its surrounding text, its cursor's rectangle and its
+  content type, is read off the wire and left: nothing in Yuna reads them. The input method of
+  Stage 2c will.
 - The owner's seat has no input method: a real one, `input-method-v2`, comes at Stage 2c.
 
 ## Keyboard layouts

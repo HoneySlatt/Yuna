@@ -935,7 +935,7 @@ impl State {
     }
 
     /// Gives `seat`'s keyboard to the toplevel surface `window`, or to the topmost popup of a
-    /// grab on it, and the seat's selections with it: the selections first, for
+    /// grab on it, and the seat's selections and text fields with it: the selections first, for
     /// `wl_data_device` asks that a client be told the selection just before its keyboard
     /// `enter`. A window of another seat's client is never given it. Every change of a keyboard
     /// focus goes through here.
@@ -947,7 +947,9 @@ impl State {
         };
         if keyboard.current_focus() != focus {
             self.give_selections_to(seat, focus.as_ref());
+            self.leave_text_fields(seat);
             keyboard.set_focus(self, focus.clone(), SERIAL_COUNTER.next_serial());
+            self.enter_text_fields(seat, focus.clone());
             // X11 has its own input focus, which its manager sets.
             self.focus_x11(seat, focus.as_ref());
         }

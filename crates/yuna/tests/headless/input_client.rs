@@ -344,6 +344,19 @@ impl InputClient {
         self.state.text_commits += 1;
     }
 
+    /// Makes another text field, which its calls name from now on; the events of the first count
+    /// with it.
+    pub fn add_text_field(&mut self) {
+        let seat = self.state.seats[0].0.clone();
+        let manager = self.state.text_inputs.as_ref();
+        self.state.text_input = Some(manager.expect("zwp_text_input_manager_v3").get_text_input(
+            &seat,
+            &self.queue.handle(),
+            (),
+        ));
+        self.state.text_commits = 0;
+    }
+
     /// Starts a drag from `origin` of a new source offering `text/plain` for a copy, naming
     /// `serial`; returns the source's index.
     pub fn start_drag(&mut self, origin: &wl_surface::WlSurface, serial: u32) -> usize {

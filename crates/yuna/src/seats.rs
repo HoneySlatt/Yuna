@@ -148,7 +148,8 @@ impl SeatData {
     }
 
     /// An agent's seat: its `wl_seat` global, named `agent-<id>`, a keyboard of
-    /// [`AGENT_KEYBOARD_LAYOUT`], a pointer, and Yuna as its input method (`text_input.rs`).
+    /// [`AGENT_KEYBOARD_LAYOUT`], and a pointer. Yuna is its input method
+    /// ([`State::act_as_input_method`]).
     pub(crate) fn agent(
         id: SeatId,
         seat_state: &mut SeatState<State>,
@@ -170,7 +171,6 @@ impl SeatData {
             )
             .map_err(|e| Error::Keyboard(e.to_string()))?;
         let pointer = seat.add_pointer();
-        crate::text_input::act_as_input_method(&seat);
         let mut data = SeatData::new(id, seat, keyboard, Some(pointer));
         data.keymap = Some(keymap);
         Ok(data)
@@ -302,6 +302,7 @@ impl State {
             .map_err(|e| Error::Layout(refusal(e).to_string()))?;
         self.next_seat_id += 1;
         self.seats.push(data);
+        self.act_as_input_method(id);
         self.rest.add_seat(id);
         tracing::info!(seat = id.0, "seat added");
         Ok(id)
@@ -611,6 +612,7 @@ impl State {
         };
         // While Yuna still knows the seat.
         self.forget_seat_selections(id);
+        self.forget_seat_text_fields(id);
         let mut removed = self.seats.remove(index);
         if let Some(global) = removed.seat.global() {
             self.display_handle.disable_global::<State>(global.clone());

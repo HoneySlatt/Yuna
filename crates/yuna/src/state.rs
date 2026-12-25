@@ -34,7 +34,6 @@ use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shell::xdg::dialog::XdgDialogState;
 use smithay::wayland::shell::xdg::{XDG_POPUP_ROLE, XdgShellState};
 use smithay::wayland::shm::{ShmHandler, ShmState};
-use smithay::wayland::text_input::TextInputManagerState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities;
@@ -179,8 +178,8 @@ pub(crate) struct State {
     _xdg_dialog_state: XdgDialogState,
     /// `ext-image-copy-capture-v1` and its sessions (`screencopy.rs`).
     pub screencopy: ScreencopyState,
-    /// `text-input-v3` (`text_input.rs`).
-    _text_input_state: TextInputManagerState,
+    /// The clients' text fields (`text_input.rs`).
+    pub text_fields: crate::text_input::TextFields,
     /// The virtual keyboard and pointer of agents' seats (`virtual_input.rs`).
     pub(crate) virtual_input: crate::virtual_input::VirtualInputState,
     /// The captures waiting for their output's refresh (`capture.rs`).
@@ -315,7 +314,10 @@ impl State {
                 crate::wlr_screencopy::manager_global(dh);
                 ScreencopyState::new(dh)
             },
-            _text_input_state: crate::text_input::text_input_global(dh),
+            text_fields: {
+                crate::text_input::manager_global(dh);
+                crate::text_input::TextFields::default()
+            },
             virtual_input: crate::virtual_input::VirtualInputState::new(dh),
             pending_captures: Vec::new(),
             failed_client_copies: FailedCopies::default(),

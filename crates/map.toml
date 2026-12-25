@@ -200,7 +200,6 @@ files = [
     "crates/yuna/src/seats.rs",
     "crates/yuna/src/shell.rs",
     "crates/yuna/src/state.rs",
-    "crates/yuna/src/text_input.rs",
     "crates/yuna/src/virtual_input.rs",
     "crates/yuna/src/waits.rs",
     "crates/yuna/src/wlr_screencopy.rs",
