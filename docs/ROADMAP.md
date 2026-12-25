@@ -148,7 +148,7 @@ audit.
 | Topic | Decision |
 |---|---|
 | What Yuna is | One compositor, two modes ([ADR-0001](adr/0001-what-yuna-is.md)) |
-| Order | Headless first ([ADR-0002](adr/0002-the-headless-mode-first.md)); a parallel project, uwui first ([ADR-0115](adr/0115-priorities-uwui-first-the-owners-activity-measures-that-check-their-load.md)) |
+| Order | Headless first ([ADR-0002](adr/0002-the-headless-mode-first.md)); a parallel project, uwui first ([ADR-0115](adr/0115-priorities-uwui-first-the-owners-activity-measures-that-check-their-load.md)); games before the image, HDR included, confirmed by the owner on 2026-12-25 |
 | Scope | The compositor alone, a shell on top ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) |
 | Layouts | Scrolling columns, dwindle, floating, special workspaces ([ADR-0005](adr/0005-the-layouts.md)) |
 | Machines | Linux; AMD, Intel and NVIDIA GPUs, the last two said unverified until they run ([ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md)) |
