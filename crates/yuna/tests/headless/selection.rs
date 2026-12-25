@@ -582,7 +582,7 @@ fn a_selection_that_does_not_change_is_not_told_again() {
     settle_and_rest(&mut compositor);
 }
 
-/// A source keeps 256 MIME types, and 64 KiB of their names, at most: the first ones, the rest
+/// A source keeps 256 MIME types, and 16 KiB of their names, at most: the first ones, the rest
 /// left out, so that one program's copy never fills another's buffer. Both programs go on.
 #[test]
 fn the_mime_types_of_a_source_are_bounded() {
@@ -598,16 +598,16 @@ fn the_mime_types_of_a_source_are_bounded() {
     client.roundtrip(&mut compositor);
     assert_eq!(client.state.offers[0].mime_types, names[..256]);
 
-    // 3,000 bytes each: 21 hold in 64 KiB.
+    // 3,000 bytes each: 5 hold in 16 KiB.
     let long: Vec<String> = (0..30).map(|n| format!("{n:03000}")).collect();
     let long: Vec<&str> = long.iter().map(String::as_str).collect();
     client.set_clipboard(&long, serial);
     client.roundtrip(&mut compositor);
-    assert_eq!(client.state.offers[1].mime_types, long[..21]);
+    assert_eq!(client.state.offers[1].mime_types, long[..5]);
     settle_and_rest(&mut compositor);
 }
 
-/// A client's devices past 32 on a seat are inert: a copy tells 32 of them, however many it
+/// A client's devices past 8 on a seat are inert: a copy tells 8 of them, however many it
 /// makes, and the client goes on.
 #[test]
 fn a_clients_devices_are_bounded() {
@@ -619,8 +619,8 @@ fn a_clients_devices_are_bounded() {
     let before = client.state.events.len();
     client.set_clipboard(&[TEXT], client.enter_serial());
     client.roundtrip(&mut compositor);
-    // One of the 32 is its primary selection's.
-    assert_eq!(client.state.events.len() - before, 31);
+    // One of the 8 is its primary selection's.
+    assert_eq!(client.state.events.len() - before, 7);
     settle_and_rest(&mut compositor);
 }
 
@@ -830,4 +830,108 @@ fn a_data_control_copy_is_not_undone_by_an_older_click() {
     assert!(two.copy(BEHIND, click));
     manager.roundtrip(&mut two.compositor);
     assert!(!manager.source(own).cancelled);
+}
+
+/// A source another replaced is not the clipboard again: its client was told so. Were it let, a
+/// request of a few bytes would have Yuna send all its types to the others, each time.
+#[test]
+fn a_source_replaced_is_not_set_again() {
+    let mut two = TwoWindows::open();
+    let click = two.click(FRONT);
+    let replaced = two.clients[FRONT].set_clipboard(&[TEXT], click);
+    assert!(!two.copy(FRONT, click));
+    two.roundtrip();
+    assert!(two.clients[FRONT].source(replaced).cancelled);
+    let told = two.told(FRONT);
+    two.clients[FRONT].set_clipboard_source(replaced, click);
+    two.roundtrip();
+    assert_eq!(two.told(FRONT), told);
+}
+
+/// A client that copies many times at once, as many types as it may, ends neither the client with
+/// the keyboard, which has as many devices as it may, nor a clipboard manager: each is told the
+/// first copy and the last.
+#[test]
+fn copies_made_at_once_end_no_other_client() {
+    const COPIES: usize = 9;
+    let types: Vec<String> = (0..64).map(|n| format!("{n:0255}")).collect();
+    let types: Vec<&str> = types.iter().map(String::as_str).collect();
+    let mut two = TwoWindows::open();
+    let click = two.click(BEHIND);
+    two.click(FRONT);
+    settle(&mut two.compositor);
+    two.clients[FRONT].add_data_devices(6);
+    let mut manager = SelectionClient::connect_data_control_to(&mut two.compositor, two.seat);
+    two.roundtrip();
+    let (told, managed) = (two.told(FRONT), manager.state.events.len());
+    for _ in 0..COPIES {
+        two.clients[BEHIND].set_clipboard(&types, click);
+    }
+    two.roundtrip();
+    manager.roundtrip(&mut two.compositor);
+    assert_eq!(two.told(FRONT) - told, 2 * 7, "by each of its 7 devices");
+    assert_eq!(manager.state.events.len() - managed, 2);
+    let sources = &two.clients[BEHIND].state.sources;
+    assert_eq!(sources.iter().filter(|s| s.cancelled).count(), COPIES - 1);
+}
+
+/// The client with the keyboard copies without naming an action: its copy counts as answering the
+/// seat's last, and one left behind does not undo it in answer to its older click.
+#[test]
+fn a_copy_that_names_no_action_answers_the_seats_last() {
+    let mut two = TwoWindows::open();
+    let behind = two.click(BEHIND);
+    two.click(FRONT);
+    settle(&mut two.compositor);
+    assert!(
+        !two.copy(FRONT, 0),
+        "the client with the keyboard always may"
+    );
+    assert!(two.copy(BEHIND, behind), "an older click undoes nothing");
+}
+
+/// The client with the keyboard copies again, naming an older click than the one the clipboard was
+/// last set for: it may, and no client left behind undoes it for a click between the two.
+#[test]
+fn an_older_answer_does_not_lower_what_the_next_must_answer() {
+    let mut two = TwoWindows::open();
+    let front = two.click(FRONT);
+    let behind = two.click(BEHIND);
+    two.click(FRONT);
+    settle(&mut two.compositor);
+    let mut manager = SelectionClient::connect_data_control_to(&mut two.compositor, two.seat);
+    manager.control_set_clipboard(&[TEXT]);
+    manager.roundtrip(&mut two.compositor);
+    assert!(
+        !two.copy(FRONT, front),
+        "the client with the keyboard always may"
+    );
+    assert!(
+        two.copy(BEHIND, behind),
+        "a click before the last copy undoes nothing"
+    );
+}
+
+/// A client is told the clipboard before its keyboard enters, as `wl_data_device` asks: a program
+/// that pastes on the `enter` finds what was copied elsewhere.
+#[test]
+fn the_clipboard_is_told_before_the_keyboard_enters() {
+    let mut two = TwoWindows::open();
+    let front = two.click(FRONT);
+    settle(&mut two.compositor);
+    assert!(!two.copy(FRONT, front));
+    let told = two.told(BEHIND);
+    let enters = two.clients[BEHIND].state.enters.len();
+    two.click(BEHIND);
+    settle(&mut two.compositor);
+    two.roundtrip();
+    assert_eq!(two.told(BEHIND), told + 1);
+    let state = &two.clients[BEHIND].state;
+    assert_eq!(state.enters.len(), enters + 1);
+    let had = state.events_at_enters[enters];
+    let before = state.events[..had]
+        .iter()
+        .filter(|e| matches!(e, Clipboard(Some(_))))
+        .count();
+    assert_eq!(before, told + 1, "the offer came after the enter");
 }

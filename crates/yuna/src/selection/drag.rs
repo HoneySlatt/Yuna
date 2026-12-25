@@ -75,6 +75,12 @@ impl DragSource {
     /// The actions offered.
     pub(crate) fn actions(&self) -> DndAction {
         match self {
+            // A source older than actions is copied: it knew nothing else.
+            DragSource::Client(source)
+                if source.version() < wl_data_source::REQ_SET_ACTIONS_SINCE =>
+            {
+                DndAction::Copy
+            }
             DragSource::Client(source) => {
                 offers_of(source).map_or(DndAction::empty(), |offers| offers.actions())
             }
@@ -150,6 +156,7 @@ impl DragSource {
 #[derive(Debug)]
 pub(crate) struct DragOffer {
     answers: Arc<Answers>,
+    /// None for a drag within one client, which is told of it and offered nothing.
     offers: Vec<WlDataOffer>,
     /// The actions the target was last told the source offers.
     told_actions: DndAction,
@@ -165,8 +172,8 @@ struct Answers {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OfferState {
     stage: Stage,
-    /// Whether a type offered was accepted last. True until the target answers, for a client that
-    /// never does.
+    /// Whether a type offered was accepted last. Until the target answers, true for a client older
+    /// than version 3 alone, which may never answer.
     accepted: bool,
     /// The actions the target last said it takes, and the one it prefers.
     taken: (DndAction, DndAction),
@@ -199,6 +206,20 @@ pub(crate) struct TargetOffer {
 }
 
 impl Answers {
+    /// Of a drag of `source` that just came over its target.
+    fn new(source: &DragSource, accepted: bool) -> Answers {
+        Answers {
+            source: source.clone(),
+            state: Mutex::new(OfferState {
+                stage: Stage::Over,
+                accepted,
+                taken: (DndAction::empty(), DndAction::empty()),
+                action: DndAction::empty(),
+                objects: 0,
+            }),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, OfferState> {
         lock(&self.state)
     }
@@ -233,14 +254,15 @@ impl Answers {
 }
 
 impl DragOffer {
-    /// Whether a drop now is the target's: it accepts a type, and, from version 3, an action.
+    /// Whether a drop now is the target's: it still has its offer, accepts a type, and, from
+    /// version 3, an action.
     pub(crate) fn is_accepted(&self) -> bool {
         let state = self.answers.lock();
         let needs_action = self
             .offers
             .iter()
             .any(|offer| offer.version() >= wl_data_offer::REQ_SET_ACTIONS_SINCE);
-        state.accepted && (!needs_action || !state.action.is_empty())
+        state.objects > 0 && state.accepted && (!needs_action || !state.action.is_empty())
     }
 
     /// The drag left the target, or is dropped there refused: it reads no more, and the source is
@@ -272,8 +294,9 @@ fn is_one_action(action: DndAction) -> bool {
 
 impl State {
     /// The drag of `source` on `seat` enters `target` at `point` in it: its client is given an
-    /// offer. None, for a drag within one client, which its own surfaces enter without one, and
-    /// for a target whose client has no device.
+    /// offer; for a drag within one client, one of nothing, which its client is not told. None
+    /// when the target is not to be told of the drag: another client's for such a drag, or one
+    /// whose client has no device.
     pub(crate) fn drag_enters(
         &mut self,
         seat: SeatId,
@@ -283,24 +306,22 @@ impl State {
         serial: u32,
     ) -> Option<DragOffer> {
         if let DragSource::Local(origin) = source {
-            if origin.id().same_client_as(&target.id()) {
-                for device in drag_devices(self, seat, target) {
-                    device.enter(serial, target, x, y, None);
-                }
+            if !origin.id().same_client_as(&target.id()) {
+                return None;
             }
-            return None;
+            for device in drag_devices(self, seat, target) {
+                device.enter(serial, target, x, y, None);
+            }
+            return Some(DragOffer {
+                answers: Arc::new(Answers::new(source, false)),
+                offers: Vec::new(),
+                told_actions: DndAction::empty(),
+            });
         }
         let client = target.client()?;
-        let answers = Arc::new(Answers {
-            source: source.clone(),
-            state: Mutex::new(OfferState {
-                stage: Stage::Over,
-                accepted: true,
-                taken: (DndAction::empty(), DndAction::empty()),
-                action: DndAction::empty(),
-                objects: 0,
-            }),
-        });
+        let may_never_answer = drag_devices(self, seat, target)
+            .all(|device| device.version() < wl_data_offer::REQ_SET_ACTIONS_SINCE);
+        let answers = Arc::new(Answers::new(source, may_never_answer));
         let told_actions = source.actions();
         let mut offers = Vec::new();
         for device in drag_devices(self, seat, target) {
@@ -331,7 +352,8 @@ impl State {
     }
 
     /// The drag moves over `target`, entered with `offer`, to `point` in it. Its source's
-    /// actions, if they changed, are told first, and the action chosen among them.
+    /// actions, if they changed, are told first, and the action chosen among them. A target
+    /// entered with none is told nothing, here as when the drag leaves it or drops there.
     pub(crate) fn drag_moves(
         &self,
         seat: SeatId,
@@ -340,16 +362,17 @@ impl State {
         (x, y): (f64, f64),
         time: u32,
     ) {
-        if let Some(offer) = offer {
-            let actions = offer.answers.source.actions();
-            if actions != offer.told_actions {
-                offer.told_actions = actions;
-                let chosen = offer.answers.choose_again();
-                for offer in &offer.offers {
-                    tell_source_actions(offer, actions);
-                    if let Some(chosen) = chosen {
-                        tell_action(offer, chosen);
-                    }
+        let Some(offer) = offer else {
+            return;
+        };
+        let actions = offer.answers.source.actions();
+        if actions != offer.told_actions {
+            offer.told_actions = actions;
+            let chosen = offer.answers.choose_again();
+            for offer in &offer.offers {
+                tell_source_actions(offer, actions);
+                if let Some(chosen) = chosen {
+                    tell_action(offer, chosen);
                 }
             }
         }
@@ -358,21 +381,23 @@ impl State {
         }
     }
 
-    /// The drag leaves `target`, or ended there.
-    pub(crate) fn drag_leaves(&self, seat: SeatId, target: &WlSurface) {
+    /// The drag leaves `target`, entered with `offer`, or ended there.
+    pub(crate) fn drag_leaves(&self, seat: SeatId, offer: Option<&DragOffer>, target: &WlSurface) {
+        if offer.is_none() {
+            return;
+        }
         for device in drag_devices(self, seat, target) {
             device.leave();
         }
     }
 
-    /// The drag is dropped on `target`, entered with `offer`: its client is told, unless it
-    /// chose no action, which version 3 asks.
+    /// The drag is dropped on `target`, entered with `offer`: its client is told, unless it takes
+    /// no drop ([`DragOffer::is_accepted`]). One within its own client has no one to refuse it.
     pub(crate) fn drag_drops(&self, seat: SeatId, offer: Option<&DragOffer>, target: &WlSurface) {
-        let no_action = offer.is_some_and(|offer| offer.answers.lock().action.is_empty());
+        if !offer.is_some_and(|offer| offer.offers.is_empty() || offer.is_accepted()) {
+            return;
+        }
         for device in drag_devices(self, seat, target) {
-            if no_action && device.version() >= wl_data_offer::REQ_SET_ACTIONS_SINCE {
-                continue;
-            }
             device.drop();
         }
     }
@@ -406,19 +431,23 @@ impl TargetOffer {
         true
     }
 
-    /// The target finished. False, a protocol error, when no action was chosen or this object
-    /// finished already; before the drop, it is left alone, and it may finish later.
+    /// The target finished. False, a protocol error, when it accepts no type, no action was
+    /// chosen, or this object finished already; before the drop, it is left alone, and it may
+    /// finish later.
     fn finish(&self) -> bool {
-        if self.answers.lock().action.is_empty() || self.finished.load(Ordering::Relaxed) {
+        let state = *self.answers.lock();
+        if state.action.is_empty() || self.finished.load(Ordering::Relaxed) {
             return false;
         }
-        if self.answers.lock().stage == Stage::Over {
+        if state.stage == Stage::Over {
             tracing::debug!("a drag's target finishes before the drop: left");
             return true;
         }
+        if !state.accepted {
+            return false;
+        }
         self.finished.store(true, Ordering::Relaxed);
-        let accepted = self.answers.lock().accepted;
-        if self.answers.end() && accepted {
+        if self.answers.end() {
             self.answers.source.finished();
         }
         true
@@ -444,7 +473,7 @@ impl Dispatch<WlDataOffer, TargetOffer> for State {
                 if !target.finish() {
                     error(
                         Error::InvalidFinish,
-                        "a drag's offer finished twice, or with no action chosen",
+                        "a drag's offer finished twice, or with no type or action accepted",
                     );
                 }
             }

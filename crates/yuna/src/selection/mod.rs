@@ -3,8 +3,8 @@
 //!
 //! Each seat has its own two selections ([`SeatSelections`]), which follow its keyboard focus: a
 //! client is offered them just before its `enter` ([`State::give_selections_to`]). The client with
-//! the focus may set them, and another that answers an action of the user's later than the last
-//! copy ([`State::action_answered`]). A client is offered and sets its own seat's alone, so a
+//! the focus may set them, and another that answers an action of the user's no earlier than
+//! the last copy's ([`State::action_answered`]). A client is offered and sets its own seat's alone, so a
 //! selection never crosses seats. Between Wayland clients, Yuna never touches the data they pass
 //! each other: a reader's pipe goes to the source's client, and a selection lasts as long as its
 //! source. A data-control client reads and sets its own seat's selections without the focus.
@@ -61,13 +61,23 @@ pub(crate) const AGENT_MIME_TYPES: [&str; 3] =
 /// program makes one of each; one that binds them again, a library beside its toolkit, a few
 /// more. Each costs an offer and its MIME types at every selection its client is told, so one
 /// past them is inert: told nothing, and its requests set nothing.
-const MAX_DEVICES_PER_CLIENT: usize = 32;
+const MAX_DEVICES_PER_CLIENT: usize = 8;
 
 /// Every seat's selections, and Yuna's writes of agents' text.
 pub(crate) struct Selections {
     /// The seats with a device or a selection; a removed seat has none.
     seats: HashMap<SeatId, SeatSelections>,
+    /// The selections replaced since the last round's end, each once.
+    replaced: Vec<Replaced>,
     writes: Writes,
+}
+
+/// A selection replaced in the current round: its devices were told the first time at once.
+struct Replaced {
+    seat: SeatId,
+    selection: Selection,
+    /// It was replaced again since: they are told what it is at the round's end.
+    again: bool,
 }
 
 /// A seat's selections, and the devices told of them.
@@ -221,6 +231,7 @@ impl Selections {
         protocol::manager_globals(display);
         Selections {
             seats: HashMap::new(),
+            replaced: Vec::new(),
             writes: Writes::default(),
         }
     }
@@ -433,7 +444,7 @@ impl State {
 
     /// Gives `seat`'s `selection` to `owner`, or to none: the client whose source it replaces is
     /// told it is cancelled, and the client with the focus and the data-control clients are told
-    /// the new one. False when nothing changes, and no one is told anything: the same source set
+    /// the new one, at once the first time in a round, then at its end. False when nothing changes, and no one is told anything: the same source set
     /// again, or an empty selection cleared.
     fn replace_selection(
         &mut self,
@@ -456,16 +467,47 @@ impl State {
         if let Some(SelectionOwner::Client(source)) = std::mem::replace(current, owner) {
             source.cancelled();
         }
-        let display = &self.display_handle;
-        if let Some(selections) = self.selections.seats.get(&seat) {
-            for client in selections.devices.keys() {
-                selections.tell(display, client, selection, false);
-            }
-            if let Some(focused) = &selections.focused {
-                selections.tell(display, &focused.id(), selection, true);
+        let replaced = &mut self.selections.replaced;
+        match replaced
+            .iter_mut()
+            .find(|r| r.seat == seat && r.selection == selection)
+        {
+            Some(replaced) => replaced.again = true,
+            None => {
+                replaced.push(Replaced {
+                    seat,
+                    selection,
+                    again: false,
+                });
+                self.tell_selection(seat, selection);
             }
         }
         true
+    }
+
+    /// At the round's end, tells the selections replaced more than once in it, as they are now.
+    /// A client that sets one after another has the others told twice a round at most: they read
+    /// between two rounds, and it fills no buffer of theirs.
+    pub(crate) fn tell_selections_replaced_again(&mut self) {
+        for replaced in std::mem::take(&mut self.selections.replaced) {
+            if replaced.again {
+                self.tell_selection(replaced.seat, replaced.selection);
+            }
+        }
+    }
+
+    /// Tells `seat`'s `selection` to the client with the focus and to the data-control clients.
+    fn tell_selection(&self, seat: SeatId, selection: Selection) {
+        let display = &self.display_handle;
+        let Some(selections) = self.selections.seats.get(&seat) else {
+            return;
+        };
+        for client in selections.devices.keys() {
+            selections.tell(display, client, selection, false);
+        }
+        if let Some(focused) = &selections.focused {
+            selections.tell(display, &focused.id(), selection, true);
+        }
     }
 
     /// The owner of `seat`'s `selection`, if it has one.

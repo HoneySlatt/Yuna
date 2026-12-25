@@ -333,3 +333,75 @@ fn an_x11_copy_cleared_on_waylands_side_is_lost_in_x11() {
         client = back;
     }
 }
+
+/// A Wayland program clears the clipboard an X11 program owns while another X11 program copies,
+/// Yuna not told yet: the clear is of the first copy, and the second stays, in X11 and in Wayland.
+#[test]
+fn a_clear_that_crosses_a_newer_x11_copy_leaves_it() {
+    let mut seat = X11Seat::new("text-x11-crossed", &[at_1_5()], ClockMode::Real, off());
+    let mut wl = SelectionClient::connect_to(&mut seat.compositor, seat.seat);
+    open_wayland_window(&mut seat, &mut wl);
+    let client = seat.client();
+    let offer = |client: &mut X11Client, owner: Window| {
+        let atoms = atoms_of(client);
+        let request = next_request(client, owner)?;
+        client
+            .connection
+            .change_property32(
+                PropMode::REPLACE,
+                request.requestor,
+                request.property,
+                AtomEnum::ATOM,
+                &[atoms.UTF8_STRING],
+            )
+            .map_err(|error| error.to_string())?;
+        notify(client, &request, request.property)
+    };
+    let (mut client, first) = step_pumping(&mut seat.compositor, client, pump, move |client| {
+        let clipboard = atoms_of(client).CLIPBOARD;
+        let owner = take_selection(client, clipboard)?;
+        offer(client, owner)?;
+        Ok(owner)
+    });
+    wait(
+        &mut seat.compositor,
+        "the first copy is offered",
+        |compositor| {
+            pump(compositor);
+            wl.read_events();
+            last_offer(&wl, clipboard)
+        },
+    );
+
+    // Yuna's loop does not run here: its manager, a thread of its own, knows of the second copy
+    // once it asks for its types, while Yuna still holds the first.
+    let selection = atoms_of(&client).CLIPBOARD;
+    let second = take_selection(&mut client, selection).expect("the second copy");
+    let request = next_request(&mut client, second).expect("the manager asks for its types");
+    wl.clear_clipboard(wl.enter_serial());
+    wl.roundtrip(&mut seat.compositor);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let atoms = atoms_of(&client);
+    client
+        .connection
+        .change_property32(
+            PropMode::REPLACE,
+            request.requestor,
+            request.property,
+            AtomEnum::ATOM,
+            &[atoms.UTF8_STRING],
+        )
+        .expect("the types");
+    notify(&client, &request, request.property).expect("the answer");
+    wait(
+        &mut seat.compositor,
+        "the second copy is offered",
+        |compositor| {
+            pump(compositor);
+            wl.read_events();
+            last_offer(&wl, clipboard)
+        },
+    );
+    let owner = crate::x11_selections::owner_of(&client, selection).expect("the owner");
+    assert_eq!((owner, owner == first), (second, false));
+}

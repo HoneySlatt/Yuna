@@ -753,11 +753,13 @@ each, and gives its protocols one part each: the requests and offers of `wl_data
 `primary-selection` and `ext-data-control` (`protocol.rs`), a drag's data (`drag.rs`), and Yuna's
 own writes (`writes.rs`). Between Wayland clients, Yuna passes the reader's pipe to the source and
 never touches the data. The client with the keyboard may set a selection, and another only in
-answer to a later key or click it was sent
+answer to a key or click it was sent, no older than the last copy's
 ([ADR-0219](adr/0219-who-sets-a-selection-the-keyboard-or-a-later-action.md),
 [`sent_actions.rs`](../crates/yuna/src/sent_actions.rs)); one refused is told. Yuna
 holds a seat's selection itself for two kinds of owner: an X11 program of the seat, and an agent
-through MCP. A client's devices, and a source's MIME types, are bounded (`MAX_DEVICES_PER_CLIENT`, `MAX_MIME_TYPES_PER_SOURCE`).
+through MCP. A client's devices, and a source's MIME types, are bounded (`MAX_DEVICES_PER_CLIENT`,
+`MAX_MIME_TYPES_PER_SOURCE`), and a selection replaced many times in a round is told twice, so that
+no program's copies fill another's buffer.
 
 - **Between X11 and Wayland**, both ways
   ([ADR-0091](adr/0091-the-clipboard-between-x11-and-wayland-who-reads-and-its-bounds.md)). The
@@ -782,8 +784,9 @@ through MCP. A client's devices, and a source's MIME types, are bounded (`MAX_DE
 #### Drag and drop
 
 A drag starts from a button an agent's pointer holds: it is accepted only with the serial of the
-pointer's grab. The grab is Smithay's, behind a thin adapter in `input.rs`; what the drag offers,
-and what its target answers, is Yuna's (`selection/drag.rs`). It offers its source to the surfaces of its seat that the pointer crosses,
+pointer's grab, from the client that was sent the press. The grab is Smithay's, behind a thin
+adapter in `input.rs`; what the drag offers, and what its target answers, is Yuna's
+(`selection/drag.rs`). It offers its source to the surfaces of its seat that the pointer crosses,
 and drops where the button is released. A drag from another seat's client is refused. The
 owner's seat has no pointer headless, so its clients start no drag. The drag's icon is not drawn
 ([debt](debt.md)). `input.rs` gives the rules.

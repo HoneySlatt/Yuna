@@ -43,9 +43,11 @@ use crate::xwayland::Selection;
 
 /// How many MIME types a source offers, and how many bytes their names hold together. A program
 /// offers a few, an office suite some thirty of 20 to 250 bytes. Every one is sent to each
-/// client told of the selection, whose buffer they fill: one past either bound is left out.
+/// device told of the selection: one past either bound is left out. A client with as many devices
+/// as it may have ([`MAX_DEVICES_PER_CLIENT`]), told both selections twice, as often as a round
+/// tells them, is so sent 640 KiB at most, within the 1 MiB its buffer holds.
 pub(super) const MAX_MIME_TYPES_PER_SOURCE: usize = 256;
-pub(super) const MAX_MIME_TYPES_BYTES_PER_SOURCE: usize = 64 * 1024;
+pub(super) const MAX_MIME_TYPES_BYTES_PER_SOURCE: usize = 16 * 1024;
 
 /// The three managers' and their globals' data.
 pub(crate) struct Manager;
@@ -371,9 +373,16 @@ fn set_selection(
         }
         return;
     };
-    if let Some(source) = &source {
-        // The protocols let a source be set once, and clients set one again: it is let.
-        source.mark_set(seat, selection);
+    // The protocols let a source be set once. Clients set again the one that is the selection,
+    // which changes nothing; one replaced since was told so, and would have Yuna send others all
+    // its types again for a request of a few bytes.
+    if let Some(source) = &source
+        && !source.mark_set(seat, selection)
+        && selection_of(state, source).is_none()
+    {
+        tracing::debug!("a selection is refused: its source was replaced before");
+        source.cancelled();
+        return;
     }
     state.note_answer(seat, selection, Some(action));
     state.set_selection_on_wayland(seat, selection, source.map(SelectionOwner::Client));
@@ -505,10 +514,10 @@ impl Dispatch<WlDataDevice, DeviceSeat> for State {
                 };
                 let source = match source {
                     Some(source) => DragSource::Client(source),
-                    None => DragSource::Local(origin),
+                    None => DragSource::Local(origin.clone()),
                 };
                 if state
-                    .start_drag(seat, source, icon.as_ref(), serial)
+                    .start_drag(seat, source, &origin, icon.as_ref(), serial)
                     .is_err()
                 {
                     device.post_error(

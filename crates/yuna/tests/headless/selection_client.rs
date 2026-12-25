@@ -217,6 +217,8 @@ pub struct SelectionState {
     control_device: Option<ext_data_control_device_v1::ExtDataControlDeviceV1>,
     /// The serial of each `wl_keyboard.enter`, in order.
     pub enters: Vec<u32>,
+    /// How many of `events` had come at each of them.
+    pub events_at_enters: Vec<usize>,
     /// The surface the keyboard last entered and has not left.
     pub keyboard_on: Option<wl_surface::WlSurface>,
     /// The seat's pointer, once taken ([`SelectionClient::take_pointer`]).
@@ -488,6 +490,22 @@ impl SelectionClient {
         self.add_source(SourceProxy::Clipboard(source))
     }
 
+    /// Starts a drag of a new source from `origin`, `icon` its icon, naming `serial`.
+    pub fn start_drag_with_icon(
+        &mut self,
+        origin: &wl_surface::WlSurface,
+        icon: &wl_surface::WlSurface,
+        serial: u32,
+    ) -> usize {
+        let source = self.clipboard_source(&["text/plain"]);
+        self.state
+            .data_device
+            .as_ref()
+            .expect("wl_data_device")
+            .start_drag(Some(&source), origin, Some(icon), serial);
+        self.add_source(SourceProxy::Clipboard(source))
+    }
+
     /// Starts a drag with no source from `origin`, naming `serial`: a drag within the client,
     /// which no other client is offered.
     pub fn start_local_drag(&mut self, origin: &wl_surface::WlSurface, serial: u32) {
@@ -685,6 +703,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for SelectionState {
                 serial, surface, ..
             } => {
                 state.enters.push(serial);
+                state.events_at_enters.push(state.events.len());
                 state.keyboard_on = Some(surface);
             }
             wl_keyboard::Event::Leave { surface, .. }

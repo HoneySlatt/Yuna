@@ -915,7 +915,7 @@ impl State {
     /// Leaves `target`, its offer withdrawn, as Smithay's grab leaves a surface.
     fn leave_drag_target(&mut self, seat: SeatId, key: DragKey, target: &WlSurface) {
         let offer = self.take_drag_offer(key);
-        self.drag_leaves(seat, target);
+        self.drag_leaves(seat, offer.as_ref(), target);
         if let Some(offer) = offer {
             offer.withdraw();
         }
@@ -932,7 +932,7 @@ impl State {
         if let Some(offer) = &offer {
             offer.mark_dropped();
         }
-        self.drag_leaves(seat, target);
+        self.drag_leaves(seat, offer.as_ref(), target);
     }
 
     /// Sends `seat`'s pointer's motion again where it is, and a frame: the X11 source of a drag

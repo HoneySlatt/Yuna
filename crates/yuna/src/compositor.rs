@@ -1903,6 +1903,7 @@ impl Compositor {
     /// go on.
     pub(crate) fn flush(&mut self) {
         self.free_departed_clients();
+        self.state.tell_selections_replaced_again();
         self.state.run_clipboard_writes(&self.event_loop.handle());
         // Before the managers' commands: a pointer put back tells a drag what it is over.
         self.state.refocus_after_drag_grabs();

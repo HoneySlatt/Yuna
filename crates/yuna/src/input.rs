@@ -1164,7 +1164,9 @@ pub(crate) struct IconHasRole;
 
 impl State {
     /// A client of `seat` starts a drag of `source`, from a button it holds: refused, and left
-    /// alone, unless `serial` is that of the pointer's grab, which a press starts. The drag takes
+    /// alone, unless `serial` is that of the pointer's grab, which a press starts, and the press
+    /// went to the client of `origin`: another that guessed the serial would drop what it likes on
+    /// the window the user clicks. The drag takes
     /// the pointer until the button is released, and offers its source to the surfaces it crosses,
     /// all of its seat's; over an X11 window it speaks XDND instead, its source wrapped so that
     /// Smithay's cancel at a release there waits for X11's answer (`xwayland/drags.rs`). Touch
@@ -1173,6 +1175,7 @@ impl State {
         &mut self,
         seat: SeatId,
         source: DragSource,
+        origin: &WlSurface,
         icon: Option<&WlSurface>,
         serial: u32,
     ) -> Result<(), IconHasRole> {
@@ -1181,9 +1184,15 @@ impl State {
             return Ok(());
         };
         let pointer = data.pointer.clone().filter(|p| p.has_grab(serial));
-        let start = pointer.as_ref().and_then(PointerHandle::grab_start_data);
+        let start = pointer
+            .as_ref()
+            .and_then(PointerHandle::grab_start_data)
+            .filter(|start| {
+                let pressed = start.focus.as_ref().map(|(surface, _)| surface.id());
+                pressed.is_some_and(|pressed| pressed.same_client_as(&origin.id()))
+            });
         let (Some(pointer), Some(start)) = (pointer, start) else {
-            tracing::debug!("a drag is refused: its serial holds no button");
+            tracing::debug!("a drag is refused: its client holds no button of its serial");
             return Ok(());
         };
         let smithay_seat = data.seat.clone();
@@ -1203,10 +1212,6 @@ impl State {
 /// anything, and tells it how the drag ended; what a target answers never passes through it, for
 /// the offers are Yuna's own (`selection/drag.rs`).
 impl Source for WaylandDragSource {
-    fn is_client_local(&self, _target: &dyn Any) -> bool {
-        matches!(self.source(), DragSource::Local(_))
-    }
-
     /// Its MIME types, none for a drag within one client: the grab enters no target while there
     /// are types to come. Its actions are the offers' business.
     fn metadata(&self) -> Option<SourceMetadata> {
@@ -1297,11 +1302,11 @@ impl DndFocus<State> for WlSurface {
     fn leave<S: Source>(
         &self,
         state: &mut State,
-        _offer: Option<&mut DragOffer>,
+        offer: Option<&mut DragOffer>,
         seat: &Seat<State>,
     ) {
         if let Some(seat) = seat_id(seat) {
-            state.drag_leaves(seat, self);
+            state.drag_leaves(seat, offer.as_deref(), self);
         }
     }
 

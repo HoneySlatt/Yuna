@@ -3758,3 +3758,40 @@ fn an_x11_drag_released_onto_a_wayland_window_never_drops_into_a_hidden_window_i
         "the hidden X11 window was never spoken to"
     );
 }
+
+/// An X11 source that asks another action mid-drag offers it from then on: the Wayland window under
+/// it is told so.
+#[test]
+fn an_x11_sources_new_action_is_told_as_offered() {
+    let (mut drag, source, from, onto) = x11_source_and_wayland_window("dnd-x-told", |atoms| {
+        SourceSpec::offering(
+            vec![(atoms.UTF8_STRING, b"x".to_vec())],
+            atoms.XdndActionCopy,
+        )
+    });
+    let since = drag.wl.state.drags.len();
+    press_on_source(&mut drag, &source, from);
+    move_into(&mut drag, onto);
+    let (offer, serial) = wayland_entered(&mut drag, since);
+    drag.wl.accept(offer, serial, Some(TEXT));
+    let taken = DndAction::Copy | DndAction::Move;
+    drag.wl.set_actions(offer, taken, DndAction::Move);
+    drag.wl.client.send();
+    move_until_accepted(&mut drag, &source, onto);
+    source.order(SourceOrder::Ask(source.atoms.XdndActionMove));
+    let mut turn = 0;
+    drag.until("the action chosen is a move", |drag| {
+        turn += 1;
+        let spot = drag.point_in(onto, (0.5 + 0.01 * f64::from(turn % 2), 0.5));
+        drag.move_to(spot);
+        (drag.wl.state.offers[offer].action == Some(DndAction::Move.bits())).then_some(())
+    });
+    let offered = drag.wl.state.offers[offer]
+        .source_actions
+        .expect("the actions offered");
+    assert_ne!(
+        offered & DndAction::Move.bits(),
+        0,
+        "a move is chosen, and not offered"
+    );
+}

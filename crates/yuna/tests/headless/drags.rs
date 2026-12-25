@@ -206,3 +206,284 @@ fn a_drop_on_a_program_without_a_data_device_is_cancelled() {
     drag.button(false);
     assert_eq!(drag.told(), [SourceDragEvent::Cancelled]);
 }
+
+/// Two programs of a seat, each with its window, the pointer pressed on the first's.
+struct Pressed {
+    compositor: Compositor,
+    seat: SeatId,
+    windows: Vec<WindowId>,
+    pressed: SelectionClient,
+    other: SelectionClient,
+}
+
+impl Pressed {
+    /// The first program's data device at `version`.
+    fn at(version: u32) -> Pressed {
+        let (mut compositor, seat, _) = two_seats();
+        let mut pressed = SelectionClient::connect_at(&mut compositor, seat, version);
+        pressed.take_pointer(&mut compositor);
+        open(&mut compositor, &mut pressed.client);
+        let mut other = SelectionClient::connect_to(&mut compositor, seat);
+        open(&mut compositor, &mut other.client);
+        let mut scene = Pressed {
+            windows: windows_of(&compositor, seat),
+            compositor,
+            seat,
+            pressed,
+            other,
+        };
+        scene.move_to(0, 0.0);
+        scene.button(true);
+        scene.roundtrip();
+        scene
+    }
+
+    /// Moves the pointer `dx` into window `at`.
+    fn move_to(&mut self, at: usize, dx: f64) {
+        let (output, x, y) = inside(&self.compositor, self.windows[at]);
+        self.compositor
+            .pointer_move(self.seat, Some(output), x + dx, y)
+            .expect("a move");
+    }
+
+    fn button(&mut self, pressed: bool) {
+        self.compositor
+            .pointer_button(self.seat, BUTTON_LEFT, pressed)
+            .expect("a button");
+    }
+
+    fn roundtrip(&mut self) {
+        self.pressed.roundtrip(&mut self.compositor);
+        self.other.roundtrip(&mut self.compositor);
+    }
+}
+
+/// A program names the press another was sent: it starts no drag, and nothing of its own is
+/// dropped where the user clicks.
+#[test]
+fn a_program_does_not_drag_with_the_button_another_was_sent() {
+    let mut scene = Pressed::at(3);
+    let origin = scene.other.client.window(0).surface.clone();
+    let press = scene.pressed.press_serial();
+    let dragged = scene
+        .other
+        .start_drag_for(&[TEXT], Some(DndAction::Copy), &origin, press);
+    scene.roundtrip();
+    scene.move_to(0, 5.0);
+    scene.button(false);
+    scene.roundtrip();
+    let told = &scene.pressed.state.drags;
+    assert!(told.is_empty(), "{told:?}");
+    let source = &scene.other.source(dragged).drag;
+    assert!(!source.contains(&SourceDragEvent::DropPerformed));
+}
+
+/// While a program holds a button, a drag that names another serial than its press's is refused;
+/// the press's own then starts one.
+#[test]
+fn a_drag_starts_with_the_serial_of_its_press_alone() {
+    let mut scene = Pressed::at(3);
+    let origin = scene.pressed.client.window(0).surface.clone();
+    let press = scene.pressed.press_serial();
+    let copy = Some(DndAction::Copy);
+    for serial in [0, press.wrapping_sub(1), press.wrapping_add(1)] {
+        scene.pressed.start_drag_for(&[TEXT], copy, &origin, serial);
+    }
+    scene.roundtrip();
+    scene.move_to(0, 5.0);
+    scene.roundtrip();
+    let told = &scene.pressed.state.drags;
+    assert!(told.is_empty(), "{told:?}");
+    scene.pressed.start_drag_for(&[TEXT], copy, &origin, press);
+    scene.roundtrip();
+    scene.move_to(0, 7.0);
+    scene.roundtrip();
+    assert!(!scene.pressed.state.drags.is_empty());
+}
+
+/// A drag without a source is told to its own program alone, wherever it goes.
+#[test]
+fn a_drag_within_a_program_is_told_to_no_other() {
+    let mut scene = Pressed::at(3);
+    let origin = scene.pressed.client.window(0).surface.clone();
+    let press = scene.pressed.press_serial();
+    scene.pressed.start_local_drag(&origin, press);
+    scene.roundtrip();
+    for (at, dx) in [(0, 5.0), (1, 0.0), (1, 5.0), (0, 0.0), (1, 9.0)] {
+        scene.move_to(at, dx);
+    }
+    scene.button(false);
+    scene.roundtrip();
+    let told = &scene.other.state.drags;
+    assert!(told.is_empty(), "{told:?}");
+    let own = &scene.pressed.state.drags;
+    assert!(
+        own.iter()
+            .any(|event| matches!(event, DragEvent::Enter { offer: None, .. })),
+        "{own:?}"
+    );
+}
+
+/// A drag's icon that has another role, a window's surface, is a protocol error.
+#[test]
+fn a_drags_icon_has_no_other_role() {
+    let mut scene = Pressed::at(3);
+    let origin = scene.pressed.client.window(0).surface.clone();
+    let press = scene.pressed.press_serial();
+    scene.pressed.start_drag_with_icon(&origin, &origin, press);
+    let error = scene.pressed.client.protocol_error(&mut scene.compositor);
+    assert_eq!(
+        (error.interface.as_str(), error.code),
+        ("wl_data_device", 0)
+    );
+}
+
+/// A program older than drags' actions drags to a newer one: the drag is a copy, all the older
+/// protocol knew.
+#[test]
+fn a_drag_from_an_older_program_is_a_copy() {
+    let mut scene = Pressed::at(2);
+    let origin = scene.pressed.client.window(0).surface.clone();
+    let press = scene.pressed.press_serial();
+    scene.pressed.start_drag_for(&[TEXT], None, &origin, press);
+    scene.roundtrip();
+    scene.move_to(1, 0.0);
+    scene.roundtrip();
+    let Some(&DragEvent::Enter {
+        serial,
+        offer: Some(offer),
+    }) = scene.other.state.drags.last()
+    else {
+        panic!("{:?}", scene.other.state.drags);
+    };
+    let both = DndAction::Copy | DndAction::Move;
+    scene.other.set_actions(offer, both, DndAction::Move);
+    scene.other.accept(offer, serial, Some(TEXT));
+    scene.roundtrip();
+    let copy = Some(DndAction::Copy.bits());
+    assert_eq!(scene.other.state.offers[offer].action, copy);
+    scene.button(false);
+    scene.roundtrip();
+    assert!(scene.other.state.drags.contains(&DragEvent::Drop));
+}
+
+/// The ways a target leaves a drag before its drop: it destroys its offer, or its program dies in
+/// the round of the release, or before.
+#[derive(Debug, Clone, Copy)]
+enum Leaves {
+    OfferDestroyed,
+    Dead,
+    LongDead,
+}
+
+/// A drag released where its target accepted it, then left, is cancelled: its source waits for no
+/// end that never comes.
+#[test]
+fn a_target_that_left_before_the_drop_takes_none() {
+    for leaves in [Leaves::OfferDestroyed, Leaves::Dead, Leaves::LongDead] {
+        let (mut drag, mut target) = Drag::start_onto(3);
+        let (serial, offer) = drag.enter(&mut target);
+        target.set_actions(offer, DndAction::Copy, DndAction::Copy);
+        target.accept(offer, serial, Some(TEXT));
+        target.roundtrip(&mut drag.compositor);
+        let ends = [SourceDragEvent::Finished, SourceDragEvent::Cancelled];
+        match leaves {
+            Leaves::OfferDestroyed => {
+                target.destroy_offer(offer);
+                target.roundtrip(&mut drag.compositor);
+                // The drag is still in the hand.
+                assert!(!drag.told().iter().any(|told| ends.contains(told)));
+            }
+            Leaves::Dead => drop(target),
+            Leaves::LongDead => {
+                drop(target);
+                settle(&mut drag.compositor);
+            }
+        }
+        drag.button(false);
+        settle(&mut drag.compositor);
+        let told = drag.told();
+        assert_eq!(told.last(), Some(&ends[1]), "{leaves:?}: {told:?}");
+    }
+}
+
+/// From version 3, a target that accepts no type, or takes no action, is not dropped on, and the
+/// source is told so.
+#[test]
+fn a_target_that_accepts_no_type_or_no_action_is_not_dropped_on() {
+    for accepts_type in [false, true] {
+        let (mut drag, mut target) = Drag::start_onto(3);
+        let (serial, offer) = drag.enter(&mut target);
+        if accepts_type {
+            target.accept(offer, serial, Some(TEXT));
+        } else {
+            target.set_actions(offer, DndAction::Copy, DndAction::Copy);
+        }
+        target.roundtrip(&mut drag.compositor);
+        drag.button(false);
+        target.roundtrip(&mut drag.compositor);
+        assert!(!target.state.drags.contains(&DragEvent::Drop));
+        assert_eq!(drag.told().last(), Some(&SourceDragEvent::Cancelled));
+    }
+}
+
+/// What the protocol forbids a target: to finish once it accepts nothing, to finish twice, to ask
+/// anything of an offer finished, and to prefer two actions. Each ends the target alone, and the
+/// source is told the drag's end.
+#[test]
+fn a_target_that_breaks_the_protocol_leaves_alone() {
+    const INVALID_FINISH: u32 = 0;
+    const INVALID_ACTION: u32 = 2;
+    type Breaks = fn(&mut SelectionClient, usize, u32);
+    let cases: [(Breaks, u32, SourceDragEvent); 4] = [
+        (
+            |target, offer, serial| {
+                target.accept(offer, serial, None);
+                target.finish(offer);
+            },
+            INVALID_FINISH,
+            SourceDragEvent::Cancelled,
+        ),
+        (
+            |target, offer, _| {
+                target.finish(offer);
+                target.finish(offer);
+            },
+            INVALID_FINISH,
+            SourceDragEvent::Finished,
+        ),
+        (
+            |target, offer, serial| {
+                target.finish(offer);
+                target.accept(offer, serial, Some(TEXT));
+            },
+            INVALID_FINISH,
+            SourceDragEvent::Finished,
+        ),
+        (
+            |target, offer, _| {
+                let both = DndAction::Copy | DndAction::Move;
+                target.set_actions(offer, both, both);
+            },
+            INVALID_ACTION,
+            SourceDragEvent::Cancelled,
+        ),
+    ];
+    for (breaks, code, end) in cases {
+        let (mut drag, mut target) = Drag::start_onto(3);
+        let (serial, offer) = drag.enter(&mut target);
+        target.set_actions(offer, DndAction::Copy, DndAction::Copy);
+        target.accept(offer, serial, Some(TEXT));
+        target.roundtrip(&mut drag.compositor);
+        drag.button(false);
+        target.roundtrip(&mut drag.compositor);
+        breaks(&mut target, offer, serial);
+        let error = target.client.protocol_error(&mut drag.compositor);
+        assert_eq!(
+            (error.interface.as_str(), error.code),
+            ("wl_data_offer", code)
+        );
+        settle(&mut drag.compositor);
+        assert_eq!(drag.told().last(), Some(&end));
+    }
+}

@@ -954,6 +954,19 @@ Yuna's code were not traced.
 - An X11 source's `XdndDrop` that reaches the manager after Yuna gave the drag up, 5 s after the
   release, gets no `XdndFinished`: the source waits for its own time limit. Paid at Stage 2a,
   M2.12f (the seat's rest), with Yuna's own drags.
+- A drag out of a menu that holds a popup grab, an entry of a bookmarks' menu, is refused: the
+  pointer's grab is the menu's, and keeps the serial it opened with. Taking the pointer from that
+  grab would leave the menu open with nothing to close it. Paid at Stage 2a, M2.12e (the seat
+  wired), where Yuna's own grabs both start from the serials the seat sent.
+- A drag refused is logged, and its source told nothing: a program may wait for its end. ADR-0219
+  has a refused copy told `cancelled`; whether a drag is too is a change of behaviour that a test
+  holds (`selection.rs`), left to the owner. To settle with M2.12e's grabs.
+- `finish` on an offer of a selection is ignored, where `wl_data_offer` makes it an error; a source's
+  `target` may name a type it never offered, as its target said it. No toolkit is known to do
+  either. Kept.
+- No test holds four paths of the selections: a device of a seat that is gone told `finished`, a
+  sandbox committed on a seat just removed, X11's `COMPOUND_TEXT` read as Latin-1, and a Wayland copy
+  that crosses an X11 one, a race no test can order yet. To test when one of them is next changed.
 - A Wayland drag released over an X11 window relies on the order in which Smithay's drag grab
   ends its source and then calls its handler; a story holds it.
 - Between X11 and Wayland, the targets `MULTIPLE`, `SAVE_TARGETS` and `DELETE` are refused: an
