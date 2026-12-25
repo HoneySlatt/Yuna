@@ -47,6 +47,8 @@ yuna-types = { path = "../yuna-types" }
 
 [dev-dependencies]
 proptest.workspace = true
+# XKB, which every toolkit asks of X11 and reads a key's group through.
+x11rb = { workspace = true, features = ["xkb"] }
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }
 # The test drivers' virtual keyboard and pointer (ADR-0089).

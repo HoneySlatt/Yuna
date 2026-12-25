@@ -551,7 +551,10 @@ pub(crate) enum SourceOrder {
     /// decides when the source sees what X11 sent it meanwhile, as a source whose thread is
     /// late, and finds the window under the pointer as X11 has it then.
     Hold,
-    /// Read the events again, those that waited first.
+    /// Keep the end of the drag, once its button is released, until [`SourceOrder::Go`], its
+    /// events read meanwhile: a source late to send its `XdndDrop`.
+    KeepDrop,
+    /// Read the events again, those that waited first; send the end kept.
     Go,
     /// Ask this action in each `XdndPosition` from now on, as a source whose user pressed a
     /// modifier key.
@@ -640,6 +643,7 @@ impl Peer<SourceOrder> {
             dropped: None,
             sending: Vec::new(),
             held: false,
+            keeps_drop: false,
         };
         Peer::spawn(client, window, atoms, source)
     }
@@ -715,6 +719,8 @@ struct Source {
     sending: Vec<IncrAnswer>,
     /// Whether it reads no event, from [`SourceOrder::Hold`] to [`SourceOrder::Go`].
     held: bool,
+    /// Whether it keeps its drag's end, from [`SourceOrder::KeepDrop`] to [`SourceOrder::Go`].
+    keeps_drop: bool,
 }
 
 /// A drag under way.
@@ -813,9 +819,18 @@ impl Role<SourceOrder> for Source {
                 side.record(Logged::Held);
                 Ok(())
             }
+            SourceOrder::KeepDrop => {
+                self.keeps_drop = true;
+                Ok(())
+            }
             SourceOrder::Go => {
                 self.held = false;
-                Ok(())
+                let kept = std::mem::take(&mut self.keeps_drop);
+                let released = self.drag.as_ref().and_then(|drag| drag.released);
+                match released.filter(|_| kept) {
+                    Some((time, _)) => self.end(side, time),
+                    None => Ok(()),
+                }
             }
         }
     }
@@ -829,7 +844,7 @@ impl Role<SourceOrder> for Source {
             .drag
             .as_ref()
             .and_then(|drag| drag.released)
-            .filter(|&(_, until)| Instant::now() > until);
+            .filter(|&(_, until)| !self.keeps_drop && Instant::now() > until);
         if let Some((time, _)) = gave_up {
             if let Some(drag) = &mut self.drag {
                 drag.accepted = false;
@@ -952,7 +967,7 @@ impl Source {
         let Some(drag) = &mut self.drag else {
             return Ok(());
         };
-        if drag.waiting && drag.target.is_some() {
+        if self.keeps_drop || (drag.waiting && drag.target.is_some()) {
             drag.released = Some((time, Instant::now() + STATUS_PATIENCE));
             return Ok(());
         }
@@ -979,7 +994,11 @@ impl Source {
         drag.waiting = false;
         drag.accepted = accepted && action != x11rb::NONE;
         if let Some((time, _)) = drag.released {
-            return self.end(side, time);
+            return if self.keeps_drop {
+                Ok(())
+            } else {
+                self.end(side, time)
+            };
         }
         if let Some((root, time)) = drag.kept.take() {
             let position = Xdnd::Position {

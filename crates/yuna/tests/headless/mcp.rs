@@ -2423,6 +2423,10 @@ fn refused_connections_are_told_once_a_second_at_most() {
     assert_eq!(event["refused"], json!(1), "{event}");
 
     std::thread::sleep(Duration::from_secs(1).saturating_sub(first_told.elapsed()));
+    // No timer tells the rest of the first burst: it waits for a later refusal. The debt gives
+    // it to M2.12e.
+    let told = refused_told(&mut mcp);
+    assert_eq!(kinds(&told), ["client_refused"], "{told}");
     for _ in 0..3 {
         refuse(&mut mcp);
     }

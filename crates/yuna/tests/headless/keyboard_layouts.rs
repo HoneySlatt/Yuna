@@ -9,6 +9,7 @@
 
 use serde_json::{Value, json};
 use x11rb::protocol::Event;
+use x11rb::protocol::xkb::ConnectionExt as _;
 use x11rb::protocol::xproto::ConnectionExt as _;
 use xkbcommon::xkb::Keysym;
 use yuna::{ClockMode, Compositor, KeyboardLayout, MAX_LAYOUT_NAME, OWNER_SEAT};
@@ -488,6 +489,9 @@ fn first_keysym(client: &X11Client, keycode: u8) -> Result<u32, String> {
 /// X11's keycode of Q's key, which types a in French.
 const X11_KEY_Q: u8 = 24;
 
+/// X11's keycode of A's key, which types ф in Russian.
+const X11_KEY_A: u8 = 38;
+
 /// An X11 client reads the new keymap: Xwayland maps Q's key to a once the seat is French, and a
 /// key Yuna types then reaches the X11 window as that key.
 #[test]
@@ -535,6 +539,53 @@ fn an_x11_client_reads_the_new_layout() {
         }
     });
     assert_eq!(key, X11_KEY_Q, "a on Q's key, as in French");
+}
+
+/// us,ru with no group option, so that `type` locks a group with evdev's layout key, `<I592>`,
+/// which X11 has no keycode for: the X11 window gets the letters' keys alone, each with its group
+/// in its state, the Cyrillic one the second.
+#[test]
+fn an_x11_window_reads_a_group_locked_by_a_key_x11_has_not() {
+    let mut seat = X11Seat::new("layout-group", &[at_1()], ClockMode::Real, off());
+    seat.compositor
+        .set_keyboard_layout(seat.seat, layout("us,ru", "", ""))
+        .expect("the layout changes");
+    let output = seat.outputs[0];
+    let client = seat.client();
+    // As every toolkit does; a program that does not is told no group.
+    let (client, ()) = step(&mut seat.compositor, client, |client| {
+        let answer = client.connection.xkb_use_extension(1, 0);
+        let answer = answer.map_err(|e| e.to_string())?.reply();
+        answer.map(|_| ()).map_err(|e| e.to_string())
+    });
+    let (client, window, described, _) =
+        open_drawn(&mut seat.compositor, client, &WindowSpec::named("group"));
+    click_at(&mut seat, output, TILE.x + 100.0, TILE.y + 50.0);
+    let (client, _) = button_press_at(&mut seat.compositor, client, window);
+    let seat_id = seat.seat;
+    wait(
+        &mut seat.compositor,
+        "the window has the keyboard",
+        |compositor| (compositor.keyboard_window(seat_id) == Some(described.id)).then_some(()),
+    );
+
+    seat.compositor.type_text(seat.seat, "aфa").expect("typed");
+    let (_client, keys) = step(&mut seat.compositor, client, move |client| {
+        let mut keys = Vec::new();
+        while keys.len() < 3 {
+            let pressed =
+                |event: &Event| matches!(event, Event::KeyPress(press) if press.event == window);
+            if let Event::KeyPress(press) = client.wait_for("a key press", pressed)? {
+                keys.push((press.detail, u16::from(press.state)));
+            }
+        }
+        Ok(keys)
+    });
+    let second_group = 1 << 13;
+    assert_eq!(
+        keys,
+        [(X11_KEY_A, 0), (X11_KEY_A, second_group), (X11_KEY_A, 0)]
+    );
 }
 
 /// The text of a failed call.

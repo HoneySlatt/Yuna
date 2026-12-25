@@ -268,11 +268,21 @@ fn x11_source_and_wayland_window(
     spec: impl FnOnce(&XdndAtoms) -> SourceSpec,
 ) -> (DragSeat, XdndSource, WindowId, WindowId) {
     let mut drag = DragSeat::new(story);
+    let (source, x11, wayland) = open_x11_source_and_wayland_window(&mut drag, spec);
+    (drag, source, x11, wayland)
+}
+
+/// [`x11_source_and_wayland_window`], on `drag`'s seat.
+#[track_caller]
+fn open_x11_source_and_wayland_window(
+    drag: &mut DragSeat,
+    spec: impl FnOnce(&XdndAtoms) -> SourceSpec,
+) -> (XdndSource, WindowId, WindowId) {
     let (wayland, _) = drag.open_wayland();
     let (client, window, x11) = drag.open_x11("source");
     let spec = spec(&xdnd_atoms(&client).expect("the XDND atoms"));
     let source = XdndSource::start(&mut drag.seat.compositor, client, window, spec);
-    (drag, source, x11, wayland)
+    (source, x11, wayland)
 }
 
 /// Presses the pointer in the middle of `from`, the source's window, and waits until its drag
@@ -1153,6 +1163,56 @@ fn a_wayland_window_that_never_finishes_an_x11_drop_is_refused_in_time() {
         took < DRAG_TIME_LIMIT + MARGIN,
         "within the time limit: {took:?}"
     );
+}
+
+/// An X11 program slow to see its button's release sends its `XdndDrop` once Yuna gave the drag
+/// up, the time limit passed: Yuna answers it nothing, no `XdndFinished`, and the Wayland window
+/// is not dropped on. The debt gives the answer to M2.12f.
+#[test]
+fn an_x11_drop_sent_after_yuna_gave_the_drag_up_gets_no_finished() {
+    let seat = X11Seat::new("dnd-x-late", &[at_1_5()], ClockMode::Manual, off());
+    let mut drag = DragSeat::on(seat);
+    let (source, from, onto) = open_x11_source_and_wayland_window(&mut drag, |atoms| {
+        SourceSpec {
+            // Its drop is on its way when Yuna's refusal reaches it.
+            drops_anyway: true,
+            ..SourceSpec::offering(
+                vec![(atoms.UTF8_STRING, b"late".to_vec())],
+                atoms.XdndActionCopy,
+            )
+        }
+    });
+    let since = drag.wl.state.drags.len();
+    press_on_source(&mut drag, &source, from);
+    move_into(&mut drag, onto);
+    let entered = wayland_entered(&mut drag, since);
+    wayland_accepts(&mut drag, entered, TEXT, DndAction::Copy);
+    move_until_accepted(&mut drag, &source, onto);
+    source.order(SourceOrder::KeepDrop);
+    drag.hold_clock();
+    let limit = drag.seat.compositor.now() + DRAG_TIME_LIMIT;
+    drag.release();
+    drag.until("the source sees its button released", |_| {
+        source
+            .log()
+            .iter()
+            .any(|logged| matches!(logged, Logged::Released { .. }))
+            .then_some(())
+    });
+    advance_clock_to(&mut drag.seat.compositor, limit + LIMIT_STEP);
+    wayland_left(&mut drag, since);
+
+    source.order(SourceOrder::Go);
+    drag.until("the source drops", |_| {
+        source.sent().iter().any(is_drop).then_some(())
+    });
+    drag.never("the late drop is answered", QUIET, |drag| {
+        source
+            .got()
+            .iter()
+            .any(|message| matches!(message, Xdnd::Finished { .. }))
+            || drag.drags_since(since).contains(&DragEvent::Drop)
+    });
 }
 
 /// While an X11 drag is over a Wayland window, another X11 program sends `XdndDrop` to the
@@ -3105,6 +3165,32 @@ fn after_a_wayland_drop_on_an_x11_window_a_click_there_reaches_it() {
             .any(|logged| matches!(logged, Logged::Clicked { window } if *window == target.window))
             .then_some(())
     });
+}
+
+/// The answer to the release that ends a Wayland drop on an X11 window, which MCP tells its
+/// agent, names no window, though the pointer is over one: it is made before the round's end puts
+/// the pointer there. The debt gives it to M2.12f.
+#[test]
+fn the_release_that_drops_on_an_x11_window_names_no_window() {
+    let mut drag = DragSeat::new("dnd-w-release-answer");
+    let (target, onto, from) = x11_target_and_wayland_window(&mut drag, |atoms| {
+        TargetSpec::copying(atoms, atoms.UTF8_STRING)
+    });
+    let source = wayland_drag_starts(&mut drag, from, &[TEXT], DndAction::Copy, b"named later");
+    move_into(&mut drag, onto);
+    wayland_source_told(&mut drag, source, DndAction::Copy);
+    let seat = drag.seat.seat;
+    let answer = drag
+        .seat
+        .compositor
+        .pointer_button(seat, BUTTON_LEFT, false)
+        .expect("released");
+    assert_eq!(answer.window, None);
+    drag.until("the pointer is on the X11 window", |drag| {
+        (drag.seat.compositor.pointer(seat).window == Some(onto)).then_some(())
+    });
+    assert_completed(&wayland_source_ends(&mut drag, source), DndAction::Copy);
+    drop(target);
 }
 
 /// A Wayland program drags text offering Copy alone onto an X11 window that answers Move and

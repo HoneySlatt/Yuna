@@ -123,6 +123,8 @@ pub struct Subsurface {
 enum SurfaceOwner {
     Window(usize),
     Subsurface(usize),
+    /// One without a role of the client's own: a drag's icon.
+    Bare,
 }
 
 /// A connected client.
@@ -623,6 +625,12 @@ impl Client {
         index
     }
 
+    /// A surface without a role.
+    pub fn bare_surface(&mut self) -> wl_surface::WlSurface {
+        let compositor = self.state.compositor.as_ref().expect("wl_compositor");
+        compositor.create_surface(&self.queue.handle(), SurfaceOwner::Bare)
+    }
+
     pub fn subsurface(&self, index: usize) -> &Subsurface {
         &self.state.subsurfaces[index]
     }
@@ -707,14 +715,30 @@ impl Client {
         surface: &wl_surface::WlSurface,
         rects: &[(i32, i32, i32, i32)],
     ) {
-        let qh = self.queue.handle();
+        let region = self.region(rects);
+        surface.set_opaque_region(Some(&region));
+        region.destroy();
+    }
+
+    /// Says where `surface` takes the pointer, for its next commit: rectangles
+    /// `(x, y, width, height)` in logical units; nowhere with none.
+    pub fn set_input_region(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        rects: &[(i32, i32, i32, i32)],
+    ) {
+        let region = self.region(rects);
+        surface.set_input_region(Some(&region));
+        region.destroy();
+    }
+
+    fn region(&self, rects: &[(i32, i32, i32, i32)]) -> wl_region::WlRegion {
         let compositor = self.state.compositor.as_ref().expect("wl_compositor");
-        let region = compositor.create_region(&qh, ());
+        let region = compositor.create_region(&self.queue.handle(), ());
         for &(x, y, width, height) in rects {
             region.add(x, y, width, height);
         }
-        surface.set_opaque_region(Some(&region));
-        region.destroy();
+        region
     }
 
     /// Makes a subsurface that left its parent one of `parent`'s.

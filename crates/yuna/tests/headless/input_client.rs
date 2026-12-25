@@ -18,7 +18,9 @@ use wayland_client::protocol::{
     wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer,
     wl_registry, wl_seat, wl_surface,
 };
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, event_created_child};
+use wayland_client::{
+    Connection, Dispatch, DispatchError, EventQueue, QueueHandle, WEnum, event_created_child,
+};
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
 };
@@ -32,6 +34,9 @@ use yuna_types::SeatId;
 use crate::client::Client;
 
 pub use wp_cursor_shape_device_v1::Shape;
+
+/// The newest version of `wl_seat` the client reads.
+const NEWEST_SEAT: u32 = 8;
 
 /// One event of the seat's pointer, keyboard or data device, in the order it came.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +66,11 @@ pub enum InputEvent {
     },
     /// A wheel's steps, in 120ths.
     Value120 {
+        horizontal: bool,
+        steps: i32,
+    },
+    /// A wheel's whole steps, as a pointer older than version 8 is told them.
+    Discrete {
         horizontal: bool,
         steps: i32,
     },
@@ -124,6 +134,8 @@ pub struct InputClient {
 /// What the client's input objects hold and received.
 #[derive(Default)]
 pub struct InputState {
+    /// The newest version of `wl_seat` it binds.
+    seat_version: u32,
     /// Every `wl_seat`, with the name it gave and whether it has a pointer.
     seats: Vec<(wl_seat::WlSeat, Option<String>, bool)>,
     cursor_shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
@@ -167,32 +179,55 @@ impl InputClient {
     /// named `seat_name`: its own seat's (`agent-<id>`), or another's, as a client that would
     /// listen to another seat does.
     pub fn connect(compositor: &mut Compositor, seat: SeatId, seat_name: &str) -> InputClient {
+        InputClient::connect_at(compositor, seat, seat_name, NEWEST_SEAT)
+    }
+
+    /// As [`InputClient::connect`], for an older program: it binds `wl_seat` at `seat_version`.
+    pub fn connect_at(
+        compositor: &mut Compositor,
+        seat: SeatId,
+        seat_name: &str,
+        seat_version: u32,
+    ) -> InputClient {
         let client = Client::connect_to(compositor, seat);
-        InputClient::bind_input(client, compositor, seat_name)
+        InputClient::bind_input(client, compositor, seat_name, seat_version)
     }
 
     /// As [`InputClient::connect`], for a spy: a client of `seat` shown every seat's globals,
     /// which may take another seat's `wl_seat` (`Client::connect_seeing_every_seat`).
     pub fn connect_spy(compositor: &mut Compositor, seat: SeatId, seat_name: &str) -> InputClient {
         let client = Client::connect_seeing_every_seat(compositor, seat);
-        InputClient::bind_input(client, compositor, seat_name)
+        InputClient::bind_input(client, compositor, seat_name, NEWEST_SEAT)
     }
 
     /// As [`InputClient::connect`], to the Yuna process whose socket is at `path`, for the seat
     /// it serves.
     pub fn connect_to_process(path: &Path, seat_name: &str) -> InputClient {
         let client = Client::connect_to_process(path);
-        InputClient::bind_input_with(client, seat_name, InputClient::roundtrip_with_process)
+        InputClient::bind_input_with(
+            client,
+            seat_name,
+            NEWEST_SEAT,
+            InputClient::roundtrip_with_process,
+        )
     }
 
-    fn bind_input(client: Client, compositor: &mut Compositor, seat_name: &str) -> InputClient {
-        InputClient::bind_input_with(client, seat_name, |input| input.roundtrip(compositor))
+    fn bind_input(
+        client: Client,
+        compositor: &mut Compositor,
+        seat_name: &str,
+        seat_version: u32,
+    ) -> InputClient {
+        InputClient::bind_input_with(client, seat_name, seat_version, |input| {
+            input.roundtrip(compositor);
+        })
     }
 
     /// Takes the seat's input objects, `roundtrip` waiting for each answer.
     fn bind_input_with(
         client: Client,
         seat_name: &str,
+        seat_version: u32,
         mut roundtrip: impl FnMut(&mut InputClient),
     ) -> InputClient {
         let queue = client.connection().new_event_queue();
@@ -203,7 +238,10 @@ impl InputClient {
         let mut input = InputClient {
             client,
             queue,
-            state: InputState::default(),
+            state: InputState {
+                seat_version,
+                ..InputState::default()
+            },
         };
         // The seats, then their names.
         roundtrip(&mut input);
@@ -246,6 +284,14 @@ impl InputClient {
             .expect("the input events are read");
     }
 
+    /// As [`InputClient::roundtrip`], for a client that may break the protocol
+    /// (`Client::try_roundtrip`).
+    pub fn try_roundtrip(&mut self, compositor: &mut Compositor) -> Result<(), DispatchError> {
+        self.client.try_roundtrip(compositor)?;
+        self.queue.dispatch_pending(&mut self.state)?;
+        Ok(())
+    }
+
     /// As [`InputClient::roundtrip`], with Yuna run as a process.
     pub fn roundtrip_with_process(&mut self) {
         self.client.roundtrip_with_process();
@@ -261,6 +307,15 @@ impl InputClient {
         self.queue
             .dispatch_pending(&mut self.state)
             .expect("the input events are read");
+    }
+
+    /// Takes another pointer and another keyboard of its first `wl_seat`, as a second toolkit in
+    /// one program does; their events are recorded with those of the first.
+    pub fn take_pointer_and_keyboard_again(&mut self) {
+        let qh = self.queue.handle();
+        let seat = &self.state.seats[0].0;
+        seat.get_pointer(&qh, ());
+        seat.get_keyboard(&qh, ());
     }
 
     /// The `wl_seat` named `name`, to name in a request.
@@ -434,9 +489,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for InputState {
         match interface.as_str() {
             "wl_seat" => {
                 let index = state.seats.len();
-                state
-                    .seats
-                    .push((registry.bind(name, version.min(8), qh, index), None, false));
+                state.seats.push((
+                    registry.bind(name, version.min(state.seat_version), qh, index),
+                    None,
+                    false,
+                ));
             }
             "wp_cursor_shape_manager_v1" => {
                 state.cursor_shapes = Some(registry.bind(name, 1, qh, ()));
@@ -523,6 +580,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for InputState {
             wl_pointer::Event::AxisValue120 { axis, value120 } => InputEvent::Value120 {
                 horizontal: horizontal(&axis),
                 steps: value120,
+            },
+            wl_pointer::Event::AxisDiscrete { axis, discrete } => InputEvent::Discrete {
+                horizontal: horizontal(&axis),
+                steps: discrete,
             },
             wl_pointer::Event::Frame => InputEvent::Frame,
             _ => return,

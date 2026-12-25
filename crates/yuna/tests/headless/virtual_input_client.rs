@@ -143,6 +143,16 @@ impl VirtualDriver {
         pointer.frame();
     }
 
+    /// As [`VirtualDriver::move_to`], the frame left open.
+    pub fn move_to_without_frame(
+        &self,
+        index: usize,
+        (x, y): (u32, u32),
+        (width, height): (u32, u32),
+    ) {
+        self.pointers[index].motion_absolute(0, x, y, width, height);
+    }
+
     /// Moves pointer `index` by (`dx`, `dy`), and ends the frame.
     pub fn move_by(&self, index: usize, dx: f64, dy: f64) {
         let pointer = &self.pointers[index];
