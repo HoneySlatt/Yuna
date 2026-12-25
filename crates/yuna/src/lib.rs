@@ -42,6 +42,7 @@ mod frames;
 mod input;
 pub mod ipc;
 mod keymap;
+mod locks;
 pub mod mcp;
 mod output;
 mod popups;

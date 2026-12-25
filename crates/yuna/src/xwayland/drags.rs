@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 use wayland_server::protocol::wl_data_device_manager::DndAction;
@@ -39,14 +39,9 @@ use super::drag_session::{DragAction, DragKey, Effect, Pick, Pressed, SeatDrags}
 use super::manager::{Command, ManagerEvent};
 use crate::clock::Deadline;
 use crate::input::Hit;
+use crate::locks::lock;
 use crate::selection::{DragOffer, DragSource, MimeTypesForX11, reader_pipe};
 use crate::state::State;
-
-/// Locks `mutex`, which only Yuna's thread holds: a panic while it was held is fatal to Yuna
-/// already (ADR-0080), so a poisoned lock is read as it is.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// What a drag's action is in `wl_data_device`'s terms.
 fn dnd_action(action: DragAction) -> DndAction {

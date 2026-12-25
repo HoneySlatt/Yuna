@@ -8,7 +8,7 @@
 //! the errors are those the protocols name.
 
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use wayland_protocols::ext::data_control::v1::server::{
     ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
@@ -35,6 +35,7 @@ use wayland_server::{
 use yuna_types::SeatId;
 
 use super::{DragSource, MAX_DEVICES_PER_CLIENT, SelectionOwner};
+use crate::locks::lock;
 use crate::seats::{seat_of_client, seat_of_wl_seat};
 use crate::security_context::is_trusted;
 use crate::state::State;
@@ -85,10 +86,8 @@ impl Default for Offered {
 }
 
 impl Offers {
-    /// Its state: only Yuna's thread holds the lock, and a panic while it does is fatal to Yuna
-    /// already (ADR-0080), so a poisoned one is read as it is.
     fn lock(&self) -> MutexGuard<'_, Offered> {
-        self.offered.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.offered)
     }
 
     /// Adds `mime_type`, unless it passes [`MAX_MIME_TYPES_PER_SOURCE`] or

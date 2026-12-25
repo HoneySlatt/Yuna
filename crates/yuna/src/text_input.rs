@@ -17,7 +17,7 @@
 //! `input.rs` decides what is typed through a text field, `frames.rs` when the keyboard moves.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::{
     self, ZwpTextInputManagerV3,
@@ -30,6 +30,7 @@ use yuna_types::SeatId;
 
 use crate::Error;
 use crate::frame_record::InputKind;
+use crate::locks::lock;
 use crate::seats::{seat_of_client, seat_of_wl_seat};
 use crate::state::State;
 
@@ -80,10 +81,8 @@ struct FieldState {
 }
 
 impl TextField {
-    /// Its state: only Yuna's thread holds the lock, and a panic while it does is fatal to Yuna
-    /// already (ADR-0080), so a poisoned one is read as it is.
     fn lock(&self) -> MutexGuard<'_, FieldState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 

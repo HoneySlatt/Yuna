@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixListener;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use rustix::net::{AddressFamily, SocketType, sockopt};
 use wayland_protocols::wp::security_context::v1::server::wp_security_context_manager_v1::{
@@ -31,6 +31,7 @@ use wayland_server::backend::ClientId;
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 use yuna_types::SeatId;
 
+use crate::locks::lock;
 use crate::seats::seat_of_client;
 use crate::state::{Access, ClientState, State};
 
@@ -130,10 +131,8 @@ struct Making {
 }
 
 impl Context {
-    /// Its state: only Yuna's thread holds the lock, and a panic while it does is fatal to Yuna
-    /// already (ADR-0080), so a poisoned one is read as it is.
     fn lock(&self) -> MutexGuard<'_, Making> {
-        self.making.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.making)
     }
 }
 

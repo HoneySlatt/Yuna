@@ -10,7 +10,7 @@
 
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use wayland_server::backend::ClientId;
 use wayland_server::protocol::wl_data_device_manager::DndAction;
@@ -21,6 +21,7 @@ use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
 use yuna_types::SeatId;
 
 use super::protocol::{drag_devices, offers_of};
+use crate::locks::lock;
 use crate::state::State;
 use crate::xwayland::X11DragSource;
 
@@ -198,10 +199,8 @@ pub(crate) struct TargetOffer {
 }
 
 impl Answers {
-    /// Its state: only Yuna's thread holds the lock, and a panic while it does is fatal to Yuna
-    /// already (ADR-0080), so a poisoned one is read as it is.
     fn lock(&self) -> MutexGuard<'_, OfferState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// Whether what the target answers still counts: the drag is over it, or dropped there.

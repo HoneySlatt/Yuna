@@ -265,6 +265,7 @@ wires the crate behind a switch.
 | [`keymap.rs`](../crates/yuna/src/keymap.rs) | an agent's seat's keymap, and which keys type each keysym |
 | [`text_input.rs`](../crates/yuna/src/text_input.rs) | `text-input-v3`, Yuna as the input method of agents' seats |
 | [`virtual_input.rs`](../crates/yuna/src/virtual_input.rs) | the virtual keyboard and pointer of agents' seats' clients |
+| [`locks.rs`](../crates/yuna/src/locks.rs) | the lock of what Yuna's thread alone holds |
 | [`security_context.rs`](../crates/yuna/src/security_context.rs) | `wp-security-context-v1`: sandboxes' sockets, and which clients see the sensitive protocols |
 | [`sent_actions.rs`](../crates/yuna/src/sent_actions.rs) | the last keys and buttons each seat's clients were sent |
 | [`selection/`](../crates/yuna/src/selection/mod.rs) | the clipboard, the primary selection, data control and a drag's data; the selections Yuna holds itself |
