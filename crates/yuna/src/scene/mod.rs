@@ -232,16 +232,19 @@ impl SceneFeed {
             Ok(Latch::Busy) => Err(no_frame(id, "its last list is still out")),
             Err(e) => Err(no_frame(id, e)),
         }?;
-        let missing = target.frame.map_or(0, |frame| frame.missing);
+        let frame = target.frame;
+        let (missing, layered) = frame.map_or((0, false), |frame| (frame.missing, frame.layered));
         if drawn.is_some()
-            && missing > 0
+            && (missing > 0 || layered)
             && let Some(not_logged) = self.undrawn.failed(state.clock.now())
         {
             tracing::warn!(
                 output = id.0,
                 missing,
+                layered,
                 since_last_line = not_logged,
-                "a frame lacks buffers that could not be read or had no memory"
+                "a frame lacks buffers that could not be read or had no memory, or, layered, the \
+                 memory to fade or round a window as one picture"
             );
         }
         Ok(drawn)
@@ -343,8 +346,9 @@ impl SceneFeed {
         self.scene.return_list(list, &mut self.effects);
         let (frame, _) = waited.map_err(|e| not_drawn(id, e))?;
         target.frame = Some(frame);
-        // One that lacked a client's pixels is shown, and the next is drawn whole.
-        target.whole_next = frame.missing > 0;
+        // One that lacked a client's pixels, or the memory to join a group as one picture, is
+        // shown, and the next is drawn whole.
+        target.whole_next = frame.missing > 0 || frame.layered;
         Ok(Some(damaged))
     }
 
