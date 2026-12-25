@@ -561,6 +561,32 @@ fn a_pool_shrunk_under_its_buffer_ends_its_client_alone() {
     the_others_go_on(&mut compositor, start, &mut sentinel);
 }
 
+/// A client resizes a pool to nothing, to a negative size, then to fewer bytes than it has, which
+/// `wl_shm_pool.resize` never allows: each time, the client alone ends, with its window. Smithay
+/// told a client the first two, then went on with the size, and panicked on 0
+/// ([#26](https://github.com/HoneySlatt/Yuna/issues/26)).
+#[test]
+fn a_pool_resized_to_nothing_or_less_ends_its_client_alone() {
+    let mut compositor = manual_compositor();
+    let start = compositor.now();
+    let mut sentinel = sentinel(&mut compositor, start);
+    for size in [0, -1, i32::MIN, 2048] {
+        let mut client = Client::connect(&mut compositor);
+        open_and_commit(&mut compositor, &mut client, BLUE);
+        client.resize_pool(4096, size);
+        assert_eq!(
+            client.protocol_error(&mut compositor),
+            ProtocolError {
+                interface: "wl_shm_pool".to_owned(),
+                code: wl_shm::Error::InvalidFd as u32,
+            },
+            "resized to {size}"
+        );
+        drop(client);
+        the_others_go_on(&mut compositor, start, &mut sentinel);
+    }
+}
+
 /// A client commits a new frame of its window and of its popup, with frame callbacks and
 /// feedback, then leaves before the boundary: the frame is drawn, once, at boundary 3; its window
 /// closes when the display sees it gone, and the next boundary draws without it.

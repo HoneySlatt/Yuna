@@ -617,7 +617,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/HoneySlatt/smithay.git?rev=4b54d2f1728972a366adb53474c4def94c5942c0#4b54d2f1728972a366adb53474c4def94c5942c0"
+source = "git+https://github.com/HoneySlatt/smithay.git?rev=76f2b326eb7d5c99ccb38412ca92d884525496eb#76f2b326eb7d5c99ccb38412ca92d884525496eb"
 dependencies = [
  "appendlist",
  "bitflags",

@@ -187,7 +187,7 @@
           # Yuna's fork of Smithay, a git dependency: its hash changes with the revision
           # Cargo.toml pins (docs/smithay-patches.md).
           outputHashes = {
-            "smithay-0.7.0" = "sha256-6phGfjIFcCeuiXp87MBYVDcNmqC7Nxv7g/PCVldUvtw=";
+            "smithay-0.7.0" = "sha256-F4Qggaaqeao2g4xG3wG5f/Bo8d8AzAUZKrYfax9DzGM=";
           };
         };
         cargoBuildFlags = [

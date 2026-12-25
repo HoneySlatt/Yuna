@@ -567,6 +567,15 @@ impl Client {
         buffer
     }
 
+    /// Creates a pool of shared memory of `from` bytes, then asks it to be `to` bytes, whatever
+    /// that is.
+    pub fn resize_pool(&mut self, from: i32, to: i32) {
+        let file = pixel_file(&vec![0; from as usize / 4]);
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let pool = shm.create_pool(file.as_fd(), from, &self.queue.handle(), ());
+        pool.resize(to);
+    }
+
     /// Adds a desynchronised subsurface of 50 × 50 pixels at (10, 10) in `window`, and commits
     /// it; its parent is not committed.
     pub fn add_subsurface(&mut self, window: usize) -> usize {
