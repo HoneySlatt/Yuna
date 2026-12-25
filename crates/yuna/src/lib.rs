@@ -52,6 +52,7 @@ mod scene;
 mod screencopy;
 mod seats;
 mod selection;
+mod sent_actions;
 mod shell;
 mod state;
 mod tasks;

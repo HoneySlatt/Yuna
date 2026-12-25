@@ -2,10 +2,11 @@
 //! (`zwp_primary_selection_device_manager_v1`) and `ext-data-control-v1`, Yuna's own.
 //!
 //! Each seat has its own two selections ([`SeatSelections`]), which follow its keyboard focus: a
-//! client is offered them just before its `enter` ([`State::give_selections_to`]), and only the
-//! client with the focus may set them. A seat's focus is only on its own clients, so a selection
-//! never crosses seats. Between Wayland clients, Yuna never touches the data they pass each
-//! other: a reader's pipe goes to the source's client, and a selection lasts as long as its
+//! client is offered them just before its `enter` ([`State::give_selections_to`]). The client with
+//! the focus may set them, and another that answers an action of the user's later than the last
+//! copy ([`State::action_answered`]). A client is offered and sets its own seat's alone, so a
+//! selection never crosses seats. Between Wayland clients, Yuna never touches the data they pass
+//! each other: a reader's pipe goes to the source's client, and a selection lasts as long as its
 //! source. A data-control client reads and sets its own seat's selections without the focus.
 //!
 //! A selection has one owner at a time ([`SelectionOwner`]): a Wayland client's source, or one of
@@ -41,6 +42,7 @@ use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::{Client, DisplayHandle, Resource};
 use yuna_types::SeatId;
 
+use crate::sent_actions::ActionNumber;
 use crate::state::State;
 use crate::xwayland::{MAX_MIME_TYPE_BYTES, MAX_MIME_TYPES, Selection};
 
@@ -73,7 +75,7 @@ struct SeatSelections {
     clipboard: SeatSelection,
     primary: SeatSelection,
     /// The client of the surface with the seat's keyboard: it is told the selections, and may
-    /// set them.
+    /// always set them.
     focused: Option<Client>,
     /// Each client's devices on the seat, [`MAX_DEVICES_PER_CLIENT`] at most, in the order it
     /// made them; a client without any has no entry.
@@ -87,6 +89,9 @@ struct SeatSelection {
     /// Counts each change Wayland's side made, a client or an agent, and each source of theirs
     /// that went: what tells X11's manager a selection newer than the one it knew.
     wayland_serial: u64,
+    /// The latest of the user's actions it was set in answer to: only a client with the
+    /// keyboard sets another in answer to an earlier one.
+    action: ActionNumber,
 }
 
 /// Who a seat's selection is from. Each offer a client is given keeps a copy, and still reads
@@ -287,7 +292,8 @@ impl State {
 
     /// Offers `seat`'s clipboard and primary selection to the client of `focused`, the surface
     /// about to get the seat's keyboard focus; with none, to no client. A client that gets them
-    /// is told what they hold, and may set them from now on; the one that loses them may not.
+    /// is told what they hold, and may set them from now on; the one that loses them may then
+    /// only answer a later action of the user's ([`State::action_answered`]).
     pub(crate) fn give_selections_to(&mut self, seat: SeatId, focused: Option<&WlSurface>) {
         let client = focused.and_then(Resource::client);
         let Some(selections) = self.seat_selections(seat) else {
@@ -301,6 +307,39 @@ impl State {
             for selection in Selection::BOTH {
                 self.tell_client(seat, &client.id(), selection, true);
             }
+        }
+    }
+
+    /// The action of the user's that `client` answers when it sets `seat`'s `selection`, or
+    /// clears it, naming `serial`; none when it may not
+    /// ([ADR-0219](../../../../docs/adr/0219-who-sets-a-selection-the-keyboard-or-a-later-action.md)).
+    /// The client with the keyboard always may: the action it names, or, for one that has none
+    /// to name, the seat's last. Another may only answer an action the seat did send it, no
+    /// earlier than the one the selection was set for. A menu without the keyboard copies so, and
+    /// a program left behind never undoes a newer copy.
+    fn action_answered(
+        &self,
+        seat: SeatId,
+        client: &ClientId,
+        selection: Selection,
+        serial: u32,
+    ) -> Option<ActionNumber> {
+        let sent = &self.seat(seat)?.sent_actions;
+        let selections = self.selections.seats.get(&seat)?;
+        let named = sent.number_of(serial, client);
+        if selections.has_focus(client) {
+            return Some(named.unwrap_or(sent.latest()));
+        }
+        named.filter(|&action| action >= selections.selection(selection).action)
+    }
+
+    /// Notes that `seat`'s `selection` is set in answer to `action`; with none, by an agent, an
+    /// X11 owner or a data-control client, which name no action: to the seat's last.
+    fn note_answer(&mut self, seat: SeatId, selection: Selection, action: Option<ActionNumber>) {
+        let latest = self.seat(seat).map_or(0, |data| data.sent_actions.latest());
+        if let Some(selections) = self.seat_selections(seat) {
+            let held = selections.selection_mut(selection);
+            held.action = held.action.max(action.unwrap_or(latest));
         }
     }
 
@@ -331,6 +370,7 @@ impl State {
             offer,
             mime_types: mime_types.into(),
         };
+        self.note_answer(seat, selection, None);
         self.replace_selection(seat, selection, Some(owner));
     }
 
@@ -349,6 +389,7 @@ impl State {
         selection: Selection,
         text: Arc<[u8]>,
     ) {
+        self.note_answer(seat, selection, None);
         self.set_selection_on_wayland(seat, selection, Some(SelectionOwner::Agent(text)));
     }
 
@@ -356,6 +397,7 @@ impl State {
     /// X11 is told at the round's end, the manager releasing the X11 selection it holds for
     /// Wayland. An X11 owner's stays its own in X11 (`docs/debt.md`).
     pub(crate) fn clear_selection_for_agent(&mut self, seat: SeatId, selection: Selection) {
+        self.note_answer(seat, selection, None);
         self.set_selection_on_wayland(seat, selection, None);
     }
 

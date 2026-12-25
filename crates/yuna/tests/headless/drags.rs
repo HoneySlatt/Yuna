@@ -24,8 +24,8 @@ struct Drag {
     onto: WindowId,
 }
 
-/// Opens a drawn window of `client`.
-fn open(compositor: &mut Compositor, client: &mut Client) {
+/// Opens a drawn window of `client`, half an output wide at most, so that two show at once.
+pub fn open(compositor: &mut Compositor, client: &mut Client) {
     let window = client.open_window(compositor);
     client.ack(window);
     client.attach(window, 640, 480, RED);

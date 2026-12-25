@@ -44,6 +44,7 @@ use crate::command::refusal;
 use crate::frame_record::SeatRecord;
 use crate::keymap::{KeyboardLayout, SeatKeymap};
 use crate::popups::ActivePopupGrab;
+use crate::sent_actions::SentActions;
 use crate::state::{ClientState, OWNER_SEAT, State};
 use crate::{ClientArrival, ClientProcess, Error};
 
@@ -96,6 +97,9 @@ pub(crate) struct SeatData {
     /// The serial of the last button press and the toplevel surface of the window under the
     /// pointer then.
     pub last_button_press: Option<(Serial, WlSurface)>,
+    /// The latest keys and buttons its clients were sent, which a request to set a selection
+    /// may name.
+    pub sent_actions: SentActions,
     /// The buttons its pointer holds, in the order they were pressed:
     /// [`MAX_HELD_BUTTONS`](crate::input::MAX_HELD_BUTTONS) at most.
     pub pressed_buttons: Vec<u32>,
@@ -194,6 +198,7 @@ impl SeatData {
             cursor: CursorImageStatus::default_named(),
             last_key_press: None,
             last_button_press: None,
+            sent_actions: SentActions::default(),
             pressed_buttons: Vec::new(),
             pointer_moved: false,
             pointer_origin: None,

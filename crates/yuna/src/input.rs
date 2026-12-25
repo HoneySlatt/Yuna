@@ -581,6 +581,7 @@ impl State {
             data.pressed_buttons.retain(|held| *held != button);
         }
         self.record_input(seat, InputKind::Button);
+        self.note_action(seat, serial, pointer.current_focus());
         self.send_button(&pointer, button, pressed, serial);
         self.after_popup_grab_input(seat);
         if !pressed
@@ -855,6 +856,7 @@ impl State {
         }
         self.record_input(seat, InputKind::Key);
         let serial = SERIAL_COUNTER.next_serial();
+        self.note_action(seat, serial, keyboard.current_focus());
         let time = self.input_time();
         keyboard.input_from_source::<(), _>(source, self, key, state, serial, time, |_, _, _| {
             FilterResult::Forward
@@ -866,6 +868,17 @@ impl State {
             data.last_key_press = Some((serial, focus));
         }
         Ok(())
+    }
+
+    /// Records that `seat` sends the key or the button of `serial` to `surface`'s client, if to
+    /// any: it may then answer it from wherever the keyboard is ([`SentActions`]).
+    ///
+    /// [`SentActions`]: crate::sent_actions::SentActions
+    fn note_action(&mut self, seat: SeatId, serial: Serial, surface: Option<WlSurface>) {
+        let client = surface.as_ref().and_then(Resource::client);
+        if let Some((data, client)) = self.seat_mut(seat).zip(client) {
+            data.sent_actions.add(serial.into(), client.id());
+        }
     }
 
     /// Refuses a press of `key` on `keyboard` that would make it hold more than

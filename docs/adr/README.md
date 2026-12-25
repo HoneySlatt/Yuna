@@ -238,6 +238,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0215](0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md) | A floating X11 window opens where it asks, and stays above if it asks | Accepted; supersedes in part 0110 |
 | [0216](0216-a-window-never-captured-is-hidden-from-what-asks-yuna.md) | A window never captured is hidden from what asks Yuna | Accepted; supersedes in part 0061 |
 | [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md) | A group faded or rounded: one picture, an image only where its layers overlap | Accepted; supersedes in part 0188, 0199, 0206 and 0213 |
+| [0219](0219-who-sets-a-selection-the-keyboard-or-a-later-action.md) | Who sets a selection: the client with the keyboard, or one answering a later action | Accepted |
 | [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md) | `yuna mcp`: a small front that starts a Yuna for each seat | Accepted; supersedes in part 0117, 0120 and 0184 |
 | [0223](0223-the-seats-rules-a-pure-crate-and-one-input-chain.md) | The seat's rules: a pure crate, and one input chain | Accepted; supersedes in part 0136 and 0159 |
 | [0224](0224-keyboards-that-share-a-keymap-share-a-state-compiled-on-the-state-thread.md) | Keyboards that share a keymap share a state, compiled on the state thread | Accepted |

@@ -7,8 +7,11 @@
 
 use std::time::Duration;
 
-use yuna::Compositor;
+use yuna::{BUTTON_LEFT, Compositor};
+use yuna_types::{SeatId, WindowId};
 
+use crate::drags::open;
+use crate::seats::{inside, settle, two_seats, windows_of};
 use crate::selection_client::SelectionClient;
 use crate::selection_client::SelectionEvent::{
     Clipboard, ControlClipboard, ControlPrimary, Primary,
@@ -110,12 +113,11 @@ fn the_primary_selection_follows_the_focus_from_one_client_to_another() {
 }
 
 /// Story 3: a client without the focus sets the clipboard and the primary selection, with the
-/// serial of the `enter` it got when it had the focus, then with a serial the seat never sent.
-/// Smithay takes a selection only from the client with the keyboard focus: each request is
-/// ignored, the client with the focus and the data-control client get no new event, and the
-/// sources are never used.
+/// serial of the `enter` it got when it had the focus, which answers no action of the user's,
+/// then with a serial the seat never sent. Each request is refused: the client with the focus and
+/// the data-control client get no new event, and the sources are cancelled, never used.
 #[test]
-fn a_selection_from_a_client_without_the_focus_is_ignored() {
+fn a_selection_from_a_client_without_the_focus_is_refused() {
     let mut compositor = manual_compositor();
     let mut focused = SelectionClient::connect(&mut compositor);
     let mut other = SelectionClient::connect(&mut compositor);
@@ -148,16 +150,15 @@ fn a_selection_from_a_client_without_the_focus_is_ignored() {
     for source in sources {
         let source = other.source(source);
         assert!(source.asked.is_empty());
-        assert!(!source.cancelled);
+        assert!(source.cancelled, "a refused client is told");
     }
     settle_and_rest(&mut compositor);
 }
 
-/// Smithay checks the focus, not the serial (`docs/debt.md`): the client with the focus sets the
-/// clipboard naming a serial the seat never sent, and the selection is taken. This pins the gap
-/// down until Yuna checks serials.
+/// The client with the focus sets the clipboard naming a serial the seat never sent, and the
+/// selection is taken: some programs copy with no action of the user's to name (ADR-0219).
 #[test]
-fn the_serial_of_the_client_with_the_focus_is_not_checked() {
+fn the_client_with_the_focus_copies_whatever_serial_it_names() {
     let mut compositor = manual_compositor();
     let mut focused = SelectionClient::connect(&mut compositor);
     let mut manager = SelectionClient::connect_data_control(&mut compositor);
@@ -601,4 +602,145 @@ fn a_clients_devices_are_bounded() {
     // One of the 32 is its primary selection's.
     assert_eq!(client.state.events.len() - before, 31);
     settle_and_rest(&mut compositor);
+}
+
+/// Two clients of an agent's seat, each with a window and the seat's pointer, the second's with
+/// the keyboard.
+struct TwoWindows {
+    compositor: Compositor,
+    seat: SeatId,
+    /// The windows of [`TwoWindows::clients`], in order.
+    windows: Vec<WindowId>,
+    clients: [SelectionClient; 2],
+}
+
+/// The client whose window has no keyboard at first, and the one whose has it.
+const BEHIND: usize = 0;
+const FRONT: usize = 1;
+
+impl TwoWindows {
+    fn open() -> TwoWindows {
+        let (mut compositor, seat, _) = two_seats();
+        let clients = [(); 2].map(|()| {
+            let mut client = SelectionClient::connect_to(&mut compositor, seat);
+            client.take_pointer(&mut compositor);
+            open(&mut compositor, &mut client.client);
+            client
+        });
+        let windows = windows_of(&compositor, seat);
+        assert_eq!(compositor.keyboard_window(seat), Some(windows[FRONT]));
+        TwoWindows {
+            compositor,
+            seat,
+            windows,
+            clients,
+        }
+    }
+
+    /// Clicks the window of client `at`, which takes the keyboard and reads the click: its
+    /// press's serial.
+    fn click(&mut self, at: usize) -> u32 {
+        let (output, x, y) = inside(&self.compositor, self.windows[at]);
+        self.compositor
+            .pointer_move(self.seat, Some(output), x, y)
+            .expect("a move");
+        for pressed in [true, false] {
+            self.compositor
+                .pointer_button(self.seat, BUTTON_LEFT, pressed)
+                .expect("a button");
+        }
+        self.roundtrip();
+        self.clients[at].press_serial()
+    }
+
+    fn roundtrip(&mut self) {
+        for client in &mut self.clients {
+            client.roundtrip(&mut self.compositor);
+        }
+    }
+
+    /// Client `at` copies in answer to `serial`: whether it was refused.
+    fn copy(&mut self, at: usize, serial: u32) -> bool {
+        let source = self.clients[at].set_clipboard(&[TEXT], serial);
+        self.clients[at].roundtrip(&mut self.compositor);
+        self.roundtrip();
+        self.clients[at].source(source).cancelled
+    }
+
+    /// How many times client `at` was told a new clipboard.
+    fn told(&self, at: usize) -> usize {
+        let events = &self.clients[at].state.events;
+        events
+            .iter()
+            .filter(|e| matches!(e, Clipboard(Some(_))))
+            .count()
+    }
+}
+
+/// A client copies late, once the keyboard left it for another window: it names the click it
+/// answers, and the client with the keyboard is offered the copy. A menu that never takes the
+/// keyboard copies so too. It may copy again for the same click.
+#[test]
+fn a_client_without_the_focus_copies_in_answer_to_a_click() {
+    let mut two = TwoWindows::open();
+    let click = two.click(BEHIND);
+    two.click(FRONT);
+    settle(&mut two.compositor);
+    assert_eq!(
+        two.compositor.keyboard_window(two.seat),
+        Some(two.windows[FRONT])
+    );
+    assert!(!two.copy(BEHIND, click));
+    assert_eq!(two.told(FRONT), 1);
+    assert!(!two.copy(BEHIND, click));
+    assert_eq!(two.told(FRONT), 2);
+}
+
+/// A client left behind cannot undo a newer copy: its own click came before the click the last
+/// copy answered, and the other's click was never sent to it. Its source set again, still the
+/// clipboard, is not cancelled.
+#[test]
+fn a_copy_older_than_the_last_is_refused() {
+    let mut two = TwoWindows::open();
+    let old = two.click(BEHIND);
+    let held = two.clients[BEHIND].set_clipboard(&[TEXT], old);
+    let newer = two.click(FRONT);
+    settle(&mut two.compositor);
+    assert_eq!(
+        two.compositor.keyboard_window(two.seat),
+        Some(two.windows[FRONT])
+    );
+    two.clients[BEHIND].set_clipboard_source(held, NEVER_SENT);
+    two.roundtrip();
+    assert!(!two.clients[BEHIND].source(held).cancelled);
+
+    assert!(!two.copy(FRONT, newer));
+    assert!(two.clients[BEHIND].source(held).cancelled, "replaced");
+    let told = two.told(FRONT);
+    for serial in [old, newer, NEVER_SENT] {
+        assert!(two.copy(BEHIND, serial), "serial {serial} is refused");
+    }
+    assert_eq!(two.told(FRONT), told);
+}
+
+/// Yuna remembers a seat's last 128 actions: a client that names an older one is refused, as if
+/// it had never been sent it.
+#[test]
+fn a_seat_remembers_its_last_actions_alone() {
+    let mut two = TwoWindows::open();
+    let click = two.click(BEHIND);
+    two.click(FRONT);
+    settle(&mut two.compositor);
+    // The click's press is followed by its release, the other click's two, then 62 taps: 128
+    // actions, the press the first of them.
+    let tap = |two: &mut TwoWindows, count: usize| {
+        for _ in 0..count {
+            two.compositor.tap_keys(two.seat, "a").expect("a tap");
+        }
+        two.roundtrip();
+    };
+    tap(&mut two, 62);
+    assert!(!two.copy(BEHIND, click));
+    tap(&mut two, 1);
+    assert!(two.copy(BEHIND, click));
 }

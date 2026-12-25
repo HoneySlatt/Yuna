@@ -165,10 +165,6 @@ read again.
   2a, M2.14 (selections and text), through security-context or a rule for privileged clients, with
   one seat per Yuna ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)). No
   agent's client sees it: a clipboard manager does not work on an agent's seat.
-- Smithay `8fd9fe0` checks that a selection request comes from the client with the keyboard
-  focus, not the serial it names: that client may set a selection with any serial, not only in
-  answer to its own input. Checking it needs a patch to Smithay; a test pins the gap down
-  (`the_serial_of_the_client_with_the_focus_is_not_checked`).
 - A Wayland drag's icon (`wl_drag_icon`) is dropped, and the cursors clients ask are recorded,
   not drawn: a capture shows neither, and a client asking cursors painted into its frames gets
   none. An X11 drag's icon is a menu, drawn. Touch has no drag: Yuna has no touch. Since M2.7b
@@ -813,8 +809,8 @@ Yuna's code were not traced.
   windows floating by the owner's choice (ADR-0149).
 - **Selections.** A selection set with serial 0 by a client without the keyboard is not offered to
   the focused client (`CopyCutPaste`, `PrimarySelection`). WLCS says its test works only "while Mir
-  fails to validate the serial": Yuna's refusal may be right. Its rule is put to the owner at M2.14
-  (selections and text).
+  fails to validate the serial". Kept: the owner's rule
+  ([ADR-0219](adr/0219-who-sets-a-selection-the-keyboard-or-a-later-action.md)).
 - **Viewporter, fractional scale and decorations.**
   - A second viewport or fractional scale on one surface raises its error on `wl_surface`, not on
     its manager.

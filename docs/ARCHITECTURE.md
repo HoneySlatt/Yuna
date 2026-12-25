@@ -265,6 +265,7 @@ wires the crate behind a switch.
 | [`keymap.rs`](../crates/yuna/src/keymap.rs) | an agent's seat's keymap, and which keys type each keysym |
 | [`text_input.rs`](../crates/yuna/src/text_input.rs) | `text-input-v3`, Yuna as the input method of agents' seats |
 | [`virtual_input.rs`](../crates/yuna/src/virtual_input.rs) | the virtual keyboard and pointer of agents' seats' clients |
+| [`sent_actions.rs`](../crates/yuna/src/sent_actions.rs) | the last keys and buttons each seat's clients were sent |
 | [`selection/`](../crates/yuna/src/selection/mod.rs) | the clipboard, the primary selection, data control and a drag's data; the selections Yuna holds itself |
 | [`capture.rs`](../crates/yuna/src/capture.rs) | captures: which frame, which pixels, the image's mapping |
 | [`screencopy.rs`](../crates/yuna/src/screencopy.rs) | `ext-image-copy-capture-v1`, on captures |
@@ -745,9 +746,12 @@ selection never crosses seats. [`selection/`](../crates/yuna/src/selection/mod.r
 each, and gives its protocols one part each: the requests and offers of `wl_data_device`,
 `primary-selection` and `ext-data-control` (`protocol.rs`), a drag's data (`drag.rs`), and Yuna's
 own writes (`writes.rs`). Between Wayland clients, Yuna passes the reader's pipe to the source and
-never touches the data. Yuna holds a seat's selection itself for two kinds of owner: an X11
-program of the seat, and an agent through MCP. A client's devices, and a source's MIME types, are
-bounded (`MAX_DEVICES_PER_CLIENT`, `MAX_MIME_TYPES_PER_SOURCE`).
+never touches the data. The client with the keyboard may set a selection, and another only in
+answer to a later key or click it was sent
+([ADR-0219](adr/0219-who-sets-a-selection-the-keyboard-or-a-later-action.md),
+[`sent_actions.rs`](../crates/yuna/src/sent_actions.rs)); one refused is told. Yuna
+holds a seat's selection itself for two kinds of owner: an X11 program of the seat, and an agent
+through MCP. A client's devices, and a source's MIME types, are bounded (`MAX_DEVICES_PER_CLIENT`, `MAX_MIME_TYPES_PER_SOURCE`).
 
 - **Between X11 and Wayland**, both ways
   ([ADR-0091](adr/0091-the-clipboard-between-x11-and-wayland-who-reads-and-its-bounds.md)). The

@@ -331,46 +331,57 @@ fn remove_device(state: &mut State, client: &ClientId, seat: &DeviceSeat, device
 
 /// A source destroyed, by its client or with it: a selection it was empties.
 fn source_destroyed(state: &mut State, source: &ClientSource) {
-    let Some((seat, selection)) = source.data().and_then(|offers| offers.lock().set_as) else {
-        return;
-    };
-    let is_selection = matches!(
-        state.selection_owner(seat, selection),
-        Some(SelectionOwner::Client(current)) if current == source
-    );
-    if is_selection {
+    if let Some((seat, selection)) = selection_of(state, source) {
         state.set_selection_on_wayland(seat, selection, None);
     }
 }
 
-/// The client with `seat`'s focus sets its `selection` to `source`, or to none; one without it is
-/// left alone, its source neither used nor cancelled.
-fn set_focused_selection(
+/// The selection `source` is now, on which seat, if it is one.
+fn selection_of(state: &State, source: &ClientSource) -> Option<(SeatId, Selection)> {
+    let (seat, selection) = source.data()?.lock().set_as?;
+    let current = state.selection_owner(seat, selection);
+    matches!(current, Some(SelectionOwner::Client(current)) if current == source)
+        .then_some((seat, selection))
+}
+
+/// `client` sets `seat`'s `selection` to `source`, or to none, in answer to the action of
+/// `serial`. Refused when it may not ([`State::action_answered`]), and on an inert device: its
+/// source is cancelled, for a program told nothing believes the selection its own and pastes its
+/// old data. The selection's own source, set again, stays.
+fn set_selection(
     state: &mut State,
     client: &Client,
     seat: &DeviceSeat,
     selection: Selection,
     source: Option<ClientSource>,
+    serial: u32,
 ) {
-    let Some(seat) = seat.0 else {
+    let allowed = seat.0.and_then(|seat| {
+        Some((
+            seat,
+            state.action_answered(seat, &client.id(), selection, serial)?,
+        ))
+    });
+    let Some((seat, action)) = allowed else {
+        tracing::debug!("a selection is refused: its client answers no recent action");
+        if let Some(source) = source
+            && selection_of(state, &source).is_none()
+        {
+            source.cancelled();
+        }
         return;
     };
-    let focused = state
-        .seat_selections(seat)
-        .is_some_and(|selections| selections.has_focus(&client.id()));
-    if !focused {
-        tracing::debug!("a selection is left: its client does not have the keyboard");
-        return;
-    }
     if let Some(source) = &source {
         // The protocols let a source be set once, and clients set one again: it is let.
         source.mark_set(seat, selection);
     }
+    state.note_answer(seat, selection, Some(action));
     state.set_selection_on_wayland(seat, selection, source.map(SelectionOwner::Client));
 }
 
 /// A data-control client sets its seat's `selection` to `source`, or to none, whatever has the
-/// focus. False, nothing set, when the source was set before: a protocol error.
+/// focus; an inert device's source is cancelled. False, nothing set, when the source was set
+/// before: a protocol error.
 fn set_controlled_selection(
     state: &mut State,
     seat: &DeviceSeat,
@@ -378,6 +389,9 @@ fn set_controlled_selection(
     source: Option<ClientSource>,
 ) -> bool {
     let Some(seat) = seat.0 else {
+        if let Some(source) = source {
+            source.cancelled();
+        }
         return true;
     };
     if let Some(source) = &source
@@ -385,6 +399,7 @@ fn set_controlled_selection(
     {
         return false;
     }
+    state.note_answer(seat, selection, None);
     state.set_selection_on_wayland(seat, selection, source.map(SelectionOwner::Client));
     true
 }
@@ -472,9 +487,9 @@ impl Dispatch<WlDataDevice, DeviceSeat> for State {
         _data_init: &mut DataInit<'_, State>,
     ) {
         match request {
-            wl_data_device::Request::SetSelection { source, serial: _ } => {
+            wl_data_device::Request::SetSelection { source, serial } => {
                 let source = source.map(ClientSource::Data);
-                set_focused_selection(state, client, seat, Selection::Clipboard, source);
+                set_selection(state, client, seat, Selection::Clipboard, source, serial);
             }
             wl_data_device::Request::StartDrag {
                 source,
@@ -600,11 +615,9 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, DeviceSeat> for State {
         _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, State>,
     ) {
-        if let zwp_primary_selection_device_v1::Request::SetSelection { source, serial: _ } =
-            request
-        {
+        if let zwp_primary_selection_device_v1::Request::SetSelection { source, serial } = request {
             let source = source.map(ClientSource::Primary);
-            set_focused_selection(state, client, seat, Selection::Primary, source);
+            set_selection(state, client, seat, Selection::Primary, source, serial);
         }
     }
 
