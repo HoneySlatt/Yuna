@@ -9,6 +9,24 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.8d — The GPU's buffers with Vulkan (2026-12-25)
+
+On the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT, the processor's own GPU), Linux 7.3.9, Mesa
+26.3.2. **The times are disturbed**: other sessions built throughout, a load average of 40 to 160.
+
+- **RADV and lavapipe alike**, `scripts/compare-devices.py`: `yuna-render`'s 40 drawing tests pass on
+  each GPU under Vulkan's validation layer (the 8 of imports return at once there: they need a file
+  of memory as a dmabuf, which lavapipe alone reads). Then `gtk4-demo` and mpv, drawn on the GPU,
+  shown at 1920 × 1080 and scale 1.5 by a Yuna on lavapipe and by one on the GPU: **no pixel
+  differs**, neither on the RX 9070 XT, its buffers in the layout `0x200000000082305`, nor on the
+  processor's GPU, GTK's in `0x20000000056bb03`, mpv's drawn by the other GPU, linear. lavapipe read
+  them all linear. `vkcube` ran on both; it moves, so was looked at, not compared.
+- **A frame waits for what other programs draw in a buffer still imported**, whether it reads it or
+  not, on both GPUs. A submission that reads nothing, while another process draws 330 to 380 ms in a
+  buffer made for implicit synchronisation: 0.3 to 7 ms with the buffer not imported, 313 to 365 ms
+  with it, 0.8 to 3.5 ms once let go. In a buffer made for explicit synchronisation: no wait.
+- **An import**, a buffer of 64 MiB, median of 19: 15 to 22 µs, and 4 to 14 µs to let it go.
+
 ## M2.8c — Yuna drawing with Vulkan, on the processor (2026-12-24)
 
 `yuna --headless`, built for release at `c33627f`, with `--renderer=gles` then `vulkan`, on Mesa

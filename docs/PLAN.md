@@ -21,9 +21,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   rivals were measured again there from 2026-12-23 to 25, and the budgets set anew
   ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)). At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
-- **M2.7c**, **M2.8a**, **M2.8a2**, **M2.8b** and **M2.8c** done on 2026-12-24 (ADR-0202 to
-  ADR-0208). Waiting for the owner: M2.8b's frame timed on the laptop
-  ([owner runs](owner-runs.md)). Next: **M2.8d**.
+- **M2.7c** and **M2.8a** to **M2.8c** done on 2026-12-24 (ADR-0202 to ADR-0208), **M2.8d** on
+  2026-12-25 (ADR-0210). Waiting for the owner: M2.8b's frame timed on the laptop
+  ([owner runs](owner-runs.md)). Next: **M2.8d2**.
 - **A design session on Yuna's uses** was held on 2026-12-25, building nothing: its facts are in the
   [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories
   (ADR-0212); colour
@@ -48,7 +48,6 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 - **M2.1 Baselines.** A parity script (ADR-0142, ADR-0143): at each push in CI, figures the load
   does not move; once per milestone, timed runs interleaved, with a build against itself and an
   injected slowdown as controls; traces; captures; the tests the debt says are missing.
-  *Done when* the script flags the injected slowdown and passes main against itself.
 - **M2.2 The interface.** `yuna-types`; the `Compositor` interface free of Smithay's types;
   `yuna-ipc`'s command type in place of `change_layout`; direct dependencies in place of
   Smithay's re-exports; the tests' helpers made one; `bool::toggle` and the one `DropGuard`
@@ -90,9 +89,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0203](adr/0203-the-vulkan-binding-ash.md),
   [ADR-0204](adr/0204-the-shaders-in-glsl-compiled-by-glslang.md)); in the tests, each frame feeds
   the scene, checked against Smithay's
-  ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)). *Done when*,
-  on every headless and WLCS test, the scene draws what Smithay draws and its damage holds every
-  pixel that changed.
+  ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)).
 - **M2.8a2 Late frames at 240 Hz**, asked by SlimeEngine ([needs](client-needs.md)). Done: a loaded
   machine makes them, and Yuna's software drawing makes them worse than Weston's
   ([measurements](measurements.md)). Not the deadline's lead.
@@ -106,10 +103,14 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   clients' shared memory drawn, its damaged regions alone uploaded; captures
   ([ADR-0208](adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)).
   *Done when* every headless test passes on both renderers, those of GPU buffers set apart.
-- **M2.8d The GPU's buffers.** dmabufs imported, clients' drawing waited for, each buffer's device
-  named, `--gpu` with Vulkan. *Done when* an agent's script finds RADV and lavapipe alike, nothing
-  deduced from the GPU's maker
-  ([ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md)).
+- **M2.8d The GPU's buffers.** Done: dmabufs imported while shown, each one's device named, `--gpu`
+  with Vulkan
+  ([ADR-0210](adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)).
+  *Done when* an agent's script finds RADV and lavapipe alike, nothing deduced from the GPU's
+  maker (ADR-0207).
+- **M2.8d2 A client's late drawing**, split from M2.8d: its previous image shown until its drawing
+  is done, by an ADR of its own; [#25](https://github.com/HoneySlatt/Yuna/issues/25). *Done when* a
+  client's fence held back holds no frame of Yuna's.
 - **M2.8e Time.** The queue's priority a parameter, the deadline led from the GPU's timestamps
   ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
   *Done when* M2.8a2's runs under load are made again on lavapipe, drawing off the loop weighed on
@@ -165,7 +166,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8c, M2.18a to M2.18d done |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8d, M2.18a to M2.18d done |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas
