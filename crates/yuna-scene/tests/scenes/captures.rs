@@ -2,7 +2,7 @@
 //! out at its consumer's choice, keeps its own colour steps and target, and copies its output's
 //! image when it would draw the same; the cursors in front are never left out of a full list.
 
-use yuna_colour::description::NamedPrimaries;
+use yuna_colour::description::{NamedPrimaries, TransferFunction};
 use yuna_colour::steps::{BlendFormat, BlendTarget, ChannelGains, FinalSteps};
 use yuna_scene::{
     Content, ENTRIES_PER_LIST, Effects, Filter, Latch, NodeId, Owner, RenderList, ViewId, ZOrder,
@@ -191,6 +191,8 @@ fn a_capture_keeps_its_own_steps_and_target() {
     };
     output_config.target = BlendTarget::new(
         NamedPrimaries::Bt2020.chromaticities(),
+        TransferFunction::Gamma22,
+        203,
         BlendFormat::Float16,
         16,
     )
@@ -448,6 +450,8 @@ fn a_capture_turned_otherwise_draws_itself() {
 fn a_capture_with_another_target_alone_draws_itself() {
     let hdr = BlendTarget::new(
         NamedPrimaries::Bt2020.chromaticities(),
+        TransferFunction::Gamma22,
+        203,
         BlendFormat::Float16,
         16,
     )

@@ -1,7 +1,7 @@
 //! Yuna's Vulkan renderer, alone: it draws the scene's render lists
 //! ([`yuna_scene::RenderList`]) into images, and reads them back
 //! ([ADR-0106](../../../docs/adr/0106-vulkan-alone-and-uwui-hosted-for-what-yuna-draws.md),
-//! [ADR-0134](../../../docs/adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md),
+//! [ADR-0213](../../../docs/adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md),
 //! [ADR-0206](../../../docs/adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md),
 //! [ADR-0208](../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md),
 //! [ADR-0210](../../../docs/adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)).
@@ -48,7 +48,7 @@
 //!   ([`RenderList::opaque_pieces`](yuna_scene::RenderList::opaque_pieces)) are drawn at alpha 1,
 //!   whatever their texels', and nothing is drawn, nor copied, behind them.
 //! - **Every pixel is opaque**: what no entry covers is black.
-//! - **Blended in gamma 2.2 as it is encoded**, in 8 bits or 10, with no conversion (ADR-0134). A
+//! - **Blended in gamma 2.2 as it is encoded**, in 8 bits or 10, with no conversion (ADR-0213). A
 //!   buffer shown pixel for pixel keeps its exact codes when its bits, the blend's and the output's
 //!   are as many; blended in 10 bits for an output of 8, a pixel may move by one level.
 //! - **Three ways to read a buffer**: copied, when each texel falls on a pixel; averaged over what

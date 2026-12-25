@@ -300,6 +300,8 @@ fn a_views_target_changed_alone_draws_it_whole() {
     let mut changed = *stage.scene.view_config(view).expect("the view");
     changed.target = yuna_colour::steps::BlendTarget::new(
         yuna_colour::description::NamedPrimaries::Bt2020.chromaticities(),
+        yuna_colour::description::TransferFunction::Gamma22,
+        203,
         yuna_colour::steps::BlendFormat::Float16,
         16,
     )

@@ -1243,7 +1243,7 @@ and each test file's documentation says what the file covers.
 - **The Vulkan renderer**: `crates/yuna-render/tests/drawing/`, on lavapipe with Vulkan's validation
   layer, any message of which fails the test: `damage.rs`, random changes of random scenes, each
   frame drawn from its damage against the frame drawn whole and against a model in 64-bit floats
-  (`common.rs`); `blending.rs`, the ramp of ADR-0134 and what is opaque; `sampling.rs`, each way a
+  (`common.rs`); `blending.rs`, the ramp of ADR-0213 and what is opaque; `sampling.rs`, each way a
   buffer is read; `steps.rs`; `canvas.rs`, images drawn in turn; `frames.rs`, what is copied,
   refused, counted and given back; `in_place.rs`, dmabufs.
 - **The headless compositor**: `crates/yuna/tests/headless/`, one test binary. The compositor

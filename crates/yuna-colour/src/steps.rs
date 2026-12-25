@@ -4,12 +4,12 @@
 //! The steps are a closed list in the fixed order of ADR-0082 item 5: night light, filters,
 //! dimming, the display profile, the encoding; each present or absent. Gains act on encoded
 //! values; a filter, a profile and an encoding decode first
-//! ([ADR-0134](../../../docs/adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)).
+//! ([ADR-0213](../../../docs/adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md)).
 //! Nothing here applies a step: the renderer's shaders (M2.8b) read these values, and Stage 5 fills
 //! them. Each value with a range is checked when it is made, so that a step holds no NaN and no
 //! gain past its range.
 
-use crate::description::{Chromaticities, TransferFunction};
+use crate::description::{Chromaticities, Luminances, NamedPrimaries, TransferFunction};
 
 /// A gain on each of red, green and blue, from 0 to 1, applied to encoded values: night light
 /// lowers green and blue.
@@ -126,43 +126,74 @@ pub enum BlendFormat {
 }
 
 impl BlendFormat {
-    /// The alpha bits the format can carry: none, or its own count.
-    fn alpha_bits_allowed(self) -> [u8; 2] {
+    /// The format's own alpha bits.
+    fn alpha_bits(self) -> u8 {
         match self {
-            BlendFormat::Unorm8 => [0, 8],
-            BlendFormat::Unorm10 => [0, 2],
-            BlendFormat::Float16 => [0, 16],
+            BlendFormat::Unorm8 => 8,
+            BlendFormat::Unorm10 => 2,
+            BlendFormat::Float16 => 16,
         }
     }
 }
 
-/// What a view blends into (ADR-0134): the blend primaries, the image's format and its alpha
-/// bits. Planes at Stage 4 and colour at Stage 5 change these values, not the scene. An underlay
-/// needs 8 alpha bits.
+/// What a view blends into (ADR-0213): the primaries and the curve its values are encoded with,
+/// the light its 1.0 stands for, the image's format and its alpha bits. Planes at Stage 4 and
+/// colour at Stage 5 change these values, not the scene. An underlay needs 8 alpha bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlendTarget {
     primaries: Chromaticities,
+    curve: TransferFunction,
+    white: u32,
     format: BlendFormat,
     alpha_bits: u8,
 }
 
 impl BlendTarget {
-    /// A target of `primaries`, `format` and `alpha_bits`, if the format carries that many alpha
-    /// bits: none, or its own count (8, 2 or 16).
-    pub fn new(primaries: Chromaticities, format: BlendFormat, alpha_bits: u8) -> Option<Self> {
-        format
-            .alpha_bits_allowed()
-            .contains(&alpha_bits)
-            .then_some(BlendTarget {
-                primaries,
-                format,
-                alpha_bits,
-            })
+    /// A target of `primaries`, encoded by `curve`, whose 1.0 is `white` cd/m², of `format` and
+    /// `alpha_bits`; none if the white is no light, or if the format carries another count of alpha
+    /// bits: it carries none, or its own (8, 2 or 16).
+    pub fn new(
+        primaries: Chromaticities,
+        curve: TransferFunction,
+        white: u32,
+        format: BlendFormat,
+        alpha_bits: u8,
+    ) -> Option<Self> {
+        let carried = alpha_bits == 0 || alpha_bits == format.alpha_bits();
+        (white > 0 && carried).then_some(BlendTarget {
+            primaries,
+            curve,
+            white,
+            format,
+            alpha_bits,
+        })
+    }
+
+    /// What an SDR view blends into: BT.709's primaries, sRGB's too, in gamma 2.2, 1.0 being sRGB's
+    /// white, 80 cd/m², with the format's own alpha bits.
+    pub fn sdr(format: BlendFormat) -> BlendTarget {
+        BlendTarget {
+            primaries: NamedPrimaries::Srgb.chromaticities(),
+            curve: TransferFunction::Gamma22,
+            white: Luminances::SRGB.reference,
+            format,
+            alpha_bits: format.alpha_bits(),
+        }
     }
 
     /// The primaries colours are blended in.
     pub fn primaries(&self) -> Chromaticities {
         self.primaries
+    }
+
+    /// The curve the blended values are encoded with.
+    pub fn curve(&self) -> TransferFunction {
+        self.curve
+    }
+
+    /// The luminance 1.0 stands for, in cd/m². Values above it, in floats, are brighter.
+    pub fn white(&self) -> u32 {
+        self.white
     }
 
     /// The format of the image blended into.
@@ -179,7 +210,6 @@ impl BlendTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::description::NamedPrimaries;
 
     #[test]
     fn a_gain_outside_0_to_1_or_not_a_number_is_refused() {
@@ -215,20 +245,40 @@ mod tests {
 
     #[test]
     fn a_target_carries_no_alpha_or_its_formats_own_bits() {
-        let srgb = NamedPrimaries::Srgb.chromaticities();
+        let of = |format, bits| {
+            let primaries = NamedPrimaries::Bt2020.chromaticities();
+            BlendTarget::new(primaries, TransferFunction::Gamma22, 203, format, bits)
+        };
         for (format, bits) in [
             (BlendFormat::Unorm8, 8),
             (BlendFormat::Unorm10, 2),
             (BlendFormat::Float16, 16),
         ] {
-            assert!(BlendTarget::new(srgb, format, 0).is_some());
-            let target = BlendTarget::new(srgb, format, bits).expect("its own bits");
-            assert_eq!(
-                (target.primaries(), target.format(), target.alpha_bits()),
-                (srgb, format, bits)
-            );
-            assert!(BlendTarget::new(srgb, format, bits + 1).is_none());
+            assert!(of(format, 0).is_some());
+            let target = of(format, bits).expect("its own bits");
+            assert_eq!((target.format(), target.alpha_bits()), (format, bits));
+            assert_eq!(BlendTarget::sdr(format).alpha_bits(), bits);
+            assert!(of(format, bits + 1).is_none());
         }
-        assert!(BlendTarget::new(srgb, BlendFormat::Unorm10, 8).is_none());
+        assert!(of(BlendFormat::Unorm10, 8).is_none());
+    }
+
+    #[test]
+    fn a_target_says_its_curve_and_the_light_of_1() {
+        let target = BlendTarget::sdr(BlendFormat::Unorm8);
+        assert_eq!(target.primaries(), NamedPrimaries::Srgb.chromaticities());
+        assert_eq!(
+            (target.curve(), target.white()),
+            (TransferFunction::Gamma22, 80)
+        );
+        let of = |curve, white| {
+            BlendTarget::new(target.primaries(), curve, white, BlendFormat::Float16, 16)
+        };
+        let light = of(TransferFunction::ExtLinear, 203).expect("a target in light");
+        assert_eq!(
+            (light.curve(), light.white()),
+            (TransferFunction::ExtLinear, 203)
+        );
+        assert_eq!(of(TransferFunction::ExtLinear, 0), None, "no light");
     }
 }

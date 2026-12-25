@@ -33,7 +33,6 @@ use std::time::{Duration, Instant};
 
 use drm_fourcc::DrmFourcc;
 use yuna_bench::machine::{MachineState, MachineWatch};
-use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget, ChannelGains, FinalSteps};
 use yuna_render::{BufferInfo, BufferPixels, Canvas, ClientBuffers, Renderer, Vulkan};
 use yuna_scene::{
@@ -197,7 +196,6 @@ impl Bench {
         if case == "15 stepped" {
             steps.night_light = ChannelGains::new([1.0, 0.8, 0.6]);
         }
-        let alpha = if format == BlendFormat::Unorm8 { 8 } else { 2 };
         let config = ViewConfig {
             root,
             origin: Point { x: 0.0, y: 0.0 },
@@ -207,8 +205,7 @@ impl Bench {
             height: size.1,
             frames_in_flight: 1,
             steps,
-            target: BlendTarget::new(NamedPrimaries::Srgb.chromaticities(), format, alpha)
-                .ok_or("a blend target")?,
+            target: BlendTarget::sdr(format),
             filter: Filter::OUTPUT,
             copies: None,
         };

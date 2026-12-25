@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use yuna_colour::description::{Description, NamedPrimaries, sdr_description};
+use yuna_colour::description::{Description, sdr_description};
 use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
 use yuna_scene::{
     Axis, Batch, BufferSize, Colour, Content, Damage, DescriptionIndex, Effects, Entry, Filter,
@@ -236,12 +236,7 @@ pub fn cases(default: u32) -> u32 {
 
 /// An sRGB target of 8 bits.
 pub fn target() -> BlendTarget {
-    BlendTarget::new(
-        NamedPrimaries::Srgb.chromaticities(),
-        BlendFormat::Unorm8,
-        8,
-    )
-    .expect("8 alpha bits suit 8-bit unorm")
+    BlendTarget::sdr(BlendFormat::Unorm8)
 }
 
 /// The scale of `count` 120ths.

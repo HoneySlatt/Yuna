@@ -18,7 +18,6 @@ use std::time::Duration;
 use drm_fourcc::{DrmFormat, DrmFourcc, DrmModifier};
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 use rustix::ioctl::{Ioctl, IoctlOutput, Opcode, ioctl, opcode};
-use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
 use yuna_render::{
     BufferInfo, BufferPixels, Canvas, ClientBuffers, DeviceInfo, Dmabuf, DmabufPlane, Frame,
@@ -436,17 +435,6 @@ pub struct Stage {
 /// What no two contents share, as the renderer asks, nor two stages' buffers, nor two scenes.
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-/// A blend target of `format`, its alpha its own.
-pub fn target(format: BlendFormat) -> BlendTarget {
-    let alpha = match format {
-        BlendFormat::Unorm8 => 8,
-        BlendFormat::Unorm10 => 2,
-        BlendFormat::Float16 => 16,
-    };
-    BlendTarget::new(NamedPrimaries::Srgb.chromaticities(), format, alpha)
-        .expect("a format's own alpha bits")
-}
-
 impl Stage {
     /// A view of `size` pixels at `scale` 120ths, blended in 8 bits.
     pub fn new(size: (u32, u32), scale: u16) -> Stage {
@@ -476,7 +464,7 @@ impl Stage {
             height,
             frames_in_flight: 1,
             steps: FinalSteps::NONE,
-            target: target(format),
+            target: BlendTarget::sdr(format),
             filter: Filter::OUTPUT,
             copies: None,
         };

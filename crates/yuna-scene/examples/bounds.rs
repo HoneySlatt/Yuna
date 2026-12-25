@@ -229,12 +229,9 @@ impl Bench {
                     height: 640,
                     frames_in_flight: 2,
                     steps: yuna_colour::steps::FinalSteps::NONE,
-                    target: yuna_colour::steps::BlendTarget::new(
-                        yuna_colour::description::NamedPrimaries::Srgb.chromaticities(),
+                    target: yuna_colour::steps::BlendTarget::sdr(
                         yuna_colour::steps::BlendFormat::Unorm8,
-                        8,
-                    )
-                    .expect("an sRGB target"),
+                    ),
                     filter: yuna_scene::Filter::OUTPUT,
                     copies: None,
                 })
@@ -333,12 +330,9 @@ impl Bench {
                 height: 2160,
                 frames_in_flight: 2,
                 steps: yuna_colour::steps::FinalSteps::NONE,
-                target: yuna_colour::steps::BlendTarget::new(
-                    yuna_colour::description::NamedPrimaries::Srgb.chromaticities(),
+                target: yuna_colour::steps::BlendTarget::sdr(
                     yuna_colour::steps::BlendFormat::Unorm8,
-                    8,
-                )
-                .expect("an sRGB target"),
+                ),
                 filter: yuna_scene::Filter::OUTPUT,
                 copies: None,
             })

@@ -370,12 +370,7 @@ impl Captured {
             height: 2_160,
             frames_in_flight,
             steps: yuna_colour::steps::FinalSteps::NONE,
-            target: yuna_colour::steps::BlendTarget::new(
-                yuna_colour::description::NamedPrimaries::Srgb.chromaticities(),
-                yuna_colour::steps::BlendFormat::Unorm8,
-                8,
-            )
-            .expect("an sRGB target"),
+            target: yuna_colour::steps::BlendTarget::sdr(yuna_colour::steps::BlendFormat::Unorm8),
             filter: Filter::OUTPUT,
             copies: None,
         };

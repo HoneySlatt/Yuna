@@ -1,7 +1,6 @@
 //! The tree's tests: pictures fed one after another, and what the scene then draws.
 
 use proptest::prelude::*;
-use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::BlendFormat;
 use yuna_scene::{BufferSize, Content, Damage, Latch, NewBuffer, Placement, RenderList, SceneId};
 use yuna_types::{
@@ -135,8 +134,7 @@ fn write(picture: &mut Picture, windows: &[Window]) {
 
 impl Fixture {
     fn new() -> Fixture {
-        let srgb = NamedPrimaries::Srgb.chromaticities();
-        let target = BlendTarget::new(srgb, BlendFormat::Unorm8, 8).expect("a target");
+        let target = BlendTarget::sdr(BlendFormat::Unorm8);
         Fixture {
             scene: Scene::new(SceneId(1)),
             batch: Batch::new(),

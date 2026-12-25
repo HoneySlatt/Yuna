@@ -983,12 +983,7 @@ fn description(peak: u32) -> yuna_colour::description::Description {
 }
 
 fn target() -> BlendTarget {
-    BlendTarget::new(
-        yuna_colour::description::NamedPrimaries::Srgb.chromaticities(),
-        BlendFormat::Unorm8,
-        8,
-    )
-    .expect("an sRGB target")
+    BlendTarget::sdr(BlendFormat::Unorm8)
 }
 
 /// The tree as the batches applied say it is: each created node with a slot, by its parent, and

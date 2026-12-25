@@ -1,8 +1,10 @@
 //! How entries join what is behind them: opacity, rounded corners, opaque pieces and black, in 8
-//! bits and in 10, and what a ramp keeps of its codes (ADR-0134).
+//! bits and in 10, what a ramp keeps of its codes (ADR-0213), and the targets refused.
 
 use drm_fourcc::DrmFourcc;
-use yuna_colour::steps::{BlendFormat, FinalSteps, Gain};
+use yuna_colour::description::{NamedPrimaries, TransferFunction};
+use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps, Gain};
+use yuna_render::RenderError;
 use yuna_scene::Colour;
 use yuna_types::{BufferRect, Rect, Transform};
 
@@ -190,7 +192,7 @@ fn draw_ramp(source: Buffer, format: BlendFormat, output: BlendFormat, steps: Fi
     image
 }
 
-/// ADR-0134's test: a ramp keeps every code of its source in each band of luminance, dark ones
+/// ADR-0213's test: a ramp keeps every code of its source in each band of luminance, dark ones
 /// above all.
 #[test]
 fn a_ramp_keeps_every_code_of_its_source_in_each_band_of_luminance() {
@@ -249,5 +251,32 @@ fn a_dimmed_ramp_keeps_every_level_of_its_source_in_its_mean() {
             means.windows(2).all(|pair| pair[0] < pair[1]),
             "{levels} levels at {gain}"
         );
+    }
+}
+
+#[test]
+fn a_view_blended_in_other_colours_than_srgbs_in_gamma_2_2_is_refused() {
+    let mut renderer = renderer(&[BlendFormat::Unorm8]);
+    let format = BlendFormat::Unorm8;
+    let sdr = BlendTarget::sdr(format);
+    let (primaries, curve, white) = (sdr.primaries(), sdr.curve(), sdr.white());
+    let wide = NamedPrimaries::Bt2020.chromaticities();
+    for (primaries, curve, white) in [
+        (primaries, TransferFunction::St2084Pq, white),
+        (wide, curve, white),
+        (primaries, curve, 203),
+    ] {
+        let mut stage = Stage::new((8, 8), 120);
+        let target = BlendTarget::new(primaries, curve, white, format, 8).expect("a target");
+        stage.configure(|config| config.target = target);
+        stage.fill(Rect::new(0.0, 0.0, 8.0, 8.0), Colour { green: 1.0, ..RED });
+        let list = stage.latch().expect("a list");
+        let mut canvas = renderer.canvas((8, 8), format, 1).expect("a canvas");
+        let refused = renderer.draw(&list, &mut canvas, &mut stage.buffers);
+        assert!(
+            matches!(refused, Err(RenderError::Unsupported(_))),
+            "{refused:?}"
+        );
+        stage.give_back(list);
     }
 }

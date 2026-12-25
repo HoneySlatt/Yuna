@@ -1,6 +1,6 @@
 #version 460
 
-// The final pass (ADR-0134): the blended image, through the view's final steps in their fixed
+// The final pass (ADR-0213): the blended image, through the view's final steps in their fixed
 // order, into the output. Gains act on encoded values; a filter decodes gamma 2.2 first and encodes
 // after. Each pixel depends on its own alone, so the pass covers the output's damage.
 

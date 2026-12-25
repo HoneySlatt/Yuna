@@ -24,7 +24,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
 use yuna_render::{BufferInfo, ClientBuffers, Renderer, Vulkan};
 use yuna_scene::{
@@ -92,8 +91,7 @@ fn keep_awake(node: &str) -> Result<(), Box<dyn Error>> {
             height: SIDE,
             frames_in_flight: 1,
             steps: FinalSteps::NONE,
-            target: BlendTarget::new(NamedPrimaries::Srgb.chromaticities(), FORMAT, 8)
-                .ok_or("a blend target")?,
+            target: BlendTarget::sdr(FORMAT),
             filter: Filter::OUTPUT,
             copies: None,
         })

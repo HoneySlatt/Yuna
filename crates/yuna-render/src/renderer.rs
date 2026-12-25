@@ -9,7 +9,7 @@ use std::time::Duration;
 use ash::vk;
 use drm_fourcc::DrmFormat;
 use yuna_colour::description::TransferFunction;
-use yuna_colour::steps::{AffineFilter, BlendFormat, FinalSteps};
+use yuna_colour::steps::{AffineFilter, BlendFormat, BlendTarget, FinalSteps};
 use yuna_scene::{Content, Owner, RenderList};
 use yuna_types::{BufferId, DeviceId, FrameId, PixelRect};
 
@@ -203,6 +203,7 @@ impl Renderer {
             });
         }
         check_steps(list.steps())?;
+        check_target(list.target())?;
         let view = Some((list.scene(), list.view()));
         if canvas.view != view {
             canvas.invalidate();
@@ -563,6 +564,17 @@ fn check_steps(steps: &FinalSteps) -> Result<(), RenderError> {
         None | Some(TransferFunction::Gamma22) => Ok(()),
         Some(_) => Err(RenderError::Unsupported("an encoding but gamma 2.2")),
     }
+}
+
+/// Refuses to blend otherwise than an SDR view does, in gamma 2.2 with sRGB's primaries and white:
+/// every colour is taken as it is encoded, and would show wrong in another target.
+fn check_target(target: BlendTarget) -> Result<(), RenderError> {
+    let sdr = BlendTarget::sdr(target.format());
+    let same = (target.primaries(), target.curve(), target.white())
+        == (sdr.primaries(), sdr.curve(), sdr.white());
+    same.then_some(()).ok_or(RenderError::Unsupported(
+        "blending in other colours than sRGB's in gamma 2.2",
+    ))
 }
 
 /// The constants of `shaders/final.frag` for `steps`, into an output of `format` and `size`.

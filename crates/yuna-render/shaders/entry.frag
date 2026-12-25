@@ -1,7 +1,7 @@
 #version 460
 
 // One pixel of an entry of a render list: a client's buffer or a solid fill, premultiplied, in the
-// gamma 2.2 it is blended in (ADR-0134). Everything is computed from the pixel's place, never
+// gamma 2.2 it is blended in (ADR-0213). Everything is computed from the pixel's place, never
 // interpolated, so that a pixel's colour does not depend on the rectangle it was drawn in: a frame
 // drawn inside its damage equals the frame drawn whole.
 

@@ -221,12 +221,9 @@ impl Bench {
                 height: HEIGHT,
                 frames_in_flight,
                 steps: yuna_colour::steps::FinalSteps::NONE,
-                target: yuna_colour::steps::BlendTarget::new(
-                    yuna_colour::description::NamedPrimaries::Srgb.chromaticities(),
+                target: yuna_colour::steps::BlendTarget::sdr(
                     yuna_colour::steps::BlendFormat::Unorm8,
-                    8,
-                )
-                .unwrap_or_else(|| panic!("an sRGB target")),
+                ),
                 filter: yuna_scene::Filter::OUTPUT,
                 copies: None,
             })

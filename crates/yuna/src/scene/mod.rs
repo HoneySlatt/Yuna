@@ -30,7 +30,6 @@ use std::time::Duration;
 
 use wayland_server::protocol::wl_buffer::WlBuffer;
 use wayland_server::protocol::wl_surface::WlSurface;
-use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget};
 use yuna_motion::Drawn;
 use yuna_render::{Frame, RenderError, Renderer};
@@ -104,9 +103,6 @@ fn no_frame(id: OutputId, why: impl std::fmt::Debug) -> Error {
 
 impl SceneFeed {
     pub(crate) fn new() -> Result<SceneFeed, Error> {
-        let srgb = NamedPrimaries::Srgb.chromaticities();
-        let target = BlendTarget::new(srgb, BlendFormat::Unorm8, 8)
-            .ok_or_else(|| Error::Renderer("no 8-bit sRGB target to blend into".to_owned()))?;
         Ok(SceneFeed {
             // A Yuna has one scene, whose lists never leave its feed.
             scene: Scene::new(SceneId(0)),
@@ -115,7 +111,7 @@ impl SceneFeed {
             trees: HashMap::new(),
             reader: Reader::default(),
             check: FrameCheck::default(),
-            target,
+            target: BlendTarget::sdr(BlendFormat::Unorm8),
             surfaces: Vec::new(),
             past_bounds: FailedDrawings::default(),
             refused: FailedDrawings::default(),
