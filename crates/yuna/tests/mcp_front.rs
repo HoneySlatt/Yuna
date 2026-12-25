@@ -26,10 +26,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use folders::fresh_folder;
-use renderer::{draw_with_test_renderer, test_renderer};
+use renderer::draw_with_test_renderer;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
-use yuna::RendererKind;
 use yuna_bench::procfs::Proc;
 
 /// The longest a step may take: a debug build of Yuna starts llvmpipe, and CI's runners are slow.
@@ -676,13 +675,11 @@ fn requests_piped_whole_are_answered_before_the_end() {
 fn a_yuna_that_cannot_start_is_told_why() {
     let mut front = Front::start_with("no-gpu", &["--gpu=/dev/null"], &[]);
     let refused = front.refused("seat", json!({"action": "create"}));
-    // Each renderer says it its own way.
-    let cause = match test_renderer() {
-        RendererKind::Gles => "/dev/null",
-        RendererKind::Vulkan => "no GPU",
-    };
+    // With a GPU, GLES names the file that is none; without one, as in CI, and with Vulkan, the
+    // renderer says that there is none.
+    assert!(refused.contains("could not start"), "{refused}");
     assert!(
-        refused.contains("could not start") && refused.contains(cause),
+        refused.contains("/dev/null") || refused.contains("no GPU"),
         "{refused}"
     );
     assert_eq!(
