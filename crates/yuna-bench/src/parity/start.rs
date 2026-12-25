@@ -1,6 +1,7 @@
-//! A start's run, for the timed tier: `yuna mcp` alone in the run's namespaces, on the real clock,
-//! *cold*, timed from its spawn to its `seat create`'s reply and to its seat's first frame, the
-//! figures of [ADR-0100](../../../../docs/adr/0100-the-budgets-of-yuna-mcp-at-their-conditions.md).
+//! A start's run, for the timed tier: `yuna mcp` alone in the run's namespaces, its front and its
+//! seat's Yuna both, on the real clock, *cold*, timed from its spawn to its `seat create`'s reply
+//! and to its seat's first frame, the figures of
+//! [ADR-0100](../../../../docs/adr/0100-the-budgets-of-yuna-mcp-at-their-conditions.md).
 //!
 //! Cold: each start has a new home, so an empty Mesa shader cache (Mesa's cache is on, and
 //! `XDG_CACHE_HOME` unset puts it in the home), as an agent's thrown away folders leave it

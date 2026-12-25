@@ -1,6 +1,6 @@
-//! The soak, for the timed tier: ten `yuna mcp` of each side, a seat and a lockstep client each,
-//! held at rest on the real clock, their `Pss_Anon` read every [`READING`]; its figure is the
-//! slope of each side's sum, which must show no growth
+//! The soak, for the timed tier: ten seats' Yunas of each side, without their front
+//! (`scenario.rs`), a lockstep client each, held at rest on the real clock, their `Pss_Anon` read
+//! every [`READING`]; its figure is the slope of each side's sum, which must show no growth
 //! ([ADR-0082](../../../../docs/adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
 //! item 25, [ADR-0100](../../../../docs/adr/0100-the-budgets-of-yuna-mcp-at-their-conditions.md)).
 //!

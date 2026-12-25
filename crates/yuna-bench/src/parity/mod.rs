@@ -1305,8 +1305,8 @@ fn run_jobs(
 ) -> Result<Vec<Finished>, String> {
     let builds: BTreeMap<Side, Build> = built
         .iter()
-        .map(|(side, built)| (*side, build_of(built)))
-        .collect();
+        .map(|(side, built)| Ok((*side, build_of(built)?)))
+        .collect::<Result<_, String>>()?;
     let queue = Mutex::new(jobs.iter().cloned().enumerate().collect::<VecDeque<_>>());
     let done = Mutex::new((Vec::<Finished>::new(), file));
     let total = jobs.len();
@@ -1393,9 +1393,11 @@ fn run_jobs(
 }
 
 /// What a side's runs take of its build.
-fn build_of(built: &Built) -> Build {
-    Build {
-        yuna: built.programs.get("yuna").cloned().unwrap_or_default(),
+fn build_of(built: &Built) -> Result<Build, String> {
+    let yuna = built.programs.get("yuna").cloned().unwrap_or_default();
+    Ok(Build {
+        has_front: scenario::has_front(&yuna, &built.run_environment)?,
+        yuna,
         environment: built.run_environment.clone(),
         // Read by Yuna's own canaries alone: the layout's and motion's are built in, unasked.
         canary: built
@@ -1405,7 +1407,7 @@ fn build_of(built: &Built) -> Build {
             .and_then(Canary::named)
             .filter(|canary| canary.package() == "yuna")
             .map(|canary| canary.name().to_owned()),
-    }
+    })
 }
 
 /// How long the machine's load is read before the timed runs start.
@@ -1423,7 +1425,7 @@ fn run_timed(
     file: &mut RunFile,
     judging: figures::Judging,
 ) -> Result<(Vec<Finished>, Vec<figures::Judged>), String> {
-    let builds = [build_of(sides[&Side::Base]), build_of(sides[&Side::Head])];
+    let builds = [build_of(sides[&Side::Base])?, build_of(sides[&Side::Head])?];
     let cases = timed::cases(&options.scenarios, options.tiers.gpu);
     let settings = timed_settings(options, file.seed);
     if cases

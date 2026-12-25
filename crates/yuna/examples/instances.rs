@@ -1,10 +1,10 @@
-//! Measures what agents' Yunas cost: one `yuna mcp` alone, and N `yuna mcp` with a seat each
-//! against one `yuna mcp` with N seats, the figures M1.11 asks for (`docs/PLAN.md`). Stage 2's
-//! core chooses between the two on them
-//! ([ADR-0078](../../../docs/adr/0078-agents-seats-in-one-yuna-frozen-until-stage-2s-core.md)),
-//! and the ROADMAP's budgets for `yuna mcp` rest on them
-//! ([ADR-0082](../../../docs/adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md),
-//! item 25).
+//! Measures what agents' Yunas cost: one seat alone, and N seats together, of N `yuna mcp` with a
+//! seat each and of one `yuna mcp` with N seats. `yuna mcp` is a front that starts a Yuna for each
+//! seat
+//! ([ADR-0222](../../../docs/adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)):
+//! the figures follow the seats' Yunas, whose pid `seat create` gives, and give the fronts' apart.
+//! The ROADMAP's budgets for `yuna mcp` rest on them
+//! ([ADR-0100](../../../docs/adr/0100-the-budgets-of-yuna-mcp-at-their-conditions.md)).
 //!
 //! It starts the `yuna` built beside it as `yuna mcp`, each seat's output of `--output`'s mode,
 //! 1920 × 1080 at 60 Hz and scale 1 by default, and runs three phases:
@@ -12,8 +12,8 @@
 //! 1. **One start** (`--phase start`): `yuna mcp` spawned and its `seat create` written at once,
 //!    then the time from the spawn to the reply, read as it arrives, and to the first frame drawn
 //!    on the seat's output, read from the time of Yuna's `frame drawn` log line; then, once its
-//!    log has stayed the same for [`QUIET`], its memory at rest: `Pss_Anon` + `Pss_File` of its
-//!    `smaps_rollup`, its own ([ADR-0209](../../../docs/adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)),
+//!    log has stayed the same for [`QUIET`], its seat's Yuna's memory at rest, and the front's:
+//!    `Pss_Anon` + `Pss_File` of its `smaps_rollup`, its own ([ADR-0209](../../../docs/adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)),
 //!    and with `--gpu` its GPU memory, the kernel's DRM `resident-vram` + `resident-gtt`.
 //!    `--starts` starts, 20 by default, each a new Yuna: *cold*, each with a new home, so with
 //!    Mesa's shader cache empty, as an agent's thrown-away folders leave it (ADR-0082, item 27);
@@ -27,10 +27,11 @@
 //!    both cases and on both of Yuna's devices, so that it is the same client in all. From the
 //!    first spawn: when every seat's `seat create` replied, when every seat's output drew its
 //!    first frame, and when every seat drew its first frame with its client's window. Then, at
-//!    rest, the memory of everything under the Yunas, Yuna, its Xwayland if any, the client and
-//!    its child, and of the Yunas alone; with `--gpu`, their GPU memory, each DRM client counted
-//!    once. The same after `--rest` seconds, 60 by default, with the frames drawn and the CPU
-//!    time used meanwhile, which rest makes nil.
+//!    rest, the memory of everything under the fronts, them included, a Yuna, its Xwayland if any,
+//!    the client and its child for each seat, of the seats' Yunas alone, and of the fronts alone;
+//!    with `--gpu`, their GPU memory, each DRM client counted once. The same after `--rest`
+//!    seconds, 60 by default, with the frames drawn and the CPU time used meanwhile, which rest
+//!    makes nil.
 //! 3. **A soak** (`--phase soak`): 10 `yuna mcp`, a seat and a client each, held `--soak`
 //!    seconds at rest, 300 by default, their memory read every [`SOAK_READING`]: none may grow
 //!    (ADR-0082, item 25).
@@ -130,9 +131,9 @@ enum Phase {
 /// How N seats are served.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Layout {
-    /// N `yuna mcp`, a seat each.
+    /// N `yuna mcp`, a seat each: N fronts and N Yunas.
     Instances,
-    /// One `yuna mcp`, N seats.
+    /// One `yuna mcp`, N seats: one front and N Yunas.
     Seats,
 }
 
@@ -284,8 +285,10 @@ struct Start {
     replied: Duration,
     /// From the spawn to the end of the seat's output's first frame.
     drawn: Duration,
-    /// Yuna's memory at rest after it.
+    /// The seat's Yuna's memory at rest after it.
     memory: Memory,
+    /// The front's.
+    front: Memory,
     /// The processes of others that mapped the shell's Mesa when it was read.
     others_on_mesa: usize,
 }
@@ -318,6 +321,8 @@ fn starts(run: &Run, options: &Options) -> Result<(), String> {
         let kib = |pick: fn(&Memory) -> Option<u64>| {
             sorted(starts.iter().filter_map(|start| pick(&start.memory)))
         };
+        let front = sorted(starts.iter().map(|start| start.front.own));
+        let front_anon = sorted(starts.iter().map(|start| start.front.anon));
         let shared = starts
             .iter()
             .filter(|start| start.others_on_mesa > 0)
@@ -335,10 +340,15 @@ fn starts(run: &Run, options: &Options) -> Result<(), String> {
             "    spawn to the output's first frame: {}",
             spread_ms(&drawn)
         );
-        println!("    Yuna's own memory at rest: {}", spread_mib(&own));
+        println!("    its Yuna's own memory at rest: {}", spread_mib(&own));
         println!("    of it anonymous: {}", spread_mib(&anon));
         println!("    swapped out: {}", spread_mib(&swapped));
         println!("    its GPU memory: {}", spread_mib(&gpu));
+        println!(
+            "    the front's own: {}; of it anonymous: {}",
+            spread_mib(&front),
+            spread_mib(&front_anon)
+        );
         println!(
             "    read while other processes mapped the shell's Mesa, sharing its pages: {shared} \
              of {} starts, {} processes at most",
@@ -347,7 +357,7 @@ fn starts(run: &Run, options: &Options) -> Result<(), String> {
         );
         println!("    {load}");
         rows.push(format!(
-            "| {kind} | {} | {} | {} | {} | {} | {} | {} | {} | {shared} |",
+            "| {kind} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {shared} |",
             ms_text(percentile(&replied, 50.0)),
             ms_text(replied[replied.len() - 1]),
             ms_text(percentile(&drawn, 50.0)),
@@ -357,12 +367,14 @@ fn starts(run: &Run, options: &Options) -> Result<(), String> {
             gpu.first()
                 .map_or("none".to_owned(), |_| mib(percentile(&gpu, 50.0))),
             gpu.last().map_or("none".to_owned(), |kib| mib(*kib)),
+            mib(front[front.len() - 1]),
         ));
     }
     println!(
         "\n| Start | Reply, median | Longest | First frame, median | Longest | Own memory, \
-         median | Most | GPU memory, median | Most | Starts read beside others on its Mesa |\n\
-         |---|---|---|---|---|---|---|---|---|---|"
+         median | Most | GPU memory, median | Most | The front's own, most | Starts read beside others on its \
+         Mesa |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|"
     );
     for row in rows {
         println!("{row}");
@@ -370,27 +382,28 @@ fn starts(run: &Run, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-/// One `yuna mcp`, home `home`: its start to its seat's reply and first frame, then its memory at
-/// rest.
+/// One `yuna mcp`, home `home`: its start to its seat's reply and first frame, then its seat's
+/// Yuna's memory at rest, and its front's.
 fn one_start(run: &Run, options: &Options, name: &str, home: &str) -> Result<Start, String> {
     let mut yuna = Yuna::start(run, options, name, home)?;
     let asked = yuna.send("seat", json!({"action": "create"}))?;
-    let reply = yuna.wait(asked)?;
-    let output = output_of(&reply.result)?;
-    let replied = reply.at - yuna.spawned;
-    let drawn = yuna.wait_for_frame(output, Frame::Any)?;
+    let (at, seat) = yuna.created(asked)?;
+    let replied = at - yuna.spawned;
+    let drawn = yuna.wait_for_frame(seat.output, Frame::Any)?;
     let drawn = drawn
         .duration_since(yuna.spawned_at)
         .map_err(|_| "a frame drawn before Yuna was spawned: the clock stepped".to_owned())?;
     wait_quiet(std::slice::from_ref(&yuna))?;
     let proc = Proc::system();
-    let memory = Memory::of(&proc, &[yuna.pid()]);
-    let others_on_mesa = others_on_mesa(&proc, &[yuna.pid()], &shell_mesa()?);
+    let memory = Memory::of(&proc, &[seat.pid]);
+    let front = Memory::of(&proc, &[yuna.front()]);
+    let others_on_mesa = others_on_mesa(&proc, &[yuna.front(), seat.pid], &shell_mesa()?);
     stop_all(vec![yuna])?;
     Ok(Start {
         replied,
         drawn,
         memory,
+        front,
         others_on_mesa,
     })
 }
@@ -411,10 +424,7 @@ fn spawns(run: &Run, options: &Options) -> Result<(), String> {
         let name = format!("spawn-{n}");
         let mut yuna = Yuna::start(run, options, &name, &name)?;
         let asked = yuna.send("seat", json!({"action": "create"}))?;
-        let reply = yuna.wait(asked)?;
-        let seat = tool_result::result_json(&reply.result)?["seat"]
-            .as_u64()
-            .ok_or_else(|| format!("seat create gave no seat: {}", reply.result))?;
+        let seat = yuna.created(asked)?.1.handle;
         for times in [&mut first, &mut second] {
             let sent = Instant::now();
             let id = yuna.send(
@@ -457,9 +467,10 @@ fn program_on_path(name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no {name} on PATH"))
 }
 
-/// A seat of the seats started together: its Yuna and output, and when its first frames came.
+/// A seat of the seats started together: its `yuna mcp` and output, and when its first frames
+/// came.
 struct Seat {
-    /// Its Yuna's index.
+    /// Its `yuna mcp`'s index.
     yuna: usize,
     /// Its output's id.
     output: u64,
@@ -522,22 +533,18 @@ impl Started {
         let mut seats = Vec::with_capacity(n);
         let mut spawns = Vec::with_capacity(n);
         for (index, (yuna, id)) in asked.into_iter().enumerate() {
-            let reply = yunas[yuna].wait(id)?;
-            let seat = tool_result::result_json(&reply.result)?["seat"]
-                .as_u64()
-                .ok_or_else(|| format!("seat create gave no seat: {}", reply.result))?;
-            let output = output_of(&reply.result)?;
+            let (at, created) = yunas[yuna].created(id)?;
             let home = run.folder().join(format!("{tag}-client-{index}"));
             let spawned = yunas[yuna].send(
                 "spawn",
-                json!({"action": "start", "seat": seat, "command": CLIENT,
+                json!({"action": "start", "seat": created.handle, "command": CLIENT,
                        "env": client_environment(&home)?}),
             )?;
             spawns.push((yuna, spawned));
             seats.push(Seat {
                 yuna,
-                output,
-                replied: reply.at - began,
+                output: created.output,
+                replied: at - began,
                 drawn: Duration::ZERO,
                 shown: Duration::ZERO,
             });
@@ -580,15 +587,16 @@ impl Started {
         }
     }
 
-    fn pids(&self) -> Vec<u32> {
-        self.yunas.iter().map(Yuna::pid).collect()
-    }
-
     /// What everything under the Yunas, and the Yunas alone, hold now.
     fn read(&self) -> Reading {
         let proc = Proc::system();
-        let yunas = self.pids();
-        let everything: Vec<u32> = yunas.iter().flat_map(|&pid| tree(&proc, pid)).collect();
+        let fronts: Vec<u32> = self.yunas.iter().map(Yuna::front).collect();
+        let yunas: Vec<u32> = self
+            .yunas
+            .iter()
+            .flat_map(|yuna| yuna.seat_pids.iter().copied())
+            .collect();
+        let everything: Vec<u32> = fronts.iter().flat_map(|&pid| tree(&proc, pid)).collect();
         let mut processes = BTreeMap::new();
         for &pid in &everything {
             let name = proc.name(pid).unwrap_or_else(|| "?".to_owned());
@@ -597,6 +605,7 @@ impl Started {
         Reading {
             everything: Memory::of(&proc, &everything),
             yunas: Memory::of(&proc, &yunas),
+            fronts: Memory::of(&proc, &fronts),
             each_own: yunas
                 .iter()
                 .map(|&pid| Memory::of(&proc, &[pid]).own)
@@ -636,14 +645,17 @@ impl Started {
 /// The memory and the CPU time of everything under the Yunas at one moment.
 struct Reading {
     everything: Memory,
+    /// The seats' Yunas, together.
     yunas: Memory,
-    /// Each Yuna's own memory.
+    /// Their fronts, together.
+    fronts: Memory,
+    /// Each seat's Yuna's own memory.
     each_own: Vec<u64>,
     /// How many processes of each name were under them.
     processes: BTreeMap<String, usize>,
     /// Each of their threads' CPU time, in nanoseconds.
     cpu_ns: BTreeMap<u32, u64>,
-    /// Each Yuna's log's length.
+    /// Each `yuna mcp`'s log's length, its seats' Yunas' lines in it.
     log_lengths: Vec<usize>,
     /// The processes of others that mapped the shell's Mesa.
     others_on_mesa: usize,
@@ -669,7 +681,8 @@ impl Reading {
             .collect();
         let each = sorted(self.each_own.iter().copied());
         format!(
-            "everything: {} in {} processes ({}); the Yunas: {}, each's own {} to {}; GPU: \
+            "everything: {} in {} processes ({}); the seats' Yunas: {}, each's own {} to {}; \
+             the fronts: {}; GPU: \
              everything {}, the Yunas {}; {} other processes mapped the shell's Mesa",
             self.everything.describe_pss(),
             self.processes.values().sum::<usize>(),
@@ -677,6 +690,7 @@ impl Reading {
             self.yunas.describe_pss(),
             mib(each[0]),
             mib(each[each.len() - 1]),
+            self.fronts.describe_pss(),
             self.everything.gpu.map_or("none".to_owned(), mib),
             self.yunas.gpu.map_or("none".to_owned(), mib),
             self.others_on_mesa,
@@ -684,7 +698,7 @@ impl Reading {
     }
 }
 
-/// Phase 2: N seats started together, as N Yunas and as one, for each N of [`COUNTS`].
+/// Phase 2: N seats started together, of N `yuna mcp` and of one, for each N of [`COUNTS`].
 fn together(run: &Run, options: &Options) -> Result<(), String> {
     println!(
         "\nN seats started together, each with Alacritty; {} s at rest after:",
@@ -732,12 +746,13 @@ fn together(run: &Run, options: &Options) -> Result<(), String> {
                 ms_text(seats.shown_last),
             ));
             memory.push(format!(
-                "| {n} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {frames}, {cpu_ms:.1} ms | \
+                "| {n} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {frames}, {cpu_ms:.1} ms | \
                  {}, {} |",
                 layout.describe(n),
                 mib(at_rest.everything.pss),
                 mib(at_rest.yunas.pss),
                 mib(at_rest.yunas.own),
+                mib(at_rest.fronts.own),
                 at_rest.everything.gpu.map_or("none".to_owned(), mib),
                 mib(after.everything.pss),
                 mib(after.yunas.pss),
@@ -756,9 +771,10 @@ fn together(run: &Run, options: &Options) -> Result<(), String> {
         println!("{row}");
     }
     println!(
-        "\n| N | Served by | Everything, Pss | The Yunas, Pss | Their own | GPU | After the rest: \
-         everything | The Yunas | Their own | GPU | Frames, CPU in the rest | Others on its Mesa |\n\
-         |---|---|---|---|---|---|---|---|---|---|---|---|"
+        "\n| N | Served by | Everything, Pss | The Yunas, Pss | Their own | Their fronts' own | \
+         GPU | After the rest: everything | The Yunas | Their own | GPU | Frames, CPU in the rest \
+         | Others on its Mesa |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|---|"
     );
     for row in memory {
         println!("{row}");
@@ -766,7 +782,8 @@ fn together(run: &Run, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-/// Phase 3: [`SOAK_INSTANCES`] Yunas held at rest, their memory read every [`SOAK_READING`].
+/// Phase 3: [`SOAK_INSTANCES`] `yuna mcp`, a seat each, held at rest, their memory read every
+/// [`SOAK_READING`].
 fn soak(run: &Run, options: &Options) -> Result<(), String> {
     println!(
         "\nA soak: {SOAK_INSTANCES} yuna mcp, a seat and Alacritty each, {} s at rest:",
@@ -874,11 +891,28 @@ fn others_on_mesa(proc: &Proc, ours: &[u32], mesa: &str) -> usize {
         .count()
 }
 
-/// The id of the first output of the seat a `seat create` reply describes.
-fn output_of(result: &Value) -> Result<u64, String> {
-    tool_result::result_json(result)?["outputs"][0]["id"]
-        .as_u64()
-        .ok_or_else(|| format!("seat create gave no output: {result}"))
+/// A seat, as `seat create` answers it: its handle, its first output's id, and its Yuna's pid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Created {
+    handle: u64,
+    output: u64,
+    pid: u32,
+}
+
+impl Created {
+    fn of(result: &Value) -> Result<Created, String> {
+        let seat = tool_result::result_json(result)?;
+        let number = |value: &Value, what: &str| {
+            value
+                .as_u64()
+                .ok_or_else(|| format!("seat create gave no {what}: {result}"))
+        };
+        Ok(Created {
+            handle: number(&seat["seat"], "seat")?,
+            output: number(&seat["outputs"][0]["id"], "output")?,
+            pid: u32::try_from(number(&seat["pid"], "pid")?).map_err(|e| e.to_string())?,
+        })
+    }
 }
 
 /// Memory of a set of processes, in KiB, from their `smaps_rollup` and their DRM files.
@@ -1031,9 +1065,12 @@ struct Reply {
     result: Value,
 }
 
-/// A `yuna mcp` process: its input, its replies, read on a thread as they come, and its log.
+/// A `yuna mcp`: its front's process, its input, its replies, read on a thread as they come, the
+/// Yunas of its seats, and the log they all write.
 struct Yuna {
     child: Child,
+    /// The pids of its seats' Yunas, in the order their seats were read.
+    seat_pids: Vec<u32>,
     input: Option<ChildStdin>,
     replies: mpsc::Receiver<(Instant, Value)>,
     /// Replies read while another was waited for, by their id.
@@ -1099,6 +1136,7 @@ impl Yuna {
         });
         Ok(Yuna {
             child,
+            seat_pids: Vec::new(),
             input: Some(input),
             replies,
             early: BTreeMap::new(),
@@ -1109,8 +1147,17 @@ impl Yuna {
         })
     }
 
-    fn pid(&self) -> u32 {
+    /// Its front's pid.
+    fn front(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Waits for the reply to `seat create`, call `id`: when it came, and the seat.
+    fn created(&mut self, id: u64) -> Result<(Instant, Created), String> {
+        let reply = self.wait(id)?;
+        let seat = Created::of(&reply.result)?;
+        self.seat_pids.push(seat.pid);
+        Ok((reply.at, seat))
     }
 
     /// Writes a call of `tool`, and gives its id, without waiting for its reply.

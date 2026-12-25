@@ -1,6 +1,8 @@
 //! The parity script's scenarios, and one run of one of them on one build.
 //!
-//! A run starts `yuna mcp --manual-clock` (under callgrind or DHAT, or alone: *native*), creates
+//! A run starts `yuna mcp --manual-clock`, a seat's Yuna itself, without the front that a build of
+//! M2.12a or later puts before it ([`SEAT_SERVER`], ADR-0222), so that the two sides' figures are
+//! of the same thing (under callgrind or DHAT, or alone: *native*), creates
 //! its seat, and starts the lockstep client on the seat's socket itself, never through MCP's
 //! `spawn`, so that the client is never a child of the measured process. Each *period* then
 //! gives Yuna one refresh of work, always in this order: the scenario's MCP calls of that period
@@ -316,6 +318,32 @@ pub struct Build {
     pub environment: Vec<(String, String)>,
     /// `YUNA_PARITY_CANARY`'s value, for a head built with a canary.
     pub canary: Option<String>,
+    /// Whether its `yuna mcp` is a front, which starts a Yuna for each seat (ADR-0222): since
+    /// M2.12a ([`has_front`]).
+    pub has_front: bool,
+}
+
+/// The hidden option of `yuna mcp` that runs a seat's Yuna without the front.
+pub const SEAT_SERVER: &str = "--seat-server";
+
+/// Whether `yuna`, a side's program, knows [`SEAT_SERVER`]: read from how it refuses a command
+/// line that is wrong either way, `--output` without its mode, so that nothing starts.
+/// `environment` is what the side's runs take.
+pub fn has_front(yuna: &Path, environment: &[(String, String)]) -> Result<bool, String> {
+    let output = Command::new(yuna)
+        .args(["mcp", SEAT_SERVER, "--output"])
+        .env_clear()
+        .envs(environment.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", yuna.display()))?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    let first = said.lines().next().unwrap_or_default();
+    match output.status.code() {
+        Some(2) if first.contains("--output needs a mode") => Ok(true),
+        Some(2) if first.contains("unknown argument") => Ok(false),
+        _ => Err(format!("{}: {}: {first}", yuna.display(), output.status)),
+    }
 }
 
 /// What the runs share.
@@ -594,6 +622,10 @@ impl Run {
             command_line.extend(valgrind::command(&tools.valgrind, tool, folder));
         }
         command_line.extend([build.yuna.display().to_string(), "mcp".to_owned()]);
+        // A seat's Yuna itself, without the front that starts it: what is measured, on each side.
+        if build.has_front {
+            command_line.push(SEAT_SERVER.to_owned());
+        }
         if instrument != Instrument::Soak {
             command_line.push("--manual-clock".to_owned());
         }
@@ -1295,8 +1327,8 @@ fn descendants(proc: &Proc, root: u32) -> Vec<u32> {
     under
 }
 
-/// The processes under `root` that run `yuna`: at M2.1 one, the run's Yuna; at M2.12 a seat runs
-/// in a sibling Yuna, which these figures then count too.
+/// The processes under `root` that run `yuna`: the run's Yuna; in a start's run, its front and
+/// its seat's Yuna, which these figures count both.
 fn yuna_processes(proc: &Proc, root: u32, yuna: &Path) -> Vec<u32> {
     descendants(proc, root)
         .into_iter()

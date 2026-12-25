@@ -4,8 +4,8 @@
 //!
 //! Both follow every process the measured one starts (`--trace-children=yes`), but the programs
 //! a seat runs for Yuna, which are not Yuna ([`SKIPPED`]), and write one file per process
-//! (`%p`). Only the files of processes running the build's own `yuna` are summed: at M2.12 a seat
-//! moves to a sibling Yuna, which these figures then follow. `--fair-sched=yes` runs threads in
+//! (`%p`). Only the files of processes running the build's own `yuna` are summed: the one of the
+//! run's seat, started without its front (`scenario.rs`). `--fair-sched=yes` runs threads in
 //! turn, so that llvmpipe's threads take the same turns in two runs.
 //!
 //! What valgrind counts does not depend on the machine's load: it simulates the processor, one
