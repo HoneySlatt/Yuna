@@ -1197,6 +1197,14 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   0.0087 on 2026-11-16; neither its cause nor its rise is isolated
   ([measurements](measurements.md)). Paid at Stage 2a, M2.16 (the store, wired behind a switch): the new store is
   measured against the budget.
+- `yuna-bench`'s test `a_child_that_outlives_wlcs_is_killed_and_crashes_its_batch` reads whether the
+  child still runs right after it is killed, without waiting for its end: it failed once on
+  2026-12-25, the checks at low priority on a busy machine, then passed 12 times out of 12. To
+  wait, within a bound, when `yuna-bench` is next changed.
+- `mcp.rs`'s test `a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat` did not find its
+  program's `DBUS_SESSION_BUS_ADDRESS` in the log once on 2026-12-25, drawn with Vulkan, the load
+  average near 40, then passed 9 times out of 9. The log read before the program had printed it all
+  is likely, not confirmed. To look at when that test is next changed, or fails again.
 - The bench does not mark as failed a `game` run in which its client showed no frame: one of
   Mutter's three on 2026-12-23. Until it does, a run's frames are read before its figures. Before
   the rivals are next measured, at Stage 2a's exit.
