@@ -219,13 +219,8 @@ read again.
   `7ff0ede4`), about
   the cube of the chain's depth: such a commit took 0.14 to 0.30 s for a chain of 1,000 in
   release, 1.0 to 1.7 s for 2,000, on a disturbed machine, most of it Smithay's
-  ([measurements](measurements.md)). Yuna's own share grows with the depth alone.
-- Yuna reads a window's tree once per commit, at the call for the surface committed
-  (`state::Committing`), which holds while each transaction applies within the commit that made
-  it. Revisited with the queue of pending commits, whose blockers end that, when it is wired at
-  Stage 2a, M2.16 (the store, wired behind a switch); M2.6 builds the queue alone
-  ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md) item
-  1).
+  ([measurements](measurements.md)). Yuna's own share grows with the depth, and, while
+  commits of its client wait for their drawing, with the depth times their number, 512 at most.
 - Smithay keeps a record of every seat it made and offers no way to drop one: each seat closed
   leaves its record, without keyboard or pointer, until Yuna stops. An agent that makes and
   closes seats without end grows it.
@@ -1345,11 +1340,21 @@ and Yuna drawing with it
   shows. Yuna checks a buffer when it is made, so only a device out of memory leaves one, or, on
   lavapipe, a client that seals its own file against writing afterwards. Accepted, and logged: trying
   again is what shows it once there is memory.
-- Yuna's frame may wait for a client's drawing: for a client that commits before its drawing is done,
-  or that draws again in the buffer it shows. On a driver that has no submission wait for it, the
-  window may show an image not finished instead: Mesa's driver for AMD waits, and Intel's on i915;
-  by their sources, Intel's on Xe, NVK and turnip do not. With GLES too. Paid at M2.8d2 (a client's
-  late drawing).
+- **A program that draws in the image it shows** still holds Yuna's frames, or shows an image not
+  finished where the driver waits for nothing: its commit is past, so nothing is left to hold
+  ([ADR-0211](adr/0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md)). With Vulkan,
+  each such frame is counted (`Counters::frames_with_unfinished_images`) and the program named in the
+  log, once, and its total when it leaves; with GLES, nothing says it. The owner decides whether Yuna
+  copies such images on what is counted, after M2.8e (time).
+- A driver that gives no fence has Yuna's frame wait, or show an image not finished, as before
+  ADR-0211: by their sources, Intel's on Xe but through Mesa's Vulkan, and perhaps NVIDIA's own,
+  not read. So does a commit let go early: of a client with too many waiting, or of a window that a
+  popup or a dialog needs. Paid at M2.15 for the clients of `linux-drm-syncobj`.
+- The commits that wait for their drawing are bounded in number, 512 a client, not in memory: 256
+  that each carried an input region of 100,000 rectangles took 489 MiB. A client needs a drawing
+  that lasts to do so. Paid at M2.16, which sets the bound on a client's memory (ADR-0164).
+- Each plane counts as a fence: a client whose images have three planes has the 172nd that waits no
+  longer held. Accepted: no program known waits for so many.
 - A dmabuf is imported at each swap of a client's buffers
   ([ADR-0210](adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)):
   the state thread pays 20 to 35 µs at each frame of a game, of the 157 it has
@@ -1367,8 +1372,10 @@ and Yuna drawing with it
 - Yuna's loop waits for each frame, as with GLES: a slow one holds the input and the clients for as
   long, up to 3.7 s seen once with `--gpu` and GLES
   ([#25](https://github.com/HoneySlatt/Yuna/issues/25)). One cause is found, a wait for what clients
-  draw, and with Vulkan its larger half is gone (ADR-0210); that it made the wait seen is not shown.
-  Paid at M2.8d2 (a client's late drawing) and M2.8e (time), which weighs drawing off the loop.
+  draw, and is gone but for the programs above (ADR-0210, ADR-0211); that it made the wait seen is not
+  shown. What is left is one GPU's queue: Yuna's drawing starts after what clients gave the GPU
+  before it, a median of 32 ms and 75 at the longest, seen beside a program made slow ([measurements](measurements.md)). Paid at
+  M2.8e (time), which asks for a higher priority and weighs drawing off the loop.
 - After a frame that failed, the output shows nothing new until something changes or is captured:
   nothing draws it again by itself, with GLES either; a late one is drawn again. No test has the
   renderer refuse a frame in Yuna. Paid at M2.10, with the GPU lost on demand.

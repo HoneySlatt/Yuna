@@ -422,15 +422,9 @@ pub(crate) fn has_buffer(surface: &WlSurface) -> bool {
 }
 
 impl State {
-    /// A commit of `surface`, part of the toplevel whose surface is `root`. A synchronised
-    /// subsurface applied ahead of the surface committed only enters its window's output: the
-    /// call for the surface committed, which follows, reads the window's state once for the
-    /// whole tree ([`Committing`](crate::state::Committing)).
-    pub(crate) fn toplevel_committed(&mut self, root: &WlSurface, surface: &WlSurface) {
-        if self.ahead_of_committed_surface(surface) {
-            self.schedule_for_commit(root, surface);
-            return;
-        }
+    /// A commit in the toplevel whose surface is `root`, `surfaces` those it applied: reads the
+    /// window's state once for them all.
+    pub(crate) fn toplevel_committed(&mut self, root: &WlSurface, surfaces: &[WlSurface]) {
         let Some(toplevel) = self.toplevels.get(&root.id()) else {
             return;
         };
@@ -438,7 +432,7 @@ impl State {
         let buffer = has_buffer(root);
         let Some(xdg) = toplevel.xdg() else {
             self.x11_toplevel_committed(root, mapped, buffer);
-            self.schedule_for_commit(root, surface);
+            self.schedule_for_commit(root, surfaces);
             return;
         };
         match (mapped, buffer) {
@@ -457,7 +451,24 @@ impl State {
                 }
             }
         }
-        self.schedule_for_commit(root, surface);
+        self.schedule_for_commit(root, surfaces);
+    }
+
+    /// The surface of the parent of the toplevel of `surface`, if neither is mapped yet: the toplevel
+    /// opens beside its parent only if its parent opened first ([`State::open_options`]).
+    pub(crate) fn unmapped_parent_of_unmapped(&self, surface: &WlSurface) -> Option<WlSurface> {
+        let toplevel = self.toplevels.get(&surface.id())?;
+        if toplevel.window.is_some() {
+            return None;
+        }
+        let parent = match &toplevel.shell {
+            Shell::Xdg(surface) => surface.parent(),
+            Shell::X11(x11) => self.x11_parent(x11),
+        }?;
+        self.toplevels
+            .get(&parent.id())
+            .is_some_and(|parent| parent.window.is_none())
+            .then_some(parent)
     }
 
     /// What the layout needs to open the toplevel of `root`, from what its client asked, and
@@ -1251,6 +1262,14 @@ impl State {
     /// done by [`State::minimise_window`]. Asked before the window is mapped, it is ignored:
     /// xdg-shell owes no answer, and the window opens shown.
     pub(crate) fn request_minimise(&mut self, root: &WlSurface) {
+        // A window whose first image is not drawn yet opens now.
+        let unmapped = self
+            .toplevels
+            .get(&root.id())
+            .is_some_and(|toplevel| toplevel.window.is_none());
+        if unmapped {
+            self.apply_waiting(root);
+        }
         let Some(window) = self
             .toplevels
             .get(&root.id())
@@ -1573,6 +1592,8 @@ impl XdgShellHandler for State {
             .is_some_and(|kept| kept.xdg_toplevel() == surface.xdg_toplevel());
         if kept {
             self.toplevel_gone(surface.wl_surface());
+            // What it asked before is not its surface's next window's.
+            self.apply_waiting(surface.wl_surface());
         }
     }
 
@@ -1595,6 +1616,7 @@ impl XdgShellHandler for State {
 
     fn popup_destroyed(&mut self, surface: PopupSurface) {
         self.popup_gone(surface.wl_surface());
+        self.apply_waiting(surface.wl_surface());
     }
 
     fn fullscreen_request(

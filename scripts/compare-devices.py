@@ -18,6 +18,10 @@ Two parts:
 It exits with 1 if anything differs by more than one level of 255, and if the comparison proves
 nothing: a program that shared no dmabuf, a window missing, a buffer Yuna says it could not draw, or
 no buffer in a layout of the GPU's own.
+
+On a loaded machine, GTK 4's image alone may differ by a few letters, about one run in six: its
+buffer already holds the wrong letters when the GPU says it is drawn, and never changes after
+(docs/measurements.md, M2.8d2). The fault is GTK's or Mesa's: run it again.
 """
 
 import base64
@@ -101,11 +105,11 @@ def environment_of_programs(home, node):
 class Yuna:
     """A headless Yuna, asked through its MCP server."""
 
-    def __init__(self, program, arguments, environment):
+    def __init__(self, program, arguments, environment, renderer="vulkan"):
         # A file, not a pipe: nobody reads the log before the end, and a full pipe would stop Yuna.
         self.log = tempfile.TemporaryFile()
         self.process = subprocess.Popen(
-            [program, "mcp", "--renderer=vulkan", *arguments],
+            [program, "mcp", f"--renderer={renderer}", *arguments],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self.log,

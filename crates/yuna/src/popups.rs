@@ -51,7 +51,7 @@ use yuna_types::{OutputId, SeatId, WindowId};
 
 use crate::seats::SeatData;
 use crate::seats::{seat_of_surface, seat_of_wl_seat};
-use crate::shell::refuse_second_role;
+use crate::shell::{has_buffer, refuse_second_role};
 use crate::state::State;
 
 /// The deepest chain of popups accepted: menus nest a few levels. A deeper chain is a client's
@@ -92,6 +92,11 @@ impl State {
             popup.send_popup_done();
             return;
         };
+        // A popup needs its window's place, and never shows without the menu it opens from: a
+        // parent whose first image is not drawn yet shows now.
+        if let Some(parent) = popup.get_parent_surface().filter(|it| !has_buffer(it)) {
+            self.apply_waiting(&parent);
+        }
         if PopupManager::popups_for_surface(&toplevel).count() >= MAX_POPUPS_PER_WINDOW {
             tracing::debug!("a window has its most popups; a new one is dismissed");
             popup.send_popup_done();
@@ -117,9 +122,9 @@ impl State {
         self.tell_surface_preferred_scale(popup.wl_surface(), popup.wl_surface());
     }
 
-    /// A commit of `surface`, part of the popup whose surface is `popup_surface`. Its initial
-    /// commit gets its configure; every commit arms what its window's commits arm.
-    pub(crate) fn popup_committed(&mut self, popup_surface: &WlSurface, surface: &WlSurface) {
+    /// A commit in the popup whose surface is `popup_surface`, `surfaces` those it applied. Its
+    /// initial commit gets its configure; every commit arms what its window's commits arm.
+    pub(crate) fn popup_committed(&mut self, popup_surface: &WlSurface, surfaces: &[WlSurface]) {
         self.popups.commit(popup_surface);
         // A dismissed popup is no longer tracked: its client was told to destroy it.
         let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(popup_surface) else {
@@ -138,7 +143,7 @@ impl State {
             }
         }
         if let Some(toplevel) = popup_toplevel(popup_surface) {
-            self.schedule_for_commit(&toplevel, surface);
+            self.schedule_for_commit(&toplevel, surfaces);
         }
     }
 

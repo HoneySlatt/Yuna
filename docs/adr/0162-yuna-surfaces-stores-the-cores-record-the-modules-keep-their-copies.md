@@ -2,7 +2,9 @@
 
 - Status: Accepted; supersedes in part
   [0159](0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) (the
-  boundary's calls, and where `DoubleBuffered` goes)
+  boundary's calls, and where `DoubleBuffered` goes); superseded in part by
+  [0211](0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md) (the boundary's
+  calls and the modules' type while Smithay's store runs)
 - Date: 2026-12-12
 
 ## Context

@@ -20,21 +20,25 @@
 //! after it; once the sentinel is focused, and again once every client has gone, every deadline
 //! runs until Yuna rests, before the same checks.
 //!
-//! Four tests share the cases, so that a runner with several cores runs them at once: from a busy
+//! Six tests share the cases, so that a runner with several cores runs them at once: from a busy
 //! state, three clients with a window, a dialog and a menu each, or from the sentinel alone; each
-//! with animations off and on. A failure shrinks to the shortest sequence that still fails;
+//! with animations off and on; and from a busy state again with images drawn late, so that commits
+//! wait ([`Images`]). A failure shrinks to the shortest sequence that still fails;
 //! proptest keeps its seed in `random_requests.proptest-regressions`, beside this file, committed
 //! so that the case runs at every check. A seed replays its case only while the generator stays
 //! the same: when the generator changes, the sequences found move to [`sequences_found_before`],
-//! which runs each with animations off and on. The case counts fit about 10 s of the check in a
+//! which runs each both ways, its images drawn and late. The case counts fit about 10 s of the check in a
 //! debug build (`docs/ARCHITECTURE.md`); `PROPTEST_CASES=<n>` runs `n` in each test.
 
 use std::cell::RefCell;
 use std::fmt;
+use std::os::fd::OwnedFd;
+use std::rc::Rc;
 use std::time::Duration;
 
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, TestRunner, contextualize_config};
+use rustix::event::{EventfdFlags, eventfd};
 use wayland_client::protocol::wl_surface::WlSurface;
 use yuna::{ClockMode, Compositor, Config, OWNER_SEAT, OutputMode};
 use yuna_ipc::Command;
@@ -65,6 +69,51 @@ enum Animations {
     Off,
     /// On, at their defaults: what moved moves on springs and fades.
     On,
+}
+
+/// Whether the clients' images are drawn when they commit them (ADR-0211).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Images {
+    Drawn,
+    /// Two images in three are drawn late, up to 6 steps after their commit: which ones, and by how
+    /// much, follows from their order alone, so that a sequence replays.
+    Late,
+}
+
+/// The images not drawn yet, each with the step at whose end it is.
+#[derive(Default)]
+struct LateImages {
+    step: usize,
+    committed: usize,
+    drawing: Vec<(usize, OwnedFd)>,
+    over: bool,
+}
+
+impl LateImages {
+    /// The fence of the next image committed, if it is late.
+    fn next(&mut self) -> Option<OwnedFd> {
+        self.committed += 1;
+        if self.over || self.committed.is_multiple_of(3) {
+            return None;
+        }
+        let fence = eventfd(0, EventfdFlags::CLOEXEC).expect("an eventfd");
+        let copy = fence.try_clone().expect("a copy of it");
+        self.drawing.push((self.step + self.committed % 7, fence));
+        Some(copy)
+    }
+
+    /// A step ends: the images due are drawn.
+    fn end_step(&mut self) {
+        let step = self.step;
+        self.drawing.retain(|(due, fence)| {
+            let late = !self.over && *due > step;
+            if !late {
+                rustix::io::write(fence, &1u64.to_ne_bytes()).expect("the fence signalled");
+            }
+            late
+        });
+        self.step += 1;
+    }
 }
 
 /// Who sends a request.
@@ -1308,6 +1357,7 @@ fn check(compositor: &Compositor) -> Result<(), String> {
 fn run(
     busy: bool,
     animations: Animations,
+    images: Images,
     steps: &[Step],
     reach: &mut Reach,
 ) -> Result<(), TestCaseError> {
@@ -1324,6 +1374,11 @@ fn run(
             .advance(next - compositor.now())
             .expect("the manual clock moves");
         settle(&mut compositor, &mut sentinel, &mut clients);
+    }
+    let late = Rc::new(RefCell::new(LateImages::default()));
+    if images == Images::Late {
+        let late = late.clone();
+        compositor.set_fence_of_buffer(move |_| late.borrow_mut().next());
     }
     for (index, step) in steps.iter().enumerate() {
         let mut asked = None;
@@ -1354,7 +1409,13 @@ fn run(
                 "step {index}, {step:?}: {error}"
             )));
         }
+        late.borrow_mut().end_step();
     }
+    late.borrow_mut().over = true;
+    late.borrow_mut().end_step();
+    settle(&mut compositor, &mut sentinel, &mut clients);
+    prop_assert_eq!(compositor.fences_waited(), 0);
+    prop_assert_eq!(check(&compositor), Ok(()));
 
     // A key binding focuses the sentinel's window, which shows it; with animations on, what
     // moves runs to its end and Yuna rests. Three periods later the output is idle: the
@@ -1426,10 +1487,10 @@ fn run(
     Ok(())
 }
 
-/// Runs the cases of one of the four tests, those that start busy or not, with animations off or
-/// on, then prints how far they reached. Written out rather than with `proptest!`, so that the
+/// Runs the cases of one of the six tests, those that start busy or not, with animations off or on,
+/// with images drawn or late, then prints how far they reached. Written out rather than with `proptest!`, so that the
 /// cases add to one [`Reach`].
-fn run_cases(busy: bool, animations: Animations) {
+fn run_cases(busy: bool, animations: Animations, images: Images) {
     let mut config = contextualize_config(ProptestConfig {
         cases: CASES_PER_TEST,
         // Beside this file, as `proptest!` would set it.
@@ -1443,7 +1504,7 @@ fn run_cases(busy: bool, animations: Animations) {
     let reach = RefCell::new(Reach::default());
     let mut runner = TestRunner::new(config);
     let result = runner.run(&steps(), |steps| {
-        run(busy, animations, &steps, &mut reach.borrow_mut())
+        run(busy, animations, images, &steps, &mut reach.borrow_mut())
     });
     if let Err(error) = result {
         panic!("{error}\n{runner}");
@@ -1454,29 +1515,39 @@ fn run_cases(busy: bool, animations: Animations) {
         Animations::On => "on",
     };
     println!(
-        "{cases} cases from {start} starts, animations {animated}: {}",
+        "{cases} cases from {start} starts, animations {animated}, images {images:?}: {}",
         reach.borrow()
     );
 }
 
 #[test]
 fn random_requests_from_busy_starts_keep_yuna_up() {
-    run_cases(true, Animations::Off);
+    run_cases(true, Animations::Off, Images::Drawn);
 }
 
 #[test]
 fn random_requests_from_fresh_starts_keep_yuna_up() {
-    run_cases(false, Animations::Off);
+    run_cases(false, Animations::Off, Images::Drawn);
 }
 
 #[test]
 fn random_requests_with_animations_from_busy_starts_keep_yuna_up() {
-    run_cases(true, Animations::On);
+    run_cases(true, Animations::On, Images::Drawn);
 }
 
 #[test]
 fn random_requests_with_animations_from_fresh_starts_keep_yuna_up() {
-    run_cases(false, Animations::On);
+    run_cases(false, Animations::On, Images::Drawn);
+}
+
+#[test]
+fn random_requests_with_images_drawn_late_keep_yuna_up() {
+    run_cases(true, Animations::Off, Images::Late);
+}
+
+#[test]
+fn random_requests_with_animations_and_images_drawn_late_keep_yuna_up() {
+    run_cases(true, Animations::On, Images::Late);
 }
 
 /// The popup of the regressions file's second seed, found before M1.6.
@@ -1497,7 +1568,7 @@ fn popup_on_nothing() -> Request {
 
 /// Sequences the random tests found failing, written out with whether they started busy: a seed
 /// kept in the regressions file replays its case only while the generator stays the same. Each
-/// runs with animations off and on.
+/// runs with animations off and on, its images drawn or late.
 #[test]
 fn sequences_found_before() {
     let by_first = |request| Step::Client {
@@ -1570,8 +1641,11 @@ fn sequences_found_before() {
     ];
     for (busy, steps) in found {
         for animations in [Animations::Off, Animations::On] {
-            if let Err(error) = run(busy, animations, &steps, &mut Reach::default()) {
-                panic!("{error}, animations {animations:?}");
+            for images in [Images::Drawn, Images::Late] {
+                let result = run(busy, animations, images, &steps, &mut Reach::default());
+                if let Err(error) = result {
+                    panic!("{error}, animations {animations:?}, images {images:?}");
+                }
             }
         }
     }

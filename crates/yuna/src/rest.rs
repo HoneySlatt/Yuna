@@ -65,6 +65,8 @@ pub enum Source {
     Clients,
     /// A client connected through a seat's socket.
     SeatSocket,
+    /// The drawing a client's commit waited for is done (`waits.rs`).
+    ClientFence,
     /// A seat's socket, its Wayland socket or its IPC socket, listens again, after an `accept`
     /// that failed paused it.
     SocketPause,
@@ -154,12 +156,13 @@ pub enum Source {
 
 impl Source {
     /// How many there are.
-    pub const COUNT: usize = 40;
+    pub const COUNT: usize = 41;
 
     /// Every source, in the order results give them.
     pub const ALL: [Source; Source::COUNT] = [
         Source::Clients,
         Source::SeatSocket,
+        Source::ClientFence,
         Source::SocketPause,
         Source::IpcSocket,
         Source::ClockRefresh,
@@ -205,6 +208,7 @@ impl Source {
         match self {
             Source::Clients => "clients",
             Source::SeatSocket => "seat_socket",
+            Source::ClientFence => "client_fence",
             Source::SocketPause => "socket_pause",
             Source::IpcSocket => "ipc_socket",
             Source::ClockRefresh => "clock_refresh",
@@ -249,7 +253,8 @@ impl Source {
     /// Whether it serves one seat, and is counted for that seat too: a seat's sockets, its
     /// outputs' refreshes and presentations, its programs and their init, its closing, its Xwayland, its
     /// accessibility and session buses and calls, its clipboard's reads and writes, and the display's wakes in
-    /// which one of its clients had something. The others are Yuna's own parts: the signals,
+    /// which one of its clients had something. The others are Yuna's own parts: the fences of every
+    /// client's drawing, watched together, the signals,
     /// the test seams' waker, MCP's input and output, its encoders, its waiting calls and its
     /// captures' timers, the throttle every program shares, the hidden windows', the X11
     /// answers' and the drags' deadlines.

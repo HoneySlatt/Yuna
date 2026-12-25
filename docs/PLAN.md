@@ -22,8 +22,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)). At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
 - **M2.7c** and **M2.8a** to **M2.8c** done on 2026-12-24 (ADR-0202 to ADR-0208), **M2.8d** on
-  2026-12-25 (ADR-0210). Waiting for the owner: M2.8b's frame timed on the laptop
-  ([owner runs](owner-runs.md)). Next: **M2.8d2**.
+  2026-12-25 (ADR-0210), **M2.8d2** on 2026-12-25 (ADR-0211). Waiting for the owner: M2.8b's frame
+  timed on the laptop ([owner runs](owner-runs.md)). Next: **M2.8e**.
 - **A design session on Yuna's uses** was held on 2026-12-25, building nothing: its facts are in the
   [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories
   (ADR-0212); colour
@@ -66,8 +66,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   tested.
 - **M2.6c The IPC.** Done on 2026-12-13 (ADR-0180 to ADR-0185): the socket, `yuna msg`, reads,
   events, commands. *Done when* a story of SlimeEngine's `resized` passes through `yuna msg`, and
-  uwui's and Pluto's queries through `yuna msg --json`. SlimeEngine's own `resized` runs in
-  its CI job, pinned at `9356c64`.
+  uwui's and Pluto's queries through `yuna msg --json`.
 - **M2.7a The scene's core, alone.** Done: `Scale` in 120ths and the spaces' types in
   `yuna-types`; `yuna-colour`; `yuna-scene`; held captures at 1.25 and 1.5; the latch counted in
   CI ([ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md),
@@ -103,9 +102,10 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0210](adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)).
   *Done when* an agent's script finds RADV and lavapipe alike, nothing deduced from the GPU's
   maker (ADR-0207).
-- **M2.8d2 A client's late drawing**, split from M2.8d: its previous image shown until its drawing
-  is done, by an ADR of its own; [#25](https://github.com/HoneySlatt/Yuna/issues/25). *Done when* a
-  client's fence held back holds no frame of Yuna's.
+- **M2.8d2 A client's late drawing.** Done: a commit waits, whole, until its buffer is drawn
+  ([ADR-0211](adr/0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md)).
+  *Done when* a client's fence held back holds no frame of Yuna's; true but for one that draws in the
+  image it shows, counted, and a wait let go early ([debt](debt.md#the-vulkan-renderer)).
 - **M2.8e Time.** The queue's priority a parameter, the deadline led from the GPU's timestamps
   ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
   *Done when* M2.8a2's runs under load are made again on lavapipe, drawing off the loop weighed on

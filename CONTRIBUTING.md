@@ -259,7 +259,8 @@ shell's driver for the processor, and `VK_DRIVER_FILES=$YUNA_VULKAN_DRIVERS` giv
 drivers for `--gpu`, as the package does; without it, Vulkan looks at the machine's.
 `nix develop -c scripts/compare-devices.py` compares what each of the machine's GPUs draws with what
 the processor does: run it when the renderer changes. A render node's name, such as `renderD128`,
-keeps it to that GPU.
+keeps it to that GPU. `nix develop -c scripts/slow-client.py` times Yuna's frames beside a program
+that keeps a GPU busy: run it when what waits for a client's drawing changes.
 The tests never use `--gpu`. SIGTERM or Ctrl-C stops it and removes its sockets. To run one of the tests'
 applications in it by hand, without a screen of your own:
 `PATH=$YUNA_APPLICATIONS_PATH:$PATH WAYLAND_DISPLAY=<socket> vkcube --wsi wayland`. Its last line,
@@ -327,13 +328,14 @@ YUNA_OPIUM=/tmp/opium/bin/opium nix develop -c cargo test -p yuna --test opium -
 
 The property tests, the layout model's (`crates/yuna-layout/tests/properties.rs`), the queue of
 commits' (`crates/yuna-surfaces/tests/properties.rs`), the compositor's random requests
-(`crates/yuna/tests/headless/random_requests.rs`) and the events' oracle
+(`crates/yuna/tests/headless/random_requests.rs`), the images drawn late
+(`crates/yuna/tests/headless/late_drawing.rs`) and the events' oracle
 (`crates/yuna/tests/headless/event_stream.rs`), shrink a failure to the shortest sequence that still fails, and keep its seed in a `.proptest-regressions` file
 beside the test. Commit that file with the fix: the case then runs at every check. A seed
 replays its case only while the test's generator stays the same; when you change the random
 requests' generator, write each sequence found into `sequences_found_before` in that file, and
-drop the seeds. The random requests run in four tests, two of them with animations on, each as
-many cases as fitted about 10 s of the check at M1.4
+drop the seeds. The random requests run in six tests, three of them with animations on and two
+with images drawn late, each as many cases as fitted about 10 s of the check at M1.4
 ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#tests)); `PROPTEST_CASES` runs that many in
 each, for a search before a release or after a change to the protocols' handling. With
 `--nocapture`, each test prints how often the requests that need the keyboard's focus took

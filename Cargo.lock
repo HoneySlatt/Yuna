@@ -617,7 +617,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/HoneySlatt/smithay.git?rev=76f2b326eb7d5c99ccb38412ca92d884525496eb#76f2b326eb7d5c99ccb38412ca92d884525496eb"
+source = "git+https://github.com/HoneySlatt/smithay.git?rev=ded81432ccfe476280848b41aa086e1320d1d695#ded81432ccfe476280848b41aa086e1320d1d695"
 dependencies = [
  "appendlist",
  "bitflags",
@@ -959,6 +959,7 @@ dependencies = [
  "yuna-process",
  "yuna-render",
  "yuna-scene",
+ "yuna-surfaces",
  "yuna-types",
  "zbus",
 ]

@@ -36,7 +36,8 @@ limits are in its code's documentation, linked from here; why each decision was 
 - **[A round of the event loop](#a-round-of-the-event-loop)** wakes on a client, a timer or a
   pipe, handles what came, runs the deadlines due, frees what went away, and sends the events
   written.
-- **A client's commit** arms its output's next refresh. The [frame](#a-frame) is drawn ahead of
+- **A client's commit** [waits](#a-commit-whose-buffer-is-not-drawn) until a GPU has drawn its
+  buffer, then arms its output's next refresh. The [frame](#a-frame) is drawn ahead of
   the boundary it is shown at, only if something is damaged; frame callbacks and presentation
   feedback follow.
 - **A change of the layout** becomes motion, sampled at the time each frame is shown. What is
@@ -249,7 +250,8 @@ wires the crate behind a switch.
 | [`vrr.rs`](../crates/yuna/src/vrr.rs) | the VRR panel an output may emulate |
 | [`frames.rs`](../crates/yuna/src/frames.rs) | the frame loop |
 | [`frame_record.rs`](../crates/yuna/src/frame_record.rs) | each seat's record of its frames, inputs and commits: three rings, written in place |
-| [`surfaces.rs`](../crates/yuna/src/surfaces.rs) | the boundary: each protocol module's surface state, double-buffered and applied as Smithay applies the surface's |
+| [`waits.rs`](../crates/yuna/src/waits.rs) | the commits that wait for their buffer to be drawn; the number of a surface's commits, for [the boundary](#the-boundary) |
+| [`fences.rs`](../crates/yuna/src/fences.rs) | the fences those commits wait for: a dma-buf's, taken from the kernel, all watched as one source |
 | [`render.rs`](../crates/yuna/src/render.rs), `render/` | the session's renderer and what each output is drawn into: Smithay's GLES (`render/gles.rs`), with Yuna's element for X11 surfaces (`render/x11_surface.rs`), or `yuna-render` (`render/vulkan.rs`) |
 | [`scene/`](../crates/yuna/src/scene/mod.rs) | feeds `yuna-scene` what each frame shows, then draws its render list through Vulkan ([Drawn through Vulkan](#drawn-through-vulkan)) or, in the tests, checks it against GLES's frame ([The scene, fed and checked](#the-scene-fed-and-checked)) |
 | [`scale.rs`](../crates/yuna/src/scale.rs) | the scale each surface is told |
@@ -662,6 +664,27 @@ its file and mapping as llvmpipe maps it; with Vulkan, neither turned nor interl
 as the driver lays it out. Anything else is refused: `failed`, or for `create_immed` the protocol's
 error, which ends that client alone. The module says why each check exists.
 
+### A commit whose buffer is not drawn
+
+A client commits a dmabuf before its GPU has drawn it. Yuna holds that commit until it is
+([`waits.rs`](../crates/yuna/src/waits.rs),
+[ADR-0211](adr/0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md)):
+
+1. When the client asks for the commit, before Smithay takes it, Yuna takes the *fence* of the
+   drawing left in its buffer, a file readable once it is done; none if it is done.
+2. Smithay keeps the commit in its client's queue. The surface shows what it showed, its frame
+   callbacks wait, and no frame of Yuna's does.
+3. The fence done, the loop wakes, and the commit applies as any other: from there on, what the
+   commit does is the same whether it waited or not.
+
+What follows a commit is done once a transaction of Smithay's, the surfaces whose state applies
+together: a window's surface and its synchronised subsurfaces (`State::transaction_applied`). It may apply
+outside any commit request, or within another surface's.
+
+Some requests need a waiting commit applied at once, and too many waiting are let go: the module
+says when. A client that draws again in the image it shows is not held, only counted
+([debt](debt.md#the-vulkan-renderer)).
+
 ### Seats and input
 
 A seat ([`seats.rs`](../crates/yuna/src/seats.rs),
@@ -841,14 +864,15 @@ bounds).
 ### The boundary
 
 Yuna's own protocol modules keep their state of each surface in records of their own, never in
-Smithay's surface data ([`surfaces.rs`](../crates/yuna/src/surfaces.rs),
-[ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
+Smithay's surface data ([`waits.rs`](../crates/yuna/src/waits.rs),
+[ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md),
+[ADR-0211](adr/0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md)).
 
-- A module writes a surface's state pending at its requests, as a `DoubleBuffered`.
-- When Smithay applies the surface's state, `CompositorHandler::commit` (`state.rs`) tells each
-  module, which makes pending current: within the commit request that applies it, the
-  surface's own or its parent's for a synchronised subsurface, as Smithay's cached state does while
-  Yuna adds no blocker.
+- A module writes a surface's state pending at its requests, as `yuna-surfaces`' `Buffered`, with
+  the number of the surface's next commit. Smithay counts the commits as it takes its own state: at
+  the surface's, or at its parent's for a synchronised subsurface.
+- When Smithay applies a commit, at once or once its buffer is drawn, `state.rs` tells each module
+  its number, and the module's state of that commit becomes current.
 - What an apply changed comes back to the core as a notice: the X11 shell returns a serial
   applied for the first time, and the core pairs the surface with its window there, before the
   commit is handled as the window's.
@@ -1239,8 +1263,8 @@ and each test file's documentation says what the file covers.
   still served, and that Yuna rests. `input_bounds.rs` and `x11_bounds.rs` push clients past
   their bounds; `core_costs.rs` counts the work of paths whose cost must follow the work asked.
   `random_requests.rs` runs random
-  sequences of requests from up to three clients, in four tests of 80 cases each, with
-  animations off and on: a count that fitted about 10 s of the check in a debug build at M1.4
+  sequences of requests from up to three clients, in six tests of 80 cases each, with
+  animations off and on, and with images drawn late: a count that fitted about 10 s of the check in a debug build at M1.4
   ([measurements](measurements.md#m14-phase-b2--the-protocols-and-the-robustness-tests-2026-11-12)).
   `PROPTEST_CASES=<n>` runs more. A sequence found failing goes into `sequences_found_before`,
   since a seed replays its case only while the generator stays the same.

@@ -182,7 +182,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0159](0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | The boundary: each module's surface state, applied as Smithay applies it | Accepted; supersedes in part 0082 and 0151; superseded in part by 0162 and 0223 |
 | [0160](0160-the-layouts-maps-hashed-by-rustc-hash.md) | The layout's maps hashed by rustc-hash | Accepted |
 | [0161](0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) | The queue of commits: wayland 1.26's content-update graph | Accepted |
-| [0162](0162-yuna-surfaces-stores-the-cores-record-the-modules-keep-their-copies.md) | `yuna-surfaces` stores the core's record; the modules keep their copies | Accepted; supersedes in part 0159 |
+| [0162](0162-yuna-surfaces-stores-the-cores-record-the-modules-keep-their-copies.md) | `yuna-surfaces` stores the core's record; the modules keep their copies | Accepted; supersedes in part 0159; superseded in part by 0211 |
 | [0163](0163-constraints-tokens-the-core-gives-the-transactions-time-the-crates.md) | Constraints: tokens the core gives; the transactions' time, the crate's | Accepted |
 | [0164](0164-the-bounds-of-the-queue-and-the-surfaces-a-merge-at-32-inert-objects.md) | The bounds of the queue and the surfaces: a merge at 32, inert objects | Accepted; supersedes in part 0131; superseded in part by 0166 |
 | [0165](0165-transactions-across-windows-one-in-flight-200-ms-a-late-member-left-out.md) | Transactions across windows: one in flight, 200 ms, a late member left out | Accepted |
@@ -231,6 +231,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0208](0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md) | Vulkan in Yuna behind a switch: one copy a surface, the loop waiting for each frame | Accepted; supersedes in part 0205 and 0206; superseded in part by 0210 |
 | [0209](0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md) | The budgets of a frame and memory on the new high tier, a game measured with the GPU kept awake | Accepted; supersedes 0077 |
 | [0210](0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md) | Clients' dmabufs with Vulkan: imported while shown, let go before the frame that no longer shows them | Accepted; supersedes in part 0208 |
+| [0211](0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md) | A commit waits in its queue until its buffer is drawn | Accepted; supersedes in part 0162 |
 | [0212](0212-one-repository-for-yuna-a-part-for-each-role-a-repository-for-what-lives-without-it.md) | One repository for Yuna, a part for each role; a repository for what lives without it | Accepted |
 | [0213](0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md) | Colours joined as applications author them, computed in light, the panel once at the end | Accepted; supersedes 0134; supersedes in part 0206 |
 | [0214](0214-yuna-never-alters-the-picture-to-protect-a-panel.md) | Yuna never alters the picture to protect a panel | Accepted; supersedes 0130 |

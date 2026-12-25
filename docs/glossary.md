@@ -43,7 +43,7 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md)).
 - **Boundary** (Stage 2a): the contract between the protocol modules and the surfaces: each module
   keeps its state of a surface in a record of its own, pending then current, applied as Smithay
-  applies the surface's state, then as Yuna's own queue does (`surfaces.rs`,
+  applies the surface's state, then as Yuna's own queue does (`waits.rs`,
   [ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md),
   [ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **Breaker** (WLCS): the runner's stop after 5 hangs or timeouts of WLCS in a row, the timeouts
@@ -163,6 +163,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   through a state left half changed; `yuna mcp` first ends its programs and removes its folder
   and its seats' throwaway homes
   ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)).
+- **Fence**: a file the kernel makes readable once some work given to a GPU is done: here, a client's
+  drawing in the buffer it committed (`fences.rs`,
+  [ADR-0211](adr/0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md)).
 - **Field watch**: a session every six weeks, after each Rust release, that reads what the field
   released (protocols, the kernel, drivers, Vulkan, the rivals, the clients), writes it in the
   survey with each finding's outcome, and raises the toolchain, the crates and `flake.lock`

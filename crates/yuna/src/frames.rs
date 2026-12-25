@@ -253,14 +253,11 @@ impl State {
         self.clock.arm(deadline, at);
     }
 
-    /// What a commit of `surface`, in the toplevel of `root`, arms: its output's next refresh
+    /// What a commit in the toplevel of `root` arms, `surfaces` those it applied: its output's next refresh
     /// when the window is shown; when no output shows it, its content update is discarded and
     /// its frame callbacks wait for the hidden windows' deadline. While the layout waits to be
     /// arranged, every output is armed already, and the arrangement decides for mapped windows.
-    /// A synchronised subsurface applied ahead of the surface committed only enters the window's
-    /// output: the call for the surface committed arms what the whole commit needs
-    /// ([`Committing`](crate::state::Committing)).
-    pub(crate) fn schedule_for_commit(&mut self, root: &WlSurface, surface: &WlSurface) {
+    pub(crate) fn schedule_for_commit(&mut self, root: &WlSurface, surfaces: &[WlSurface]) {
         let Some(toplevel) = self.toplevels.get(&root.id()) else {
             return;
         };
@@ -272,10 +269,9 @@ impl State {
         if let Some(index) = shown_on.and_then(|output| self.output_index(output)) {
             // A subsurface committed for the first time enters its window's output, even when
             // the layout waits: an arrangement that keeps the window there sends no `enter`.
-            self.outputs[index].output.enter(surface);
-        }
-        if self.ahead_of_committed_surface(surface) {
-            return;
+            for surface in surfaces {
+                self.outputs[index].output.enter(surface);
+            }
         }
         // A commit is a cause of the frame that shows it only when it brought something new.
         let content = std::mem::take(&mut self.committed_content);

@@ -31,6 +31,7 @@ use wayland_server::{
 
 use super::{ColourState, Record};
 use crate::state::State;
+use crate::waits::next_commit;
 use yuna_colour::description::{
     Chromaticities, Description, Luminances, NamedPrimaries, Params, ParamsError, TransferFunction,
 };
@@ -276,6 +277,7 @@ impl Dispatch<WpColorManagementSurfaceV1, Weak<WlSurface>> for State {
         // Made by `get_surface`; gone only with the surface, which this object's is not yet.
         if let Some(record) = state.colour.surfaces.get_mut(&surface.id()) {
             *record.description.pending_mut() = pending;
+            record.description.commit(next_commit(&surface));
         }
     }
 }

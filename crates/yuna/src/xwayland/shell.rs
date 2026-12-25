@@ -28,8 +28,10 @@ use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
+use yuna_surfaces::{Buffered, UpdateNumber};
+
 use crate::state::{ClientState, State};
-use crate::surfaces::DoubleBuffered;
+use crate::waits::next_commit;
 
 /// The role Xwayland's surfaces have.
 pub(crate) const SURFACE_ROLE: &str = "xwayland_surface_v1";
@@ -45,7 +47,7 @@ pub(crate) struct ShellGlobal;
 /// an apply gave it one: a surface is paired once.
 #[derive(Debug, Default)]
 pub(crate) struct ShellSurface {
-    serial: DoubleBuffered<Option<u64>>,
+    serial: Buffered<Option<u64>>,
     paired: Option<u64>,
 }
 
@@ -136,6 +138,7 @@ impl Dispatch<XwaylandSurfaceV1, WlSurface> for State {
                 let serial = u64::from(serial_lo) | (u64::from(serial_hi) << 32);
                 if let Some(record) = state.x11.shell_surfaces.0.get_mut(&surface.id()) {
                     *record.serial.pending_mut() = Some(serial);
+                    record.serial.commit(next_commit(surface));
                 }
             }
             // A pairing made stays.
@@ -155,13 +158,17 @@ pub(crate) struct SerialApplied {
 }
 
 impl ShellSurfaces {
-    /// The boundary: Smithay applied the state of `surface`, which has Xwayland's role, its serial
-    /// pending with it. Returns the notice of a serial applied for the first time; a serial of 0
+    /// The boundary: Smithay applied the state of `surface`, which has Xwayland's role, through its
+    /// commit `commit`, whose serial applies with it. Returns the notice of a serial applied for the first time; a serial of 0
     /// or a second serial is logged and ignored.
-    pub(crate) fn applied(&mut self, surface: &WlSurface) -> Option<SerialApplied> {
+    pub(crate) fn applied(
+        &mut self,
+        surface: &WlSurface,
+        commit: UpdateNumber,
+    ) -> Option<SerialApplied> {
         let server = surface.client().as_ref().and_then(server_of)?;
         let record = self.0.get_mut(&surface.id())?;
-        record.serial.apply();
+        record.serial.apply_through(commit);
         let serial = *record.serial.current();
         let before = record.paired;
         if before.is_none() {

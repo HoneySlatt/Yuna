@@ -34,6 +34,7 @@ mod event_stream;
 mod input_bounds;
 mod input_client;
 mod keyboard_layouts;
+mod late_drawing;
 mod mcp;
 mod minimising;
 mod misbehaving;

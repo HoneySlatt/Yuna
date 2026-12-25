@@ -609,6 +609,33 @@ fn map_tooltip(seat: &mut X11Seat) -> (X11Client, Window) {
     })
 }
 
+/// An X11 menu whose first image is not drawn yet (ADR-0211) shows once it is.
+#[test]
+fn a_menu_shows_once_its_first_image_is_drawn() {
+    let mut seat = X11Seat::new("menu-late", &[at_1_5()], ClockMode::Real, off());
+    let output = seat.outputs[0];
+    let drawings = crate::late_drawing::Drawings::of(&mut seat.compositor);
+    let drawing = drawings.next_is_late();
+    let (client, tooltip) = map_tooltip(&mut seat);
+    wait(
+        &mut seat.compositor,
+        "the image is waited for",
+        |compositor| (compositor.fences_waited() == 1).then_some(()),
+    );
+    pump_for(&mut seat.compositor, Duration::from_millis(200));
+    assert!(seat.compositor.drawn_x11_menus(output).is_empty());
+
+    drawing.done();
+    wait(&mut seat.compositor, "the menu is drawn", |compositor| {
+        compositor
+            .drawn_x11_menus(output)
+            .iter()
+            .any(|menu| menu.window == tooltip)
+            .then_some(())
+    });
+    drop(client);
+}
+
 /// ADR-0131 counts menus per X11 client, so that one program cannot take every menu of its seat;
 /// but an X11 client is a connection. One program opens five connections and maps
 /// [`MAX_MENUS_PER_CLIENT`] menus on each: Yuna shows [`MAX_MENUS_PER_XWAYLAND`] of them, the menus

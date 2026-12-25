@@ -109,8 +109,8 @@
 //!
 //! # What it does not do yet
 //!
-//! It does not wait for a client that still draws in its dmabuf (M2.8d2): the driver may, and holds
-//! the frame, or may not, and the frame shows it unfinished. It reads no YUV dmabuf, nor one whose
+//! It does not wait for a client that still draws in its dmabuf, which its caller should not show
+//! yet: the driver may, and holds the frame, or may not, and the frame shows it unfinished. It reads no YUV dmabuf, nor one whose
 //! planes lie in several files, and shows nothing (Stage 2b). Float images to draw into,
 //! display profiles, colour descriptions and encodings other than gamma 2.2 are Stage 5's: a view
 //! that asks for one is refused ([`RenderError::Unsupported`]); an entry's colour description is

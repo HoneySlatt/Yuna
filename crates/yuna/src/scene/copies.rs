@@ -105,6 +105,14 @@ impl Copies {
         });
     }
 
+    /// The dmabufs surfaces show, each with one of the surfaces.
+    pub(super) fn shown(&self) -> impl Iterator<Item = (&WlSurface, &WlBuffer, &Dmabuf)> {
+        self.shown.values().filter_map(|shown| {
+            let surface = shown.surfaces.values().next()?;
+            Some((surface, &shown.buffer, &shown.dmabuf))
+        })
+    }
+
     /// Forgets `name`, of shared memory, which nothing draws any more.
     pub(super) fn forget(&mut self, name: BufferId) {
         self.contents.remove(&name);

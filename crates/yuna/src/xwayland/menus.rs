@@ -629,7 +629,7 @@ impl State {
         match place {
             MenuPlace::With { parent, .. } => {
                 if let Some(root) = self.x11_root(server, parent) {
-                    self.schedule_for_commit(&root, surface);
+                    self.schedule_for_commit(&root, std::slice::from_ref(surface));
                 }
             }
             MenuPlace::Alone => {

@@ -40,6 +40,7 @@ yuna-process = { path = "../yuna-process" }
 yuna-render = { path = "../yuna-render" }
 # The retained scene, which Vulkan draws, fed beside the GLES renderer in the tests (ADR-0205).
 yuna-scene = { path = "../yuna-scene" }
+yuna-surfaces = { path = "../yuna-surfaces" }
 yuna-types = { path = "../yuna-types" }
 
 [dev-dependencies]

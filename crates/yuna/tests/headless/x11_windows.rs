@@ -2367,3 +2367,35 @@ fn a_configure_request_before_the_window_opens_gets_its_foretold_place() {
     });
     assert_eq!(asked, 0, "granted what it asked after asking to be mapped");
 }
+
+/// An X11 window whose first image is drawn late, and its dialog, drawn at once.
+#[test]
+fn an_x11_dialog_drawn_before_its_parent_floats() {
+    let mut seat = X11Seat::new("dialog-late", &[at_1_5()], ClockMode::Real, off());
+    let drawings = crate::late_drawing::Drawings::of(&mut seat.compositor);
+    let client = seat.client();
+    let drawing = drawings.next_is_late();
+    let (client, parent) = step(&mut seat.compositor, client, |client| {
+        let window = client.open(&WindowSpec::named("parent"))?;
+        let geometry = client.geometry(window)?;
+        client.draw(window, &Image::sharp(geometry.width, geometry.height))?;
+        Ok(window)
+    });
+    let deadline = Instant::now() + PATIENCE;
+    while seat.compositor.fences_waited() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the parent's image is waited for"
+        );
+        let _ = seat.compositor.dispatch(Some(Duration::from_millis(10)));
+    }
+    let spec = WindowSpec {
+        transient_for: Some(parent),
+        rect: (0, 0, 300, 200),
+        ..WindowSpec::named("dialog")
+    };
+    let (client, _, described, _) = open_drawn(&mut seat.compositor, client, &spec);
+    drawing.done();
+    assert!(described.floating, "a dialog floats");
+    drop(client);
+}

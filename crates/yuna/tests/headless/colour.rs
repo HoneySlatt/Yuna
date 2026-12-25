@@ -994,6 +994,37 @@ fn a_subsurface_desynchronised_after_its_commit_applies_at_its_own_next_commit()
     assert_eq!(recorded[0].role, SurfaceRole::Subsurface);
 }
 
+/// A commit that waits for its image (ADR-0211) takes the description set before it, and applies it
+/// with the image: one set since, whose commit has not come, applies with neither.
+#[test]
+fn a_description_waits_with_the_image_it_was_committed_with() {
+    let mut compositor = compositor();
+    let drawings = crate::late_drawing::Drawings::of(&mut compositor);
+    let mut colour = ColourClient::connect(&mut compositor, OWNER_SEAT, 3);
+    let window = mapped_window(&mut compositor, &mut colour);
+    let surface = colour.client.window(window).surface.clone();
+    let params = colour.params();
+    pq_bt2020(&params);
+    let description = colour.create(params);
+    colour.roundtrip(&mut compositor);
+    let colour_surface = colour.colour_surface(&surface);
+    colour_surface.set_image_description(colour.description(description), RenderIntent::Perceptual);
+    let drawing = drawings.next_is_late();
+    colour.client.attach(window, 400, 300, RED);
+    colour.client.commit(window);
+    colour_surface.unset_image_description();
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.fences_waited(), 1);
+    assert_eq!(compositor.window_colours(WindowId(1)), []);
+
+    drawing.done();
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.window_colours(WindowId(1)).len(), 1);
+    colour.client.commit(window);
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.window_colours(WindowId(1)), []);
+}
+
 /// Colour management's records are bounded by the surfaces alive (ADR-0159): a record outlives
 /// its colour management surface and its `wl_subsurface`, and ends with its surface, destroyed
 /// before or after its colour management surface, or with its client.
@@ -1037,4 +1068,40 @@ fn colour_records_end_with_their_surfaces() {
             .expect("dispatched");
     }
     assert_eq!(compositor.colour_surface_records(), 0);
+}
+
+/// Two commits wait, the second with another description: each description applies with its own.
+#[test]
+fn two_descriptions_that_wait_apply_each_with_its_commit() {
+    let mut compositor = compositor();
+    let drawings = crate::late_drawing::Drawings::of(&mut compositor);
+    let mut colour = ColourClient::connect(&mut compositor, OWNER_SEAT, 3);
+    let window = mapped_window(&mut compositor, &mut colour);
+    let surface = colour.client.window(window).surface.clone();
+    let params = colour.params();
+    pq_bt2020(&params);
+    let description = colour.create(params);
+    colour.roundtrip(&mut compositor);
+    let colour_surface = colour.colour_surface(&surface);
+    colour_surface.set_image_description(colour.description(description), RenderIntent::Perceptual);
+    let first = drawings.next_is_late();
+    colour.client.attach(window, 400, 300, RED);
+    colour.client.commit(window);
+    colour_surface.unset_image_description();
+    let second = drawings.next_is_late();
+    colour.client.attach(window, 400, 300, RED);
+    colour.client.commit(window);
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.fences_waited(), 2);
+
+    first.done();
+    colour.roundtrip(&mut compositor);
+    assert_eq!(
+        compositor.window_colours(WindowId(1)).len(),
+        1,
+        "the first commit's"
+    );
+    second.done();
+    colour.roundtrip(&mut compositor);
+    assert_eq!(compositor.window_colours(WindowId(1)), [], "the second's");
 }

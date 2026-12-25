@@ -131,6 +131,11 @@ pub struct Counters {
     pub wakeups: u64,
     /// Clients' dmabufs handed to the renderer to import, once Yuna's own checks took them.
     pub dmabuf_imports: u64,
+    /// Frames given to the GPU, with the Vulkan renderer, while a client still drew in a dmabuf they
+    /// show, and which the GPU therefore started late: the client draws in the image it shows, or
+    /// its commit was no longer held (`waits.rs`). A driver that notes every reading as a drawing,
+    /// NVK's, has Yuna's own frame before counted too, if it is not done.
+    pub frames_with_unfinished_images: u64,
     /// Windows told whether they are shown or hidden, and so whether they wait among the hidden
     /// windows for frame callbacks, at each arrangement and each end of a motion: the windows in
     /// the layout, never those the layout or a cap refused, so that an arrangement's cost
@@ -293,6 +298,14 @@ pub struct ClientProcess {
     pub identity: Identity,
     /// When it connected, on real time.
     pub connected_at: Instant,
+}
+
+impl ClientProcess {
+    /// Its name, as the kernel gives it now: none once it has exited, or without a pid.
+    pub(crate) fn name(&self) -> Option<String> {
+        let name = std::fs::read_to_string(format!("/proc/{}/comm", self.pid?)).ok()?;
+        Some(name.trim_end().to_owned())
+    }
 }
 
 /// How far a client's record ([`ClientProcess`]) is its own process's, as Yuna checked it
@@ -522,6 +535,20 @@ impl Compositor {
             Generic::new(display_fd, Interest::READ, Mode::Level),
             |_, _, state| {
                 state.clients_readable = true;
+                Ok(PostAction::Continue)
+            },
+        )
+        .map_err(|e| Error::EventLoop(e.error.to_string()))?;
+        let fences = state
+            .waits
+            .readiness()
+            .map_err(|e| Error::EventLoop(e.to_string()))?;
+        insert_source(
+            &handle,
+            Wake::of(Source::ClientFence),
+            Generic::new(fences, Interest::READ, Mode::Level),
+            |_, _, state| {
+                state.fences_done();
                 Ok(PostAction::Continue)
             },
         )
@@ -1006,6 +1033,7 @@ impl Compositor {
             self.display
                 .dispatch_clients(&mut self.state)
                 .map_err(|e| Error::EventLoop(e.to_string()))?;
+            self.state.look_at_queues_again();
             // After the dispatch, never inside it (`colour/protocol.rs`).
             self.state.send_pending_information();
         }
@@ -1662,6 +1690,25 @@ impl Compositor {
     /// imports, such as seal the file against writing.
     pub fn set_dmabuf_import_hook(&mut self, hook: impl FnMut() + 'static) {
         self.state.dmabuf_import_hook = Some(Box::new(hook));
+    }
+
+    /// Sets what tells the fence of a client's buffer, by the buffer's id in its client's protocol,
+    /// in the kernel's place: a descriptor readable once the buffer is drawn, or none if it is
+    /// drawn already. Asked at each commit of a buffer, whatever its kind: only a GPU makes fences
+    /// that are not done, and no test opens one.
+    pub fn set_fence_of_buffer(&mut self, fence_of: impl FnMut(u32) -> Option<OwnedFd> + 'static) {
+        self.state.waits.fence_of_buffer = Some(Box::new(fence_of));
+    }
+
+    /// Sets what tells whether a dmabuf shown is still being drawn in as a frame is given to the
+    /// GPU, by its buffer's id in its client's protocol, in the kernel's place.
+    pub fn set_shown_unfinished(&mut self, unfinished: impl FnMut(u32) -> bool + 'static) {
+        self.state.waits.shown_unfinished = Some(Box::new(unfinished));
+    }
+
+    /// How many fences of clients' drawing hold a commit.
+    pub fn fences_waited(&self) -> usize {
+        self.state.waits.waited()
     }
 
     /// The pixels of `region` of `output`'s last frame, in physical pixels from its top-left

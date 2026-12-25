@@ -9,6 +9,40 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.8d2 — A client's late drawing (2026-12-25)
+
+On the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT, the processor's own GPU), Linux 7.3.9, Mesa
+26.3.2, debug builds. **The times are disturbed**: other sessions built throughout, a load average of
+22 to 35. They show what holds a frame, not what one costs.
+
+- **Yuna's frames beside a slow program**, `scripts/slow-client.py`'s: mpv made to work some 70 ms an
+  image on the processor's GPU, a few on the RX 9070 XT, with Vulkan, beside an mpv that shares
+  memory at 60 images a second; output of 1920 × 1080 at 60 Hz, 4 s each, `1968641` then the
+  milestone's code in turn. The time to draw a frame, in ms, and how many were drawn:
+
+  | Yuna draws on | the slow program on | | before: median | longest | frames | after: median | longest | frames |
+  |---|---|---|---:|---:|---:|---:|---:|---:|
+  | RX 9070 XT | the processor's GPU | Vulkan | 73.3 | 148 | 53 | 1.4 | 6.9 | 239 |
+  | | | GLES | 70.7 | 84 | 54 | 2.5 | 15 | 227 |
+  | the processor's GPU | the same | Vulkan | 75.5 | 83 | 55 | 32.1 | 41 | 104 |
+  | | | GLES | 69.3 | 92 | 57 | 31.6 | 75 | 95 |
+
+  With the slow program on the RX 9070 XT, no frame waited before either: medians of 1.0 to 3.4 ms
+  on both sides. The slow program shows as many images before and after. On two
+  GPUs, no frame waits for it any more; on one, Yuna's drawing still queues behind the program's, which M2.8e weighs.
+- **Nearly every image of the slow program comes undrawn**: Yuna woke for a fence for 92 to 99 % of the slow program's
+  commits.
+- **The disk held Yuna's loop**, not a client: with its log on the machine's btrfs disk, full of other
+  work, the loop stopped 0.5 to 1 s at a time; in memory, never, before nor after. One frame of 165 ms,
+  in 26 runs, was seen waiting for the disk too: Mesa keeps the pipelines it compiles, at their first
+  use, in a cache there. Another of 1.3 s was not sampled, and is not explained.
+- **RADV and lavapipe alike**, `scripts/compare-devices.py`: no pixel differs, on either GPU. The
+  renderer's 41 drawing tests pass on both, those of imports included from now on. On the processor's
+  GPU, under load, GTK 4's image differed by a few letters in 8 runs of 36, the wait in place. In 48
+  more, each buffer was read when its fence was done, then again: the 7 wrong images came each from a
+  buffer already wrong at its fence, which never changed. GTK's or Mesa's fault, not Yuna's.
+- **Its cost at each commit** (one system call a plane if the image is drawn, seven and a wake if not) is not timed: left to a quiet machine.
+
 ## M2.8d — The GPU's buffers with Vulkan (2026-12-25)
 
 On the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT, the processor's own GPU), Linux 7.3.9, Mesa

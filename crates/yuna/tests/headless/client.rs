@@ -587,6 +587,12 @@ impl Client {
     /// As [`Client::add_subsurface`], at `at` in its parent: any value, past `i32`'s range
     /// once summed with the window's place included.
     pub fn add_subsurface_at(&mut self, window: usize, at: (i32, i32)) -> usize {
+        let parent = self.state.windows[window].surface.clone();
+        self.add_subsurface_to(&parent, at)
+    }
+
+    /// As [`Client::add_subsurface_at`], in any surface: another subsurface.
+    pub fn add_subsurface_to(&mut self, parent: &wl_surface::WlSurface, at: (i32, i32)) -> usize {
         let qh = self.queue.handle();
         let index = self.state.subsurfaces.len();
         let surface = self
@@ -595,7 +601,6 @@ impl Client {
             .as_ref()
             .expect("wl_compositor")
             .create_surface(&qh, SurfaceOwner::Subsurface(index));
-        let parent = &self.state.windows[window].surface;
         let subsurface = self
             .state
             .subcompositor
@@ -709,6 +714,28 @@ impl Client {
         }
         surface.set_opaque_region(Some(&region));
         region.destroy();
+    }
+
+    /// Makes a subsurface that left its parent one of `parent`'s.
+    pub fn join_subsurface(
+        &mut self,
+        sub: usize,
+        parent: &wl_surface::WlSurface,
+        synchronised: bool,
+    ) {
+        let qh = self.queue.handle();
+        let surface = self.state.subsurfaces[sub].surface.clone();
+        let role = self
+            .state
+            .subcompositor
+            .as_ref()
+            .expect("wl_subcompositor")
+            .get_subsurface(&surface, parent, &qh, ());
+        if !synchronised {
+            role.set_desync();
+        }
+        role.set_position(15, 15);
+        self.state.subsurfaces[sub].role = role;
     }
 
     /// Asks for fullscreen, or to leave it.

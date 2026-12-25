@@ -109,7 +109,8 @@ impl InputKind {
 pub struct CommitRecord {
     /// Its number among its seat's commits, from 1.
     pub number: u64,
-    /// When Yuna applied it, on its clock.
+    /// When Yuna applied it, on its clock: once its buffer was drawn, if it waited for it
+    /// (`waits.rs`).
     pub time: Duration,
     /// Its client's number in the rest auditor (`rest.rs`).
     pub client: u64,

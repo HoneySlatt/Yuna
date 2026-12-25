@@ -7,7 +7,7 @@
 //! its `wp_color_management_output_v1` objects are told. A surface's preferred description is
 //! its window's workspace's output's, whether the window is scrolled into view or not; before
 //! its window maps, its seat's focused output's. Each surface's own description is in the
-//! module's record of it, current once Smithay applies its state (`surfaces.rs`), for tests and
+//! module's record of it, current once Smithay applies its state (`waits.rs`), for tests and
 //! agents to read (`Compositor::window_colours`). A description changes nothing Yuna draws: no
 //! pixel is converted until the colour pipeline of Stage 5.
 //!
@@ -30,13 +30,13 @@ use wayland_protocols::wp::color_management::v1::server::{
 use wayland_server::Resource;
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
+use yuna_surfaces::{Buffered, UpdateNumber};
 use yuna_types::{OutputId, WindowId};
 
 use crate::input::window_of_surface;
 use crate::popups::window_surface_trees;
 use crate::seats::seat_of_surface;
 use crate::state::State;
-use crate::surfaces::DoubleBuffered;
 use yuna_colour::description::{Description, sdr_description};
 
 /// An image description record: a description and its identity, which no other record ever
@@ -55,7 +55,7 @@ pub struct Record {
 /// Yuna lists.
 #[derive(Debug, Default)]
 pub(crate) struct ColourSurface {
-    pub description: DoubleBuffered<Option<Arc<Record>>>,
+    pub description: Buffered<Option<Arc<Record>>>,
     pub has_object: bool,
 }
 
@@ -92,10 +92,11 @@ impl ColourState {
         }
     }
 
-    /// The boundary: Smithay applied `surface`'s state, its description pending with it.
-    pub(crate) fn surface_applied(&mut self, surface: &ObjectId) {
+    /// The boundary: Smithay applied `surface`'s state through its commit `commit`, whose
+    /// description applies with it.
+    pub(crate) fn surface_applied(&mut self, surface: &ObjectId, commit: UpdateNumber) {
         if let Some(record) = self.surfaces.get_mut(surface) {
-            record.description.apply();
+            record.description.apply_through(commit);
         }
     }
 

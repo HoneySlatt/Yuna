@@ -790,6 +790,12 @@ impl State {
             .then_some(surface)
     }
 
+    /// The surface of the window `x11` is transient for, if Yuna knows it as a window's.
+    pub(crate) fn x11_parent(&self, x11: &X11Toplevel) -> Option<WlSurface> {
+        let parent = self.x11.window(x11)?.properties.transient_for?;
+        self.x11_root(x11.server, parent)
+    }
+
     /// The window `window` is in the layout as, if it is.
     pub(super) fn x11_layout_window(&self, server: u64, window: Window) -> Option<WindowId> {
         let root = self.x11_root(server, window)?;

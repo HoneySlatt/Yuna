@@ -6,8 +6,8 @@
 
 use crate::colour::ColourState;
 use crate::command::refusal;
-use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::AtomicBool;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -51,6 +51,7 @@ use crate::clock::{Clock, ClockMode};
 use crate::compositor::Counters;
 use crate::output::{OutputMode, VirtualOutput};
 use crate::render::{Device, RendererKind, SessionRenderer};
+use crate::rest::DrawCause;
 use crate::screencopy::ScreencopyState;
 use crate::seats::{SeatData, seat_id};
 use crate::selection::Selections;
@@ -190,9 +191,9 @@ pub(crate) struct State {
     pub captured: Vec<(CaptureTicket, Result<CapturedFrame, String>)>,
     /// The next agent's capture's ticket: tickets increase and are never reused.
     pub next_capture_ticket: u64,
-    /// The surface whose commit request is being handled, from its pre-commit hook until the
-    /// commit handler's call for it ([`Committing`]); none between commit requests.
-    pub committing: Option<Committing>,
+    /// The surfaces whose state Smithay has applied so far in the transaction it is applying, in its
+    /// order; empty between transactions ([`State::transaction_applied`]).
+    pub applied: Vec<WlSurface>,
     /// Whether the commit being handled attached or removed a buffer: something new to draw.
     pub committed_content: bool,
     /// The number of the client whose commit is being handled, while it is: a frame it arms
@@ -217,6 +218,8 @@ pub(crate) struct State {
     /// The scene: what the Vulkan renderer draws; beside GLES, fed and checked against it in the
     /// tests alone ([`Config::check_scene`](crate::Config::check_scene)).
     pub scene_feed: Option<crate::scene::SceneFeed>,
+    /// The commits that wait for their buffer to be drawn.
+    pub waits: crate::waits::Waits,
 }
 
 impl State {
@@ -313,7 +316,7 @@ impl State {
             failed_client_copies: FailedCopies::default(),
             captured: Vec::new(),
             next_capture_ticket: 1,
-            committing: None,
+            applied: Vec::new(),
             committed_content: false,
             committing_client: None,
             next_frame_id: 1,
@@ -330,6 +333,7 @@ impl State {
                 crate::xwayland::X11Windows::default()
             },
             scene_feed: None,
+            waits: crate::waits::Waits::new().map_err(|e| Error::EventLoop(e.to_string()))?,
         })
     }
 
@@ -346,16 +350,6 @@ impl State {
 
     pub(crate) fn output_index(&self, id: OutputId) -> Option<usize> {
         self.outputs.iter().position(|o| o.id == id)
-    }
-
-    /// Whether the commit handler's call for `surface` comes before the call for the surface its
-    /// client is committing, in the same commit ([`Committing`]): `surface`'s state waited for
-    /// that commit, having been committed while `surface` was synchronised, and that later call
-    /// reads the whole tree.
-    pub(crate) fn ahead_of_committed_surface(&self, surface: &WlSurface) -> bool {
-        self.committing
-            .as_ref()
-            .is_some_and(|committing| committing.surface != *surface)
     }
 
     /// Frees the renderer's textures of the surfaces and dmabufs that went since the last round,
@@ -384,36 +378,6 @@ impl State {
     }
 }
 
-/// The surface whose `wl_surface.commit` request is being handled, and the root of its tree.
-///
-/// Smithay applies a commit as one transaction: the surface committed, each synchronised
-/// subsurface under it, its pending state cached again whether it committed or not, and, under a
-/// synchronised ancestor, those that committed while synchronised, though desynchronised since; a
-/// desynchronised child of a desynchronised surface waits for its own commit. It calls the commit
-/// handler once for each of them, in the transaction's order, which puts the surface committed last
-/// (`Transaction::apply`; `PrivateSurfaceData::commit` inserts it after the subsurfaces it takes).
-/// The calls before it each do only what is their own surface's, such as entering its window's
-/// output, and the call for the surface committed reads the whole tree once: its buffers, its
-/// window's geometry, what its commit arms. One commit of a window costs Yuna one walk of its
-/// tree, not one a surface. A subsurface detached after its state went into its parent's
-/// transaction is applied with it all the same, and enters the output of the window it left.
-///
-/// A surface that committed while it was synchronised keeps its first place in its next
-/// transaction: made desynchronised, it may then come before subsurfaces its commit applies too.
-/// The calls after its own find no surface committing, and do everything, as for a commit of
-/// their own.
-///
-/// A synchronised subsurface's own commit applies nothing yet: it is not noted. This holds while
-/// each transaction applies within the commit request that made it: Yuna adds no blocker to a
-/// transaction, as a `fifo` or a `drm_syncobj` barrier would.
-#[derive(Debug)]
-pub(crate) struct Committing {
-    /// The surface committed, noted by the pre-commit hook every surface has.
-    pub surface: WlSurface,
-    /// The root of its tree, found once for every call of its commit.
-    pub root: WlSurface,
-}
-
 /// What Yuna keeps for each client.
 #[derive(Debug)]
 pub(crate) struct ClientState {
@@ -430,6 +394,12 @@ pub(crate) struct ClientState {
     pub xwayland: Option<u64>,
     /// Whether a window of this client was refused for passing a cap on windows: said once.
     pub window_cap_logged: AtomicBool,
+    /// Whether commits of this client were no longer held for passing a bound (`waits.rs`): said
+    /// once.
+    pub waits_bound_logged: AtomicBool,
+    /// How many images of this client Yuna gave the GPU to show while they were still being drawn
+    /// in (`Waits::note_unfinished`).
+    pub unfinished_images: AtomicU64,
     /// Who it is, read when it connected: what its departure tells.
     pub process: ClientProcess,
     /// Its number in the rest auditor, given when it is inserted (`seats.rs`).
@@ -451,6 +421,8 @@ impl ClientState {
             sees_every_seat,
             xwayland: None,
             window_cap_logged: AtomicBool::new(false),
+            waits_bound_logged: AtomicBool::new(false),
+            unfinished_images: AtomicU64::new(0),
             process,
             rest_number: 0,
             departed,
@@ -467,6 +439,14 @@ impl ClientData for ClientState {
     /// in the compositor's list: a call back into the display would wait for ever.
     fn disconnected(&self, client: ClientId, reason: DisconnectReason) {
         tracing::debug!(?reason, xwayland = self.xwayland.is_some(), "a client left");
+        let unfinished = self.unfinished_images.load(Ordering::Relaxed);
+        if unfinished > 0 {
+            tracing::info!(
+                pid = self.process.pid,
+                images = unfinished,
+                "a client left whose images were shown while it still drew in them"
+            );
+        }
         let departed = Departed {
             client,
             number: self.rest_number,
@@ -496,20 +476,15 @@ impl CompositorHandler for State {
             .map_or(&NO_CLIENT_STATE, |state| &state.compositor)
     }
 
-    /// Each commit request starts with its surface's pre-commit hook, before Smithay applies the
-    /// commit: it notes the surface committed, unless its commit waits for its parent's
-    /// ([`Committing`]).
     fn new_surface(&mut self, surface: &WlSurface) {
-        add_pre_commit_hook::<State, _>(surface, |state, _, surface| {
-            state.committing = (!is_sync_subsurface(surface)).then(|| Committing {
-                surface: surface.clone(),
-                root: tree_root(surface),
-            });
-        });
+        add_pre_commit_hook::<State, _>(surface, |state, _, surface| state.commit_asked(surface));
     }
 
-    /// A surface's state applied, once for each surface of a commit, the surface committed last
-    /// ([`Committing`]).
+    /// A surface's state applied, one of a transaction's. A transaction is a commit and the
+    /// synchronised subsurfaces under it, whose state it takes, whether they committed or not. It
+    /// applies within the request that asked for it, or later if it waited (`waits.rs`), and then
+    /// perhaps within another surface's request: what its surfaces need done is done once it is
+    /// whole ([`CompositorHandler::transaction_applied`]).
     fn commit(&mut self, surface: &WlSurface) {
         self.counters.commits += 1;
         // One lookup of its client: its seat counts the commit, and the rest auditor too.
@@ -517,87 +492,41 @@ impl CompositorHandler for State {
         let data = client
             .as_ref()
             .and_then(|client| client.get_data::<ClientState>());
-        let (seat, number) = (
-            data.map(|data| data.seat),
-            data.map(|data| data.rest_number),
-        );
-        if let Some(seat) = seat.and_then(|seat| self.seat_mut(seat)) {
-            seat.commits += 1;
+        if let Some(data) = data {
+            if let Some(seat) = self.seat_mut(data.seat) {
+                seat.commits += 1;
+            }
+            self.rest.client_committed(data.rest_number);
         }
-        if let Some(number) = number {
-            self.rest.client_committed(number);
-        }
-        self.committing_client = number;
-        let ahead = self.ahead_of_committed_surface(surface);
-        let root = match &self.committing {
-            Some(committing) => committing.root.clone(),
-            None => tree_root(surface),
-        };
-        if !ahead {
-            self.committing = None;
-        }
-        // Read before the buffer handler takes them: a buffer attached or removed anywhere in the
-        // tree this commit applies is something new to draw. Damage alone is not: Smithay keeps
-        // it until a buffer comes, and draws nothing new for it. A synchronised subsurface's
-        // buffer is read with its tree, at the surface committed, and Smithay's buffer handler
-        // takes it there too: it does nothing for a synchronised subsurface.
-        let mut content = false;
-        if !ahead {
-            with_surface_tree_downward(
-                surface,
-                (),
-                |_, _, _| TraversalAction::DoChildren(()),
-                |surface, states, _| {
-                    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-                    let assigned = &attributes.current().buffer;
-                    content |= assigned.is_some();
-                    if matches!(assigned, Some(BufferAssignment::Removed))
-                        && let Some(feed) = &mut self.scene_feed
-                    {
-                        feed.surface_emptied(surface);
-                        self.surfaces_gone = true;
-                    }
-                },
-                |_, _, _| true,
-            );
-            on_commit_buffer_handler::<State>(surface);
-        }
-        self.committed_content = content;
-        self.buffers_changed |= content;
-        // Once per commit request, at the surface committed, with what its whole tree brought.
-        if !ahead && let (Some(seat), Some(number)) = (seat, number) {
-            // A popup's commit is its window's, as its window's trees hold it.
-            let toplevel = crate::popups::popup_toplevel(&root).unwrap_or_else(|| root.clone());
-            let window = self.toplevels.get(&toplevel.id()).and_then(|t| t.window);
-            let now = self.clock.now();
-            if let Some(seat) = self.seat_mut(seat) {
-                let surface = surface.id().protocol_id();
-                seat.record.commit(now, number, surface, window, content);
+        self.applied.push(surface.clone());
+    }
+
+    /// Reads each tree that the transaction changed once, from its highest surface that waits for
+    /// no parent: nearly always one tree, whose commit was asked at that surface, the last applied.
+    /// Others come from subsurfaces that left the tree, or stopped or started waiting for their
+    /// parent, between their commit and now.
+    fn transaction_applied(&mut self) {
+        let mut applied = std::mem::take(&mut self.applied);
+        let mut unread: HashSet<ObjectId> = applied.iter().map(Resource::id).collect();
+        for surface in applied.iter().rev() {
+            if unread.contains(&surface.id()) {
+                self.tree_applied(surface, &mut unread);
             }
         }
-        self.tell_surface_preferred_scale(&root, surface);
-        // The boundary (`surfaces.rs`): Smithay has applied the surface's state, so each module of
-        // Yuna's own makes its pending state current. The X11 shell's notice of a first serial
-        // pairs the surface with its X11 window here, so that its window takes this very commit.
-        self.colour.surface_applied(&surface.id());
-        if get_role(surface) == Some(crate::xwayland::SURFACE_ROLE)
-            && let Some(applied) = self.x11.shell_surfaces.applied(surface)
-        {
-            self.x11_surface_serial(applied.server, surface.clone(), applied.serial);
-        }
-        if self.toplevels.contains_key(&root.id()) {
-            self.toplevel_committed(&root, surface);
-        } else if get_role(&root) == Some(XDG_POPUP_ROLE) {
-            self.popup_committed(&root, surface);
-        } else if get_role(&root) == Some(crate::xwayland::SURFACE_ROLE) {
-            // An override-redirect window's: a menu or a tooltip.
-            self.x11_menu_committed(&root);
-        }
-        self.committing_client = None;
+        applied.clear();
+        self.applied = applied;
+    }
+
+    fn subsurface_destroyed(&mut self, surface: &WlSurface, parent: &WlSurface) {
+        self.subsurface_gone(surface, parent);
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.surfaces_gone = true;
+        self.waits_surface_destroyed(surface);
+        if let Some(parent) = get_parent(surface) {
+            self.subsurface_gone(surface, &parent);
+        }
         // The boundary: each module of Yuna's own drops its record of the surface.
         self.colour.surface_destroyed(&surface.id());
         if let Some(feed) = &mut self.scene_feed {
@@ -614,6 +543,115 @@ impl CompositorHandler for State {
             self.x11_surface_destroyed(surface);
         }
     }
+}
+
+impl State {
+    /// The subsurface `surface` leaves the tree of `parent`, at once: no commit of its parent's need
+    /// follow, so its window is drawn again without it here.
+    fn subsurface_gone(&mut self, surface: &WlSurface, parent: &WlSurface) {
+        let root = tree_root(parent);
+        let toplevel = crate::popups::popup_toplevel(&root).unwrap_or(root);
+        let shown_on = self
+            .toplevels
+            .get(&toplevel.id())
+            .and_then(|toplevel| toplevel.shown_on);
+        if let Some(output) = shown_on {
+            self.schedule_refresh_for_content(output, DrawCause::Commit(client_number(surface)));
+        }
+    }
+
+    /// A transaction changed the tree of `committed`, the last of its surfaces there that it
+    /// applied. `unread` holds the surfaces applied whose tree was not read yet: those of this tree
+    /// are taken off.
+    fn tree_applied(&mut self, committed: &WlSurface, unread: &mut HashSet<ObjectId>) {
+        let client = committed.client();
+        let data = client
+            .as_ref()
+            .and_then(|client| client.get_data::<ClientState>());
+        let (seat, number) = (
+            data.map(|data| data.seat),
+            data.map(|data| data.rest_number),
+        );
+        let (top, root) = applied_top(committed);
+        // Read before the buffer handler takes them: a buffer attached or removed anywhere in the
+        // tree is something new to draw. Damage alone is not: Smithay keeps it until a buffer
+        // comes, and draws nothing new for it.
+        let mut content = false;
+        let mut surfaces = Vec::new();
+        with_surface_tree_downward(
+            &top,
+            (),
+            |_, _, _| TraversalAction::DoChildren(()),
+            |surface, states, _| {
+                if unread.remove(&surface.id()) {
+                    surfaces.push(surface.clone());
+                }
+                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                let assigned = &attributes.current().buffer;
+                content |= assigned.is_some();
+                if matches!(assigned, Some(BufferAssignment::Removed))
+                    && let Some(feed) = &mut self.scene_feed
+                {
+                    feed.surface_emptied(surface);
+                    self.surfaces_gone = true;
+                }
+            },
+            |_, _, _| true,
+        );
+        // It takes the buffers of the whole tree under a surface that waits for no parent, and does
+        // nothing for another.
+        on_commit_buffer_handler::<State>(&top);
+        self.committing_client = number;
+        self.committed_content = content;
+        self.buffers_changed |= content;
+        if let (Some(seat), Some(number)) = (seat, number) {
+            // A popup's commit is its window's, as its window's trees hold it.
+            let toplevel = crate::popups::popup_toplevel(&root).unwrap_or_else(|| root.clone());
+            let window = self.toplevels.get(&toplevel.id()).and_then(|t| t.window);
+            let now = self.clock.now();
+            if let Some(seat) = self.seat_mut(seat) {
+                let surface = committed.id().protocol_id();
+                seat.record.commit(now, number, surface, window, content);
+            }
+        }
+        for surface in &surfaces {
+            self.tell_surface_preferred_scale(&root, surface);
+            // The boundary (`waits.rs`): Smithay has applied the surface's state, so each module
+            // of Yuna's own applies its state of the same commit. The X11 shell's notice of a first
+            // serial pairs the surface with its X11 window here, so that its window takes this very
+            // commit.
+            let commit = crate::waits::applied_commit(surface);
+            self.colour.surface_applied(&surface.id(), commit);
+            if get_role(surface) == Some(crate::xwayland::SURFACE_ROLE)
+                && let Some(applied) = self.x11.shell_surfaces.applied(surface, commit)
+            {
+                self.x11_surface_serial(applied.server, surface.clone(), applied.serial);
+            }
+        }
+        if self.toplevels.contains_key(&root.id()) {
+            self.toplevel_committed(&root, &surfaces);
+        } else if get_role(&root) == Some(XDG_POPUP_ROLE) {
+            self.popup_committed(&root, &surfaces);
+        } else if get_role(&root) == Some(crate::xwayland::SURFACE_ROLE) {
+            // An override-redirect window's: a menu or a tooltip.
+            self.x11_menu_committed(&root);
+        }
+        self.committing_client = None;
+    }
+}
+
+/// The highest surface of the tree of `surface`, itself or above it, whose state applied with that
+/// of `surface`: the nearest that is no synchronised subsurface, which waits for no parent. And the
+/// tree's root.
+fn applied_top(surface: &WlSurface) -> (WlSurface, WlSurface) {
+    let mut chain = vec![surface.clone()];
+    while let Some(parent) = chain.last().and_then(get_parent) {
+        chain.push(parent);
+    }
+    // A surface under a synchronised one is synchronised: only the first ones up are.
+    let top = chain.partition_point(is_sync_subsurface);
+    let root = chain.len() - 1;
+    (chain[top.min(root)].clone(), chain[root].clone())
 }
 
 /// The rest auditor's number of the client of `surface`: none once that client has left.

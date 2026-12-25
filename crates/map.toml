@@ -111,6 +111,7 @@ tracing-subscriber = { owner = "yuna" }
 [unsafe-code]
 "crates/yuna/src/dmabuf.rs" = { count = 2 }
 "crates/yuna/src/fatal.rs" = { count = 2 }
+"crates/yuna/src/fences.rs" = { count = 2 }
 "crates/yuna/src/input.rs" = { count = 1 }
 "crates/yuna/src/render/gles.rs" = { count = 3 }
 "crates/yuna/src/scene/copies.rs" = { count = 1 }
@@ -202,6 +203,7 @@ files = [
     "crates/yuna/src/state.rs",
     "crates/yuna/src/text_input.rs",
     "crates/yuna/src/virtual_input.rs",
+    "crates/yuna/src/waits.rs",
     "crates/yuna/src/wlr_screencopy.rs",
     "crates/yuna/src/xwayland/drags.rs",
     "crates/yuna/src/xwayland/menus.rs",

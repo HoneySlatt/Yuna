@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rustix::fs::{SealFlags, fcntl_add_seals};
+use wayland_client::Proxy;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::{self, Flags};
 use yuna::{Compositor, RendererKind};
@@ -25,7 +26,7 @@ use crate::client::{
 };
 use crate::renderer::test_renderer;
 use crate::{
-    BLUE, LEAD, OUTPUT, RED, advance_to, assert_rests, boundary, manual_compositor, millis,
+    BLUE, LEAD, OUTPUT, RED, TILE, advance_to, assert_rests, boundary, manual_compositor, millis,
     open_and_commit, owner, run_armed_deadlines,
 };
 
@@ -508,6 +509,42 @@ fn a_dmabuf_is_imported_only_while_it_is_shown() {
     }
     assert_eq!(compositor.imported_bytes(), Some(0), "its client left");
     assert_rests(&mut compositor);
+}
+
+/// An image drawn in again while it is shown, with no commit to hold, is counted at each frame that
+/// shows it, and no longer once nothing does.
+#[test]
+fn an_image_drawn_in_while_it_is_shown_is_counted() {
+    let mut compositor = manual_compositor();
+    let mut client = Client::connect(&mut compositor);
+    if test_renderer() == RendererKind::Gles || !offers_linear_argb8888(&compositor, &client) {
+        return;
+    }
+    let drawn_in = Rc::new(RefCell::new(0));
+    let asked = drawn_in.clone();
+    compositor.set_shown_unfinished(move |buffer| buffer == *asked.borrow());
+    let counted = |compositor: &Compositor| compositor.counters().frames_with_unfinished_images;
+
+    let [green, blue] = [GREEN, BLUE].map(|colour| shared_buffer(&mut client, colour));
+    let window = client.open_window(&mut compositor);
+    client.ack(window);
+    show(&mut compositor, &mut client, window, &green);
+    assert_eq!(counted(&compositor), 0, "drawn before it was shown");
+
+    *drawn_in.borrow_mut() = green.id().protocol_id();
+    assert_eq!(counted(&compositor), 0, "no frame since");
+    let other = open_and_commit(&mut compositor, &mut client, RED);
+    run_armed_deadlines(&mut compositor);
+    let frames = counted(&compositor);
+    assert!(frames > 0, "another window's frames show it too");
+    client.attach(other, TILE.0, TILE.1, BLUE);
+    client.commit(other);
+    client.roundtrip(&mut compositor);
+    run_armed_deadlines(&mut compositor);
+    assert_eq!(counted(&compositor), frames + 1);
+
+    show(&mut compositor, &mut client, window, &blue);
+    assert_eq!(counted(&compositor), frames + 1, "no longer shown");
 }
 
 /// A window hidden gives its buffer back to nobody, so nothing but the frame that no longer shows it

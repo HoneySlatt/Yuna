@@ -225,6 +225,11 @@ impl SceneFeed {
         // Before the frame is given to the GPU, which would have it wait for whoever draws in a
         // dmabuf still imported (ADR-0210).
         self.release_textures(renderer);
+        if matches!(latch, Ok(Latch::List(_)))
+            && state.waits.note_unfinished(self.reader.copies().shown())
+        {
+            state.counters.frames_with_unfinished_images += 1;
+        }
         let drawn = match latch {
             Ok(Latch::List(list)) => self.draw_list(renderer, target, id, list),
             Ok(Latch::Unchanged) => Ok(None),

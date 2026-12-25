@@ -547,6 +547,7 @@ impl State {
 
     /// Forgets `client` in its seat's list once the display has ended it.
     pub(crate) fn forget_client(&mut self, client: &ClientId) {
+        self.waits.client_left(client);
         for seat in &mut self.seats {
             seat.clients.retain(|served| served.id != *client);
         }

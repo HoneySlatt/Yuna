@@ -393,7 +393,7 @@ pub fn definitions() -> Value {
                 seat, the seat's own keyboard and pointer, or virtual, with program, the \
                 program of the client whose virtual device sent it (null for none); and call, the pointer or keyboard call that \
                 sent it, as its reply numbers it (null for none); commits, each commit: seq, \
-                time_ns, program (null for none, or a client that left), window (null for \
+                time_ns (when Yuna applied it, once its buffer was drawn), program (null for none, or a client that left), window (null for \
                 none), surface (its id in its client's protocol) and content (whether it \
                 brought a buffer, never damage alone). With after, a frame's seq or a reply's \
                 next, gives the frames after it, at most {MAX_FRAMES_PER_REPLY} a reply, and \
@@ -694,7 +694,7 @@ pub fn definitions() -> Value {
                 programs, sockets, outputs' refreshes, Xwayland, accessibility and session buses (counted \
                 together as accessibility_*) and \
                 clipboard reads and writes, beside Yuna's own parts: \
-                signals, a test seam's waker, MCP's input and output, encoders, waiting calls, \
+                the fences of the clients' drawing, signals, a test seam's waker, MCP's input and output, encoders, waiting calls, \
                 captures' timers, \
                 the programs' throttle, the hidden windows' frames, X11 answers and drags' \
                 time limits; wakes and \

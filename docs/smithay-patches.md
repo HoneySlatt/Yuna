@@ -7,8 +7,8 @@ never rewritten ([ADR-0021](adr/0021-smithays-fork.md),
 upstream ([ADR-0011](adr/0011-built-on-smithay.md)).
 
 Base: upstream `7ff0ede4df2af1ce3500da9ef1ee190d48b49103` ([ADR-0017](adr/0017-smithays-revision.md)),
-branch `yuna-7ff0ede4`; main pins its head, `76f2b326`, since 2026-12-25, and pinned `4b54d2f1`
-from M1.13. Before it, the branch `yuna`,
+branch `yuna-7ff0ede4`; main pins its head, `ded81432`, since 2026-12-25, and pinned `76f2b326`
+earlier that day, `4b54d2f1` from M1.13. Before it, the branch `yuna`,
 on upstream `8fd9fe0c`: main pinned `67ec6ed0` from M1.11, `f819b3f0` from M1.10 and `e229954a`
 from M1.6 ([ADR-0042](adr/0042-main-on-smithays-fork.md)); the table gives each patch's commit on
 `yuna` after its commit on `yuna-7ff0ede4`.
@@ -22,6 +22,10 @@ from M1.6 ([ADR-0042](adr/0042-main-on-smithays-fork.md)); the table gives each 
 | 5 | `9beeec6b` (`f819b3f0`) | A virtual keyboard's keymap read with `pread`, its size checked against the file and refused past 1 MiB, never mapped; its `unsafe` block gone. | Smithay mapped the size the client told: a size larger than the file made libxkbcommon read past its end, and the kernel ended the compositor with SIGBUS, every seat with it. | `virtual_input.rs`; tested by Yuna's `a_keymap_told_larger_than_its_file_is_refused`. |
 | 6 | `4b54d2f1` (`67ec6ed0`) | When a `wl_data_source` or a primary selection's source that is its seat's selection is destroyed, by its client or with it, Smithay clears the selection, then calls `SelectionHandler::new_selection` with none, as when a client clears it. A data-control source destroyed still clears it silently. | Smithay told no handler: to release the X11 selection of a Wayland copy whose program had quit, Yuna would have to ask Smithay after every dispatch whether the selection was still there. | `selection.rs`, `xwayland/selections.rs`; tested by Yuna's `a_wayland_source_destroyed_or_its_client_gone_releases_the_x11_selection`. |
 | 7 | `76f2b326` | A `wl_shm_pool.resize` to 0 or less returns once its error is posted. | Smithay went on with the size: 0 panicked and ended the compositor, every seat with it ([#26](https://github.com/HoneySlatt/Yuna/issues/26)); a negative one unmapped the pool, then asked for an enormous mapping. | Every client's shared memory; tested by Yuna's `a_pool_resized_to_nothing_or_less_ends_its_client_alone`. Goes with M2.16, when Yuna's own store takes `wl_shm`'s place. |
+| 8 | `dc4bc112` | `CompositorHandler::transaction_applied`, called once a transaction's surfaces have all had their `commit`; it does nothing by default. | A commit that waited applies within another surface's request, or none: nothing told where one transaction ends and the next starts, so what follows a commit could be done too soon, or for the wrong window ([ADR-0211](adr/0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md)). | `state.rs`; tested by Yuna's `late_drawing.rs`. Goes with M2.16. |
+| 9 | `90ccf543` | `CompositorClientState::waiting_transactions()`: how many of a client's transactions its queue holds. | Smithay's queue is private and has no bound; Yuna bounds what waits by its length. | `waits.rs`; tested by Yuna's `late_drawing.rs`. Goes with M2.16. |
+| 10 | `11ca90a8` | A surface destroyed gives back the buffers of its commits not applied yet, not only those of its pending and current state. | They were never released: a client waiting for them could not draw again. Without a blocker, only a synchronised subsurface left such commits. | Tested by Yuna's `late_drawing.rs`. Goes with M2.16. |
+| 11 | `ded81432` | `CompositorHandler::subsurface_destroyed(surface, parent)`, called as a `wl_subsurface` is destroyed, its parent still known. | Its surface is unmapped at once, with no commit after it: nothing told Yuna to draw the window without it, and it stayed on the screen. | `state.rs`; tested by Yuna's `a_subsurface_destroyed_leaves_the_screen`. Goes with M2.16. |
 
 Patch 1 gives the private `build_request` an eighth parameter and allows clippy's
 `too_many_arguments` there, as Smithay does on `AtomicDrmSurface::new`; the owner accepted it on
