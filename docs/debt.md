@@ -384,17 +384,18 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   checked: how each client's model reads the results, a capture's image above all. Kept until a
   model is available, by the owner's choice of 2026-12-14: the story is then run as M1.11's,
   OpenCode with `codemode` off and every tool but `yuna_*` denied.
-- A `yuna mcp` killed by SIGKILL leaves its folder of sockets and logs, up to 160 MiB, in
-  `XDG_RUNTIME_DIR` until the next `yuna mcp` starts there and sweeps it; its seats' homes,
-  bounded by the disk alone, stay in `TMPDIR` until a `yuna mcp` starts with the same `TMPDIR`.
-  So does one that aborts, overflows its stack or panics inside its panic hook: no hook runs
-  then, or it cannot finish. Its programs, its Xwayland and its buses' daemons end with it, by
-  their seats' inits and their parent-death signals
-  ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)); a panic
-  of its state ends them and removes the folders
-  ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)). Kept: no process is
-  left to remove a folder once Yuna is killed, and the next start sweeps every folder that no
-  living Yuna holds, one a crash cut as it was made included (`mcp/programs/folder.rs`).
+- A `yuna mcp` killed by SIGKILL leaves its seats' folders of sockets and logs, up to 45 MiB each,
+  in `XDG_RUNTIME_DIR` until the next `yuna mcp` starts there and sweeps them; its seats' homes,
+  bounded by the disk alone, stay in `TMPDIR` until a `yuna mcp` starts with the same `TMPDIR`. A
+  seat's Yuna that is killed, aborts, overflows its stack or panics inside its panic hook leaves its
+  own too, no hook running then, or none to its end: the front, which lives on, sweeps them. The
+  programs, the Xwayland and the buses' daemons of a Yuna that ends so end with it, by their seats'
+  inits and their parent-death signals
+  ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)); a panic of
+  its state ends them and removes the folders
+  ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)). Kept: no process is left
+  to remove a folder once Yuna is killed, and the next start sweeps every folder that no living Yuna
+  holds, one a crash cut as it was made included (`mcp/programs/folder.rs`).
 - A Yuna started with one of its standard streams closed (`2>&-`) may give that number to a
   socket: Xwayland and a seat's dbus-daemon, which take their descriptors above 2, are then
   refused their start with `InvalidInput`, where before they got the wrong descriptor silently.
@@ -406,12 +407,13 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   builds are not run beside today's for long, and without it a folder that no lock holds would
   never be removed. On NFS, a directory's `flock` may be refused: the lock file alone decides
   there, so that a half-made folder whose lock file was never made is not swept.
-- Stopping waits for each seat in turn: its init's answer to the ending signal, up to 5 s, then
-  its end, up to 2 s in namespace mode and 6 s in tree mode, before the programs' 2 s of grace
-  and 1 s of SIGKILL; a seat's `close` answers within 3 s only while its init answers at once.
-  An MCP client may kill Yuna sooner (Claude Code does after 0.5 s), which ends the programs all
-  the same. A seat's init that does not answer within 5 s ends every program of its seat. Paid at
-  Stage 2a, M2.17
+- Stopping waits in each seat's Yuna, all of them at once, for the init's answer to the ending
+  signal, up to 5 s, then its end, up to 2 s in namespace mode and 6 s in tree mode, before the
+  programs' 2 s of grace and 1 s of SIGKILL: past 10 s the front kills that Yuna, which ends its
+  programs; past 5 s for a seat's `close`, which answers within 3 s only while its init answers at
+  once. An MCP client may kill Yuna sooner (Claude Code does after 0.5 s), which ends the programs
+  all the same. A seat's init that does not answer within 5 s ends every program of its seat. Paid
+  at Stage 2a, M2.17
   ([ADR-0177](adr/0177-a-seats-init-answered-on-the-state-thread-until-m2-17.md)).
 - In tree mode, where the kernel refuses a seat's namespaces (Ubuntu's AppArmor, Docker's
   seccomp, Flatpak), a seat's init SIGKILLed, or ended by the OOM killer, at the same moment as
@@ -419,6 +421,11 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   machine's `/proc`, a setuid program elevates, and a program's `kill -9 -1` reaches every
   process of the user's, Yuna, its MCP client and the user's session included. Kept: ADR-0174
   states it; namespace mode closes it, and each program's `containment` says which applies.
+- The front counts the captures in flight by the calls it waits for: a capture cancelled is no
+  longer counted, though its seat's Yuna may still encode it. An agent that cancels again and again
+  has each seat's own bound alone, one more than its encoders. Kept: only a client that captures and
+  cancels on many seats at once meets it, and a count that follows the encoders would need a message
+  of its own between a Yuna and the front.
 - `windows` pages by window id, 128 windows a page at most, but a call that gives neither
   `after` nor `limit` lists every window of its seat up to the 1 MiB its text takes at most,
   where it stops and gives `next`

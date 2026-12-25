@@ -666,6 +666,23 @@ impl Compositor {
         self.state.add_agent_seat()
     }
 
+    /// Has this Yuna's ids start apart from those of the other Yunas one front serves: its first
+    /// agent seat is `seat`, its first output and its first window are numbered `first`
+    /// ([ADR-0222](../../../docs/adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)).
+    /// Refused once it has an agent's seat, an output or a window: an id is never reused.
+    pub fn start_ids_at(&mut self, seat: SeatId, first: u64) -> Result<(), Error> {
+        let fresh = self.state.outputs.is_empty()
+            && self.state.windows.is_empty()
+            && self.state.seats.len() == 1;
+        if !fresh || seat <= OWNER_SEAT || first == 0 {
+            return Err(Error::Refused(
+                "a Yuna's ids start where they are told before anything is made".to_owned(),
+            ));
+        }
+        self.state.start_ids_at(seat, first);
+        Ok(())
+    }
+
     /// Every seat, the owner's first.
     pub fn seats(&self) -> Vec<SeatId> {
         self.state.seat_ids()

@@ -287,6 +287,7 @@ mod tests {
         assert!(matches!(
             arguments(args(json!({"action": "advance", "by_ms": 4.5}))),
             Ok(ClockCall::Advance {
+                seat: None,
                 by_ms: Some(_),
                 by_ns: None
             })
@@ -334,7 +335,7 @@ mod tests {
         assert!(
             arguments::<OutputsCall>(args(json!({"action": "list", "seat": 2, "x": 1}))).is_err()
         );
-        // Every tool but `clock` and `rest` names its seat; `rest` may.
+        // Every tool but `clock` and `rest` must name its seat.
         assert!(arguments::<OutputsCall>(args(json!({"action": "list"}))).is_err());
         assert!(arguments::<WindowsCall>(args(json!({}))).is_err());
         assert!(

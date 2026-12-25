@@ -16,20 +16,38 @@ use serde_json::Value;
 /// is a few hundred bytes; a line past this is a client gone wrong, and ends the connection.
 pub const MAX_LINE: usize = 1 << 20;
 
-/// A line that passed [`MAX_LINE`] without its newline.
+/// A line that passed its reader's bound, [`MAX_LINE`] unless another was given.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LineTooLong;
 
 /// Cuts the bytes read into lines.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LineReader {
     /// What was read and is not yet a whole line.
     partial: Vec<u8>,
+    /// The longest line it takes, its newline excluded.
+    longest: usize,
+}
+
+impl Default for LineReader {
+    /// A reader of requests, [`MAX_LINE`] at most each.
+    fn default() -> LineReader {
+        LineReader::with_longest(MAX_LINE)
+    }
 }
 
 impl LineReader {
+    /// A reader of lines of `longest` bytes at most: the front's, of its Yunas' replies.
+    pub fn with_longest(longest: usize) -> LineReader {
+        LineReader {
+            partial: Vec::new(),
+            longest,
+        }
+    }
+
     /// Adds `bytes` and appends each line they complete to `lines`, without its `\n` and a `\r`
-    /// before it. Empty lines are skipped. Fails once the line being read passes [`MAX_LINE`].
+    /// before it. Empty lines are skipped. Fails once the line being read passes the reader's
+    /// bound.
     pub fn push(&mut self, bytes: &[u8], lines: &mut Vec<Vec<u8>>) -> Result<(), LineTooLong> {
         let mut rest = bytes;
         while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
@@ -39,7 +57,7 @@ impl LineReader {
             if line.last() == Some(&b'\r') {
                 line.pop();
             }
-            if line.len() > MAX_LINE {
+            if line.len() > self.longest {
                 return Err(LineTooLong);
             }
             if !line.is_empty() {
@@ -47,7 +65,7 @@ impl LineReader {
             }
         }
         self.partial.extend_from_slice(rest);
-        if self.partial.len() > MAX_LINE {
+        if self.partial.len() > self.longest {
             return Err(LineTooLong);
         }
         Ok(())
@@ -85,11 +103,19 @@ impl OutputQueue {
 
     /// Queues `line` as it is: JSON in compact form, written by serde_json, which holds no raw
     /// newline.
-    pub fn push_line(&mut self, line: &str) {
+    pub fn push_line(&mut self, line: impl AsRef<[u8]>) {
+        self.push_joined(&[line.as_ref()]);
+    }
+
+    /// Queues the line that `parts` make, one after the other, as [`OutputQueue::push_line`] does.
+    pub fn push_joined(&mut self, parts: &[&[u8]]) {
         // Room for the newline too, reserved with the line: pushed after it, it would double a
         // buffer that the line alone filled, 5 MB more for a capture's line in an empty queue.
-        self.bytes.reserve(line.len() + 1);
-        self.bytes.extend_from_slice(line.as_bytes());
+        let length: usize = parts.iter().map(|part| part.len()).sum();
+        self.bytes.reserve(length + 1);
+        for part in parts {
+            self.bytes.extend_from_slice(part);
+        }
         self.bytes.push(b'\n');
     }
 
@@ -101,6 +127,17 @@ impl OutputQueue {
     /// Whether nothing waits.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Takes the lines that wait, their newlines apart. For tests without a descriptor.
+    #[cfg(test)]
+    pub fn take_lines(&mut self) -> Vec<Vec<u8>> {
+        let waiting = std::mem::take(self);
+        waiting.bytes[waiting.written..]
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
     }
 
     /// Writes what waits to `fd`, which must not block, until it is all written or `fd` is full;

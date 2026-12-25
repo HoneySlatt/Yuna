@@ -1,20 +1,21 @@
 //! The `yuna` program: reads its command line, and runs the headless compositor until SIGTERM or
 //! SIGINT, its IPC socket beside its Wayland socket
 //! ([ADR-0184](../../../docs/adr/0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md)),
-//! or, as `yuna mcp`, an MCP server of its own until its client closes its input
-//! ([ADR-0120](../../../docs/adr/0120-the-mcp-server-a-private-yuna-on-stdio.md)); or, as `yuna
-//! msg`, asks a running Yuna through its IPC socket (`msg.rs`). A panic of the thread that runs
-//! either compositor stops it at once (`fatal.rs`). The desktop session does not exist yet (Stage
-//! 2); the work in progress is in `docs/PLAN.md`.
+//! or, as `yuna mcp`, the front of an MCP server until its client closes its input, which starts a
+//! Yuna for each seat, itself `yuna mcp --seat-server`
+//! ([ADR-0222](../../../docs/adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md));
+//! or, as `yuna msg`, asks a running Yuna through its IPC socket (`msg.rs`). A panic of the thread
+//! that runs either compositor stops it at once (`fatal.rs`). The desktop session does not exist
+//! yet (Stage 2); the work in progress is in `docs/PLAN.md`.
 //!
-//! Both modes raise their soft limit of open files to the hard one at start
+//! Every Yuna with a compositor raises its soft limit of open files to the hard one at start
 //! ([`yuna_process::raise_open_files_limit`]), since each client may make Yuna hold descriptors; the
 //! programs Yuna starts get back the limit it started with.
 //!
 //! SIGTERM and SIGINT stop either mode cleanly: their handler writes a byte to a pipe whose read
 //! end the event loop watches, so that the loop wakes and returns, and the Wayland socket and its
-//! lock file are removed. `yuna mcp` also watches SIGCHLD on a pipe of its own, so that the loop
-//! reaps the children that ended (`yuna_process::wake_on`).
+//! lock file are removed. A seat's Yuna also watches SIGCHLD on a pipe of its own, so that the loop
+//! reaps the children that ended (`yuna_process::wake_on`); the front watches its Yunas' pidfds.
 //!
 //! The log goes to standard error, at `YUNA_LOG`'s level. At `debug`, tests and measures read
 //! these lines, by their message and their fields:
@@ -43,6 +44,7 @@ mod fatal;
 mod msg;
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -61,18 +63,20 @@ use yuna_motion::Settings;
 use yuna_process::Interruption;
 use yuna_types::SeatId;
 
-// The command line's contract (ADR-0079), held in `tests/contracts/help.txt`. The environment
-// lists every variable a user sets that Yuna's own code reads, `TMPDIR` for `yuna mcp`'s agents'
-// throwaway homes among them (`mcp/programs/homes.rs`). It leaves out the switches that exist in debug builds alone, for the tests of failures:
-// `YUNA_PANIC_ON_TOOL`, `YUNA_PANIC_IN_ENCODERS`, `YUNA_SEATS_IN_TREE_MODE` (`mcp/`),
-// `YUNA_IPC_PROTOCOL` (`ipc/server.rs`), `YUNA_PANIC_ON_X11_CLOSE` and
-// `YUNA_X11_OWED_BOUND` (`xwayland/manager/`); `YUNA_PARITY_CANARY`, read only in a build with the
-// parity script's `parity-canary` feature (`canary.rs`); and the
+// The command line's contract (ADR-0079), held in `tests/contracts/help.txt`. The environment lists
+// every variable a user sets that Yuna's own code reads, `TMPDIR` for `yuna mcp`'s agents'
+// throwaway homes among them (`mcp/programs/homes.rs`). It leaves out the switches that exist in
+// debug builds alone, for the tests of failures: `YUNA_PANIC_ON_TOOL`, `YUNA_PANIC_IN_ENCODERS`,
+// `YUNA_SEATS_IN_TREE_MODE` (`mcp/`), `YUNA_IPC_PROTOCOL` (`ipc/server.rs`),
+// `YUNA_PANIC_ON_X11_CLOSE` and `YUNA_X11_OWED_BOUND` (`xwayland/manager/`); `YUNA_PARITY_CANARY`,
+// read only in a build with the parity script's `parity-canary` feature (`canary.rs`); and the
 // variables Yuna's package sets for itself (`flake.nix`): `YUNA_WRAPPED_VARIABLES` and
 // `YUNA_CALLER_<name>`, which give mcp's programs the caller's own values back
-// (`mcp/programs/environment.rs`). The libraries read their own, xkbcommon's `XKB_*` and Mesa's
-// among them, and mcp's programs are given a few of Yuna's (`PROGRAM_VARIABLES` there, beside
-// `yuna-process`'s shared ones).
+// (`mcp/programs/environment.rs`). Of the options, it leaves out `--seat-server[=HANDLE]` and
+// `--say-why-to=PATH`, which `yuna mcp`'s front starts its seats' Yunas with, and the tests and the
+// parity script one server (ADR-0222): no contract, they change as Yuna needs. The libraries read
+// their own, xkbcommon's `XKB_*` and Mesa's among them, and mcp's programs are given a few of
+// Yuna's (`PROGRAM_VARIABLES` there, beside `yuna-process`'s shared ones).
 const HELP: &str = "\
 Yuna, a Wayland compositor for Linux.
 
@@ -87,12 +91,13 @@ Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE]] [--renderer=NA
 Without an argument, Yuna would start the desktop session, which does not exist yet.
 
 Commands:
-  mcp                An MCP server on standard input and output: a headless Yuna of its own,
-                     whose tools create seats, each with its own outputs, Wayland socket,
-                     X display, pointer and keyboard, start programs on them, list
-                     windows, give input, and read the clock. Logs to standard error;
-                     stops when its input closes, or on SIGTERM or SIGINT, and ends its
-                     programs then.
+  mcp                An MCP server on standard input and output, whose tools create seats,
+                     start programs on them, list windows, give input, and read the clock.
+                     Each seat is a headless Yuna of its own, a process started with it,
+                     with its own outputs, Wayland socket, X display, pointer, keyboard and
+                     clock; one that ends leaves the others. Logs to standard error; stops
+                     when its input closes, or on SIGTERM or SIGINT, and ends its seats and
+                     their programs then.
   msg                Ask a running Yuna through its IPC socket, and print its answer: text,
                      a line for each output, workspace, window or message, or with --json the
                      reply's JSON as it came. VERB is one of:
@@ -183,8 +188,8 @@ Exit status:
   2                  A usage error: an argument, or an output's mode, Yuna does not take;
                      with msg, also no socket to ask, a connection that failed or that Yuna
                      closed before wait-window found its window, or a reply it cannot read.
-  101                Yuna's state panicked, a bug: it stopped at once, with mcp after ending
-                     its programs.
+  101                Yuna's state panicked, a bug: it stopped at once. With mcp, a seat's Yuna
+                     that panics ends its programs and itself alone: its calls say why.
 ";
 
 /// What the command line asks for.
@@ -195,8 +200,10 @@ enum Request {
     /// No argument: the desktop session, which does not exist yet.
     Session,
     Headless(Headless),
-    /// `yuna mcp`.
+    /// `yuna mcp`: the front, its options checked, which each seat's Yuna reads again.
     Mcp(Headless),
+    /// `yuna mcp --seat-server`: an MCP server with its compositor.
+    SeatServer(Headless, SeatServer),
     /// `yuna msg`.
     Msg(msg::Ask),
     /// Arguments Yuna does not take; the reason says why.
@@ -222,6 +229,17 @@ struct Headless {
     /// `--floating`: the agent's seat opens its xdg-shell windows floating, at their clients'
     /// sizes (ADR-0169).
     floating: bool,
+}
+
+/// How `yuna mcp --seat-server` serves: alone, as the tests of one server and the parity script
+/// run it, or for the front that started it (ADR-0222).
+#[derive(Debug, Default, PartialEq)]
+struct SeatServer {
+    /// `--seat-server=HANDLE`: the one seat it serves, behind the front.
+    seat: Option<SeatId>,
+    /// `--say-why-to=PATH`: the front's pipe, where it writes why it could not start, or its
+    /// state's panic.
+    say_why_to: Option<PathBuf>,
 }
 
 /// What the program logs beside what `YUNA_LOG`'s level shows.
@@ -270,11 +288,29 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
     let mut agent_seat = false;
     let mut floating = false;
     let mut rest_audit = false;
+    let mut seat_server: Option<SeatServer> = None;
+    let mut say_why_to = None;
     let mut outputs = Vec::new();
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--headless") if !headless => headless = true,
+            Some(flag)
+                if mcp && (flag == "--seat-server" || flag.starts_with("--seat-server=")) =>
+            {
+                let seat = match flag.strip_prefix("--seat-server=").map(str::parse) {
+                    None => None,
+                    Some(Ok(handle)) if handle > OWNER_SEAT.0 => Some(SeatId(handle)),
+                    Some(_) => return invalid(format!("{flag}: expected a seat's handle")),
+                };
+                seat_server = Some(SeatServer {
+                    seat,
+                    say_why_to: None,
+                });
+            }
+            Some(flag) if mcp && flag.starts_with("--say-why-to=") => {
+                say_why_to = flag.strip_prefix("--say-why-to=").map(PathBuf::from);
+            }
             Some("--rest-audit") if !rest_audit => rest_audit = true,
             Some(flag) if flag == "--gpu" || flag.starts_with("--gpu=") => {
                 if device != Device::Software {
@@ -381,12 +417,21 @@ fn read_headless(arguments: &[OsString], mcp: bool) -> (Request, Logging) {
         agent_seat,
         floating,
     };
-    let logging = Logging { rest_audit };
-    if mcp {
-        (Request::Mcp(headless), logging)
-    } else {
-        (Request::Headless(headless), logging)
+    if say_why_to.is_some() && seat_server.is_none() {
+        return invalid("--say-why-to= goes with --seat-server".to_owned());
     }
+    let request = match seat_server {
+        Some(server) => Request::SeatServer(
+            headless,
+            SeatServer {
+                say_why_to,
+                ..server
+            },
+        ),
+        None if mcp => Request::Mcp(headless),
+        None => Request::Headless(headless),
+    };
+    (request, Logging { rest_audit })
 }
 
 /// Reads an output's mode, `WIDTHxHEIGHT@RATE,SCALE[,vrr=MIN][,hdr]` (ADR-0049), for
@@ -415,7 +460,9 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Request::Headless(headless) => run_headless(headless, &logging),
-        Request::Mcp(headless) => run_mcp(headless, &logging),
+        // After `mcp`: what each seat's Yuna is started with.
+        Request::Mcp(_) => run_mcp(std::env::args_os().skip(2).collect()),
+        Request::SeatServer(headless, server) => run_seat_server(headless, &server, &logging),
         Request::Msg(ask) => msg::run(&ask),
         Request::Invalid(reason) => usage_error(&reason),
     }
@@ -559,41 +606,112 @@ fn start(config: Config) -> Result<Compositor, ExitCode> {
     }
 }
 
-/// `yuna mcp`: the MCP server on standard input and output, until its input closes or a signal
-/// stops it. Its seats' programs run under their seats' inits, which this thread, the one that
-/// runs the server, starts, and which end with it however it ends. Yuna becomes its children's
-/// subreaper, so that what Xwayland and the buses' daemons start stays under it, to be reaped
-/// and ended, on purpose or after a panic of this thread.
-fn run_mcp(headless: Headless, logging: &Logging) -> ExitCode {
+/// Standard input and output, as the MCP server and its front take them.
+fn standard_streams() -> io::Result<(OwnedFd, OwnedFd)> {
+    Ok((
+        io::stdin().as_fd().try_clone_to_owned()?,
+        io::stdout().as_fd().try_clone_to_owned()?,
+    ))
+}
+
+/// `yuna mcp`: the front, which speaks MCP on standard input and output, until its input closes
+/// or a signal stops it, and starts a Yuna for each seat, with `arguments`, its own
+/// ([ADR-0222](../../../docs/adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)).
+/// It runs on this thread, the process's first: its seats' Yunas die with the thread that
+/// started them.
+fn run_mcp(arguments: Vec<OsString>) -> ExitCode {
+    yuna::start_logging(Level::INFO);
+    let ends = wake_on_stop_signals().and_then(|stop| Ok((stop, standard_streams()?)));
+    let run = match ends {
+        Ok((stop, (input, output))) => {
+            yuna::mcp::run_front(arguments, input, output, stop).map_err(|e| e.to_string())
+        }
+        Err(error) => Err(format!("cannot use its signals and streams: {error}")),
+    };
+    match run {
+        Ok(stop) => exit_code_of(&stop),
+        Err(error) => {
+            print_error(&format!("yuna: {error}\n"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// How `yuna mcp` exits, by why it stopped.
+fn exit_code_of(stop: &Stop) -> ExitCode {
+    match stop {
+        Stop::InputClosed | Stop::Signal => ExitCode::SUCCESS,
+        Stop::Broken(reason) => {
+            tracing::error!(%reason, "the client broke the connection");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `yuna mcp --seat-server`: an MCP server and its compositor on standard input and output, until
+/// its input closes or a signal stops it. Behind the front, it serves one seat, whose handle every
+/// line this thread logs carries; alone, it first sweeps the folders that killed servers left, as
+/// the front does. A failure to start, or its state's panic, goes to the front's pipe too.
+fn run_seat_server(headless: Headless, how: &SeatServer, logging: &Logging) -> ExitCode {
     let on_panic = fatal::install();
     yuna::start_logging(Level::INFO);
+    let _logged_with_its_seat = how
+        .seat
+        .map(|seat| tracing::error_span!("seat", handle = seat.0).entered());
+    if let Some(path) = &how.say_why_to {
+        // Before anything can fail. Its descriptor is closed in every program Yuna starts.
+        match File::options().write(true).open(path) {
+            Ok(pipe) => on_panic.say_why_to(pipe),
+            Err(error) => tracing::warn!(%error, "the front's pipe cannot be opened"),
+        }
+    }
+    // Executed as `/proc/self/exe`, the process would be named `exe`.
+    if how.seat.is_some()
+        && let Err(error) = std::fs::write("/proc/self/comm", "yuna")
+    {
+        tracing::debug!(%error, "the process keeps its name");
+    }
     raise_open_files_limit();
-    let signals = wake_on_stop_signals().and_then(|stop| {
-        // Only when a child ends, never when one is stopped or continued.
-        let children = yuna_process::wake_on(&[Signal::CHILD], Interruption::Restarted)?;
-        rustix::process::set_child_subreaper(Some(rustix::process::getpid()))?;
-        Ok((stop, children))
-    });
-    let (stop, children) = match signals {
-        Ok(signals) => signals,
+    let (server, stop) = match start_seat_server(headless, how, logging) {
+        Ok(started) => started,
         Err(error) => {
-            print_error(&format!("yuna: cannot handle signals: {error}\n"));
+            on_panic.say_why(&error.to_string());
+            print_error(&format!("yuna: {error}\n"));
             return ExitCode::FAILURE;
         }
     };
-    let streams = io::stdin()
-        .as_fd()
-        .try_clone_to_owned()
-        .and_then(|input| Ok((input, io::stdout().as_fd().try_clone_to_owned()?)));
-    let (input, output): (OwnedFd, OwnedFd) = match streams {
-        Ok(streams) => streams,
+    // No program can start before the server, so none outlives a panic before this.
+    if let Some(folder) = server.programs_folder() {
+        on_panic.end_programs_of(folder.to_owned());
+    }
+    match server.run(stop) {
+        Ok(stop) => exit_code_of(&stop),
         Err(error) => {
-            print_error(&format!(
-                "yuna: cannot use standard input and output: {error}\n"
-            ));
-            return ExitCode::FAILURE;
+            tracing::error!(%error, "the compositor stopped");
+            ExitCode::FAILURE
         }
-    };
+    }
+}
+
+/// Starts `yuna mcp --seat-server`'s compositor and server; with it, what SIGTERM and SIGINT wake.
+/// Its seats' programs run under their seats' inits, which this thread, the one that runs the
+/// server, starts, and which end with it however it ends. Yuna becomes its children's subreaper,
+/// so that what Xwayland and the buses' daemons start stays under it, to be reaped and ended, on
+/// purpose or after a panic of this thread.
+fn start_seat_server(
+    headless: Headless,
+    how: &SeatServer,
+    logging: &Logging,
+) -> Result<(Server, OwnedFd), Error> {
+    let failed = |what: &str, error: io::Error| Error::EventLoop(format!("cannot {what}: {error}"));
+    let stop = wake_on_stop_signals().map_err(|e| failed("handle signals", e))?;
+    // Only when a child ends, never when one is stopped or continued.
+    let children = yuna_process::wake_on(&[Signal::CHILD], Interruption::Restarted)
+        .map_err(|e| failed("handle signals", e))?;
+    rustix::process::set_child_subreaper(Some(rustix::process::getpid()))
+        .map_err(|e| failed("adopt its children's children", e.into()))?;
+    let (input, output) =
+        standard_streams().map_err(|e| failed("use standard input and output", e))?;
     // No output, no socket and no `wl_seat` for the owner's seat: everything is on the seats
     // agents create (ADR-0078, ADR-0037).
     let seat_output = headless.outputs.first().copied().unwrap_or_default();
@@ -613,38 +731,19 @@ fn run_mcp(headless: Headless, logging: &Logging) -> ExitCode {
         xwayland: Some(XwaylandConfig::default()),
         check_scene: false,
     };
-    let mut compositor = match start(config) {
-        Ok(compositor) => compositor,
-        Err(exit) => return exit,
-    };
+    let mut compositor = Compositor::new(config)?;
     if logging.rest_audit {
         compositor.log_rest_each_second();
     }
-    let server = match Server::new(compositor, input, output, Some(children)) {
-        Ok(mut server) => {
-            server.set_seat_output(seat_output);
-            // No program can start before the server, so none outlives a panic before this.
-            if let Some(folder) = server.programs_folder() {
-                on_panic.end_programs_of(folder.to_owned());
-            }
-            server
-        }
-        Err(error) => {
-            print_error(&format!("yuna: {error}\n"));
-            return ExitCode::FAILURE;
-        }
-    };
-    match server.run(stop) {
-        Ok(Stop::InputClosed | Stop::Signal) => ExitCode::SUCCESS,
-        Ok(Stop::Broken(reason)) => {
-            tracing::error!(%reason, "the client broke the connection");
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            tracing::error!(%error, "the compositor stopped");
-            ExitCode::FAILURE
-        }
+    if how.seat.is_none() {
+        yuna::mcp::sweep_folders(&yuna::mcp::runtime_folder()?);
     }
+    let mut server = Server::new(compositor, input, output, Some(children))?;
+    server.set_seat_output(seat_output);
+    if let Some(seat) = how.seat {
+        server.serve_front(seat)?;
+    }
+    Ok((server, stop))
 }
 
 /// Installs the handler of SIGTERM and SIGINT, and returns the read end of the pipe it writes to,

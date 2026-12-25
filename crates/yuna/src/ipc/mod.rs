@@ -17,7 +17,8 @@
 //!   and its connections, served between the loop's rounds through the `Compositor`'s interface,
 //!   its subscribers among them.
 //!
-//! `yuna mcp` has no socket until each of its seats is a Yuna of its own (M2.12).
+//! `yuna mcp`'s seats have none
+//! ([ADR-0222](../../../../docs/adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)).
 
 pub(crate) mod lines;
 mod log;

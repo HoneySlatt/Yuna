@@ -104,10 +104,8 @@ impl HomesFolder {
 }
 
 impl Homes {
-    /// The homes of a `yuna mcp` whose temporary folder is `temp_dir`; first sweeps the homes'
-    /// folders there that no living Yuna holds.
+    /// The homes of a `yuna mcp` whose temporary folder is `temp_dir`.
     pub(super) fn new(temp_dir: PathBuf) -> Homes {
-        HOMES_FOLDER.remove_stale(&temp_dir);
         Homes {
             temp_dir,
             folder: None,

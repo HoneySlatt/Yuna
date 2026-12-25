@@ -74,7 +74,7 @@ use environment::{add_accessibility_variables, program_environment};
 use folder::{FolderLocks, PROGRAMS_FOLDER, remove_folder};
 use homes::{Homes, add_home_variables, needs_home};
 use inits::{SeatInit, Woken};
-use log::{ProgramLog, Throttled, watch_output};
+use log::{LogSize, ProgramLog, Throttled, watch_output};
 use pace::{PaceSteps, unpace};
 use processes::reap_children;
 
@@ -86,7 +86,7 @@ pub use folder::LOCK_FILE;
 pub use homes::HOMES_LINK;
 #[cfg(debug_assertions)]
 pub use inits::SEATS_IN_TREE_MODE;
-pub use log::{LOG_HEAD, LOG_TAIL, LogRead, THROTTLE};
+pub use log::{LOG_HEAD, LOG_TAIL, LOGS_SHARE, LogRead, THROTTLE};
 pub use pace::{PACE_PERIOD, Pace};
 pub use processes::{END_GRACE, KILL_WAIT, any_alive, end_after_panic, signal_all};
 /// How a program ended: [`End::Unknown`] when its guardian, or its seat's init, was killed
@@ -135,8 +135,8 @@ pub struct Program {
     pub containment: Containment,
     /// How its own process ended; none while it runs.
     pub end: Option<End>,
-    /// Its log file: its standard output and errors, in the order they came, its first
-    /// [`LOG_HEAD`] bytes, then a ring of its newest [`LOG_TAIL`] once it wrote more.
+    /// Its log file: its standard output and errors, in the order they came, its first bytes,
+    /// then a ring of its newest once it wrote more ([`ProgramLog`]).
     pub log: PathBuf,
     /// The last protocol error one of its Wayland clients was ended for.
     pub protocol_error: Option<ProtocolError>,
@@ -188,7 +188,7 @@ impl Program {
             reaped: None,
             in_init: 0,
             tree_runs: false,
-            log_state: Rc::new(RefCell::new(ProgramLog::new(log_file))),
+            log_state: Rc::new(RefCell::new(ProgramLog::new(log_file, LogSize::Whole))),
             pace: Rc::new(Cell::new(Pace::Free)),
             pace_timer: None,
             pace_wakes: Rc::default(),
@@ -283,14 +283,20 @@ pub struct Programs {
     exits: Vec<(SeatId, u64, End)>,
 }
 
+/// Removes the folders that no living Yuna holds, those a Yuna killed by SIGKILL left: in
+/// `runtime_dir`, the seats' sockets and the programs' logs; in the temporary folder, the seats'
+/// homes. Any process of the user's may call it at any time (`folder.rs`).
+pub fn sweep_folders(runtime_dir: &Path) {
+    PROGRAMS_FOLDER.remove_stale(runtime_dir);
+    folder::HOMES_FOLDER.remove_stale(&homes::temp_dir());
+}
+
 impl Programs {
     /// Creates the folder of the seats' sockets, the programs' logs and their runtime folders,
     /// `yuna-mcp-<pid>` in `runtime_dir`, readable by its user alone, and locks it and its
-    /// [`LOCK_FILE`] for as long as this Yuna lives (`folder.rs`). First removes the folders no
-    /// living Yuna holds, in `runtime_dir` and in the temporary folder, where the seats' homes go
-    /// (`homes.rs`); those are made at their seats' first programs.
+    /// [`LOCK_FILE`] for as long as this Yuna lives (`folder.rs`). The seats' homes go in the
+    /// temporary folder (`homes.rs`), each made at its seat's first program.
     pub fn new(runtime_dir: &Path) -> io::Result<Programs> {
-        PROGRAMS_FOLDER.remove_stale(runtime_dir);
         let homes = Homes::new(homes::temp_dir());
         let (folder, locks) = PROGRAMS_FOLDER.make(runtime_dir)?;
         Ok(Programs {
@@ -306,6 +312,12 @@ impl Programs {
             pace_steps: Rc::default(),
             exits: Vec::new(),
         })
+    }
+
+    /// Has its programs' ids start at `first`, before any is started: a front's seats count
+    /// apart ([`super::Server::serve_front`]).
+    pub fn start_ids_at(&mut self, first: u64) {
+        self.next_id = first;
     }
 
     /// Where seat `seat`'s Wayland socket goes, in the folder.
@@ -340,7 +352,7 @@ impl Programs {
             .mode(0o600)
             .open(path)?;
         let (output_read, output_write) = pipe_with(PipeFlags::CLOEXEC)?;
-        let log_state = Rc::new(RefCell::new(ProgramLog::new(log)));
+        let log_state = Rc::new(RefCell::new(ProgramLog::new(log, LogSize::Whole)));
         let wake = Wake::of_seat(Source::AccessibilityLog, seat);
         watch_output(handle, wake, output_read, log_state, self.throttled.clone())?;
         Ok(output_write)
@@ -505,6 +517,7 @@ impl Programs {
             .map_err(|e| format!("its output's pipe cannot be created: {e}"))?;
         let argv: Vec<OsString> = start.command.iter().map(OsString::from).collect();
         let environment: Vec<(OsString, OsString)> = environment.into_iter().collect();
+        let (keeps, in_the_way) = self.log_size();
         let init = self.init_of(handle, seat)?;
         let containment = init.seat.containment();
         let started = init
@@ -517,10 +530,16 @@ impl Programs {
                 stderr: output_write.as_fd(),
             })
             .map_err(|error| error.to_string())?;
+        // Only now: a start that fails costs no program its log.
+        for id in in_the_way {
+            if let Some(index) = self.list.iter().position(|program| program.id == id) {
+                self.forget(handle, index);
+            }
+        }
         // The program's guardian holds its copies of the pipe's write end: Yuna's own goes, so
         // that the log sees the end of the output once the program and its children close theirs.
         drop(output_write);
-        let log_state = Rc::new(RefCell::new(ProgramLog::new(log)));
+        let log_state = Rc::new(RefCell::new(ProgramLog::new(log, keeps)));
         if let Err(error) = watch_output(
             handle,
             Wake::of_seat(Source::ProgramOutput, seat),
@@ -905,15 +924,48 @@ impl Programs {
             let Some(index) = self.list.iter().position(|p| p.end.is_some()) else {
                 return;
             };
-            let mut program = self.list.remove(index);
-            if program.pace() != Pace::Free {
-                unpace(handle, &mut program);
-                if let Some(init) = self.inits.get_mut(&program.seat) {
-                    let _ = init.seat.send_program_signal(program.in_init, Signal::CONT);
-                }
-            }
-            let _ = fs::remove_file(&program.log);
-            let _ = fs::remove_dir_all(self.folder.join("runtime").join(program.id.to_string()));
+            self.forget(handle, index);
         }
+    }
+
+    /// Forgets the program at `index` of the list, which has ended, as
+    /// [`Programs::forget_oldest_ended`] says. A tree it left may still write: its log's file,
+    /// which no call can read any more, is emptied, and what comes next is dropped.
+    fn forget(&mut self, handle: &LoopHandle<'static, State>, index: usize) {
+        let mut program = self.list.remove(index);
+        if program.pace() != Pace::Free {
+            unpace(handle, &mut program);
+            if let Some(init) = self.inits.get_mut(&program.seat) {
+                let _ = init.seat.send_program_signal(program.in_init, Signal::CONT);
+            }
+        }
+        program.log_state.borrow_mut().abandon();
+        let _ = fs::remove_file(&program.log);
+        let _ = fs::remove_dir_all(self.folder.join("runtime").join(program.id.to_string()));
+    }
+
+    /// How much a new program's log keeps, and the programs to forget for it: whole while the logs
+    /// fit [`LOGS_SHARE`] with it, the oldest programs that ended with a longer log than a small one
+    /// forgotten to make room; small when that would not be enough, and then none is forgotten. One
+    /// whose output goes on, in a tree it left, stays: an agent may be reading it.
+    fn log_size(&self) -> (LogSize, Vec<u64>) {
+        let mut taken: u64 = self
+            .list
+            .iter()
+            .map(|program| program.log_state.borrow().may_take())
+            .sum();
+        let mut in_the_way = Vec::new();
+        let mut ended = self.list.iter().filter(|program| program.end.is_some());
+        while taken + LogSize::Whole.most() > LOGS_SHARE {
+            let Some(program) = ended.next() else {
+                return (LogSize::Small, Vec::new());
+            };
+            let log = program.log_state.borrow();
+            if log.ended && log.kept() > LogSize::Small.most() {
+                taken -= log.may_take();
+                in_the_way.push(program.id);
+            }
+        }
+        (LogSize::Whole, in_the_way)
     }
 }

@@ -107,8 +107,8 @@ check_tests_vulkan() {
     cargo build --locked --package yuna-process --bin yuna-init
     YUNA_TEST_RENDERER=vulkan VK_DRIVER_FILES="$YUNA_LAVAPIPE_ICD" \
         VK_LOADER_LAYERS_DISABLE='~implicit~' \
-        cargo test --locked --package yuna --test headless --test mcp --test applications \
-        --test consumers --test command_line
+        cargo test --locked --package yuna --test headless --test mcp --test mcp_front \
+        --test applications --test consumers --test command_line
 }
 
 # WLCS's tests that crates/yuna-wlcs/expected.txt expects to pass, against the module built here

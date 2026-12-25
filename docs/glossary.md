@@ -71,9 +71,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   so that only what changed since is drawn again (`yuna_render::Canvas`).
 - **Capture mapping**: how a capture's image maps to its output's logical coordinates: the
   logical point of its top-left corner, and the logical units one pixel covers.
-- **Captures in flight** (MCP): the captures `yuna mcp` has started and not yet encoded, waiting
-  for their frame or their encoder, or encoding; one more than the encoders it runs at once, at
-  most ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
+- **Captures in flight** (MCP): the captures `yuna mcp`'s seats have started and not yet encoded,
+  waiting for their frame or their encoder, or encoding; one more than the encoders it runs at once,
+  at most ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - **Case** (bench): one compositor, one configuration and one scenario, the unit the rivals'
   bench runs, measures and refuses.
 - **Column**: in scrolling columns, windows stacked from top to bottom that are asked one width;
@@ -160,8 +160,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   (ADR-0149).
 - **Fake fullscreen**: an application told it is fullscreen while its column keeps its size.
 - **Fatal path**: what Yuna does when its state thread panics: it stops at once, never unwinding
-  through a state left half changed; `yuna mcp` first ends its programs and removes its folder
-  and its seats' throwaway homes
+  through a state left half changed; a seat's Yuna first tells the *front* why, then ends its
+  programs and removes its folder and its throwaway home
   ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)).
 - **Fence**: a file the kernel makes readable once some work given to a GPU is done: here, a client's
   drawing in the buffer it committed (`fences.rs`,
@@ -182,7 +182,7 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Frame record**: a seat's three rings of its last inputs, commits and frames, each record
   numbered and written in place over the oldest; a frame covers the inputs and commits since its
   output's frame before ([`frame_record.rs`](../crates/yuna/src/frame_record.rs)).
-- **Front** (MCP, from Stage 2a's M2.12a): `yuna mcp` as the process that speaks to the agent's
+- **Front** (MCP): `yuna mcp` as the process that speaks to the agent's
   client, with no compositor in it; it starts a Yuna for each seat and hands it that seat's calls
   ([ADR-0222](adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)).
 - **Full width**: a column that spans the working area, gaps aside; in dwindle, a window
@@ -384,7 +384,7 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Program** (MCP): a process an agent started through `spawn`, with its log; what it starts in
   turn, its **tree**, stays under its *guardian*, a **subreaper**, in its *seat's init*, and ends
   with its seat and with Yuna.
-- **Promised** (MCP): what `yuna mcp` holds or may hold for its client: the *reservations* of the
+- **Promised** (MCP): what a seat's Yuna holds or may hold for its client: the *reservations* of the
   calls waiting and the answers held, as their lines' bytes; 32 MiB at most ([ADR-0179](adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)).
 - **Protocol module**: Yuna's own handler of one protocol, owning its objects and its records of
   surfaces: today colour management and the X11 shell ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
@@ -437,8 +437,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Seat**: a set of input devices, a pointer and a keyboard, with its own focus. Each agent has
   one, apart from the owner's, with its own outputs and Wayland socket; a client belongs to the
   seat whose socket it came through ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)). Its **handle** is
-  the number `seat create` gives, which every tool but `clock` takes, `rest` when it is to
-  name only that seat's.
+  the number `seat create` gives, which every tool takes, `clock` and `rest` unless one
+  seat alone is live.
 - **Seat's init**: `yuna-init` as the pid 1 of a seat's PID namespace, made at the seat's first
   program; when it dies, the kernel ends every process of the seat; where the kernel refuses
   namespaces, the root of the seat's tree
@@ -464,14 +464,15 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Share picker**: the selection Yuna draws when an application asks to share the screen, the same
   as for captures; choosing is the consent
   ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)).
-- **Sibling Yuna**: from Stage 2a, the headless Yuna `yuna mcp` starts for each seat an agent
-  creates, one seat per Yuna ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)).
+- **Seat's Yuna**, or **sibling Yuna**: the headless Yuna that `yuna mcp`'s *front* starts for each
+  seat an agent creates, one seat per Yuna
+  ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)).
 - **Snapshot** (the scene): a node that keeps drawing a window as it was when the snapshot was made,
   holding its buffers: a closed window's last image, the old image under a resize's crossfade. Its
   copies of the window's nodes are *frozen*
   ([ADR-0198](adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md),
   [ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)).
-- **Soak** (parity): the timed tier's ten `yuna mcp` of each side, a seat and a lockstep client
+- **Soak** (parity): the timed tier's ten MCP servers of each side, a seat and a lockstep client
   each, held at rest for 10 minutes; its figure is the slope of their `Pss_Anon`, against no
   growth.
 - **Shown while locked** (the scene): the mark of a node of Yuna's own, directly under a view's
@@ -568,7 +569,6 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   fixed for that Xwayland's life: how many X11 pixels a logical unit is
   ([ADR-0124](adr/0124-x11-windows-across-outputs-of-different-scales.md)).
 - **Yuna's own processes**: the programs Yuna starts itself, outside every *seat's init*: Xwayland
-  and each seat's two dbus-daemons. Each starts through `yuna_process::spawn_own_process`, in a session
-  of its own, ends with Yuna by its parent-death signal, and keeps none of Yuna's ambient
-  capabilities
-  ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
+  and each seat's two dbus-daemons. Each starts through `yuna_process::spawn_own_process`, in a
+  session of its own, ends with Yuna by its parent-death signal, and keeps none of Yuna's ambient
+  capabilities ([ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).

@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use yuna_bench::procfs::Proc;
 
 use super::yuna_run::POLL;
@@ -53,6 +54,17 @@ impl Counters {
                 wakeups: *wakeups,
             }),
             _ => None,
+        }
+    }
+
+    /// What two Yunas counted.
+    fn plus(self, other: Counters) -> Counters {
+        Counters {
+            frames_drawn: self.frames_drawn + other.frames_drawn,
+            frame_callbacks: self.frame_callbacks + other.frame_callbacks,
+            configures: self.configures + other.configures,
+            commits: self.commits + other.commits,
+            wakeups: self.wakeups + other.wakeups,
         }
     }
 
@@ -103,16 +115,27 @@ impl fmt::Display for Activity {
     }
 }
 
-/// The last `counters` line of Yuna's `log`, or zeros before its first round. A last line
-/// without its end may be half written, and is left out.
+/// The last `counters` line of Yuna's `log`, or zeros before its first round: with `yuna mcp`,
+/// whose seats' Yunas share its log, the sum of each one's last. A last line without its end may
+/// be half written, and is left out.
 pub fn counters(log: &Path) -> Counters {
     let text = fs::read_to_string(log).unwrap_or_default();
     let complete = text.rfind('\n').map_or("", |end| &text[..end]);
-    complete
-        .lines()
-        .rev()
-        .find_map(Counters::parse)
-        .unwrap_or_default()
+    let mut of_each_yuna = BTreeMap::new();
+    for line in complete.lines().rev() {
+        if let Some(counters) = Counters::parse(line) {
+            of_each_yuna.entry(seat_of(line)).or_insert(counters);
+        }
+    }
+    of_each_yuna
+        .into_values()
+        .fold(Counters::default(), Counters::plus)
+}
+
+/// The handle in the `seat{handle=N}` that a seat's Yuna writes before its `counters`, if any.
+fn seat_of(line: &str) -> Option<&str> {
+    let (_, after) = line.split_once("seat{handle=")?;
+    Some(after.split_once('}')?.0)
 }
 
 /// Waits until Yuna has had no round for `quiet`, at most `patience`, and gives its counters
@@ -144,14 +167,20 @@ pub fn wait_until_quiet(
     }
 }
 
-/// Requires [`REST`] with no context switch in any of the threads of process `pid`, Yuna, and no
-/// round in its `log`: no frame, frame callback, configure, commit or wake-up. Says what it
-/// measured.
-pub fn measure_rest(pid: u32, log: &Path) -> Result<String, Activity> {
-    let threads_before = thread_context_switches(pid);
+/// The process of the Yuna that holds `seat`, as `seat create` describes it.
+pub fn pid_of(seat: &Value) -> Result<u32, String> {
+    let pid = seat["pid"].as_u64().ok_or("no pid")?;
+    u32::try_from(pid).map_err(|_| format!("{pid} is no pid"))
+}
+
+/// Requires [`REST`] with no context switch in any of the threads of the processes `pids`, Yuna
+/// or `yuna mcp` and its seats' Yunas, and no round in their `log`: no frame, frame callback,
+/// configure, commit or wake-up. Says what it measured.
+pub fn measure_rest(pids: &[u32], log: &Path) -> Result<String, Activity> {
+    let threads_before = thread_context_switches(pids);
     let counters_before = counters(log);
     std::thread::sleep(REST);
-    let threads_after = thread_context_switches(pid);
+    let threads_after = thread_context_switches(pids);
     let counted = counters(log).since(counters_before);
 
     let mut context_switches = 0;
@@ -190,15 +219,17 @@ pub fn measure_rest(pid: u32, log: &Path) -> Result<String, Activity> {
     }
 }
 
-/// Each thread of process `pid`, and its context switches so far, voluntary and not. A thread
-/// that ended between the listing and the read is left out.
-fn thread_context_switches(pid: u32) -> BTreeMap<u32, u64> {
-    let threads: BTreeMap<u32, u64> = Proc::system()
-        .threads(pid)
-        .into_iter()
-        .map(|thread| (thread.tid, thread.voluntary + thread.involuntary))
-        .collect();
-    // A process with no thread is one that is gone: a rest of nothing would pass.
-    assert!(!threads.is_empty(), "Yuna's threads");
-    threads
+/// Each thread of the processes `pids`, and its context switches so far, voluntary and not. A
+/// thread that ended between the listing and the read is left out.
+fn thread_context_switches(pids: &[u32]) -> BTreeMap<u32, u64> {
+    let mut switches = BTreeMap::new();
+    for &pid in pids {
+        let threads = Proc::system().threads(pid);
+        // A process with no thread is one that is gone: a rest of nothing would pass.
+        assert!(!threads.is_empty(), "the threads of Yuna's process {pid}");
+        for thread in threads {
+            switches.insert(thread.tid, thread.voluntary + thread.involuntary);
+        }
+    }
+    switches
 }

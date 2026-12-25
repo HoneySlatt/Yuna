@@ -242,8 +242,9 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0219](0219-who-sets-a-selection-the-keyboard-or-a-later-action.md) | Who sets a selection: the client with the keyboard, or one answering a later action | Accepted |
 | [0220](0220-sensitive-protocols-hidden-from-sandboxed-programs-data-control-on-every-seat.md) | Sensitive protocols are hidden from sandboxed programs; data control is on every seat | Accepted |
 | [0221](0221-between-x11-and-wayland-text-in-its-encoding-a-clear-for-both-a-refusal-told-atoms-bounded.md) | Between X11 and Wayland: text in its encoding, a clear for both sides, a refusal told, atoms bounded | Accepted; supersedes in part 0101 |
-| [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md) | `yuna mcp`: a small front that starts a Yuna for each seat | Accepted; supersedes in part 0117, 0120 and 0184 |
+| [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md) | `yuna mcp`: a small front that starts a Yuna for each seat | Accepted; supersedes in part 0117, 0120 and 0184; superseded in part by 0227 |
 | [0223](0223-the-seats-rules-a-pure-crate-and-one-input-chain.md) | The seat's rules: a pure crate, and one input chain | Accepted; supersedes in part 0136 and 0159 |
 | [0224](0224-keyboards-that-share-a-keymap-share-a-state-compiled-on-the-state-thread.md) | Keyboards that share a keymap share a state, compiled on the state thread | Accepted |
 | [0225](0225-wlcs-its-main-branch-pinned-and-patched.md) | WLCS: its main branch, pinned and patched | Accepted; supersedes in part 0149 |
 | [0226](0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md) | A frame is given to the GPU, and ended when it is done | Accepted; supersedes in part 0118 and 0208 |
+| [0227](0227-the-front-as-built-its-bounds-its-children-and-the-programs-logs.md) | The front as built: its bounds, its children and the programs' logs | Accepted; supersedes in part 0222 |

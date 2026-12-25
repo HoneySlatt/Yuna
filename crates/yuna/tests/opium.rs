@@ -55,7 +55,7 @@ mod tool_result;
 #[path = "common/yuna_run.rs"]
 mod yuna_run;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File};
 use std::os::unix::fs::DirBuilderExt;
@@ -394,6 +394,8 @@ struct Yuna {
     folder: PathBuf,
     log: PathBuf,
     mcp: McpClient,
+    /// The processes whose rest is measured: `yuna mcp` and its seat's Yuna.
+    processes: RefCell<Vec<u32>>,
     /// Whether a failure was reported: the folder, with its logs and captures, is then kept.
     failed: Cell<bool>,
 }
@@ -450,6 +452,7 @@ impl Yuna {
         let mut child = command.spawn().expect("the yuna binary runs");
         let mcp = McpClient::connect(&mut child);
         Yuna {
+            processes: RefCell::new(vec![child.id()]),
             child,
             folder,
             log,
@@ -466,6 +469,9 @@ impl Yuna {
     /// Creates an agent's seat with `arguments`, and gives its handle.
     fn create_seat(&self, arguments: Value) -> Result<u64, String> {
         let created = self.call("seat", arguments)?;
+        self.processes
+            .borrow_mut()
+            .push(rest::pid_of(&created["json"])?);
         created["json"]["seat"]
             .as_u64()
             .ok_or_else(|| format!("no handle in {created}"))
@@ -637,10 +643,10 @@ impl Yuna {
         rest::wait_until_quiet(&self.log, quiet, patience)
     }
 
-    /// Requires [`rest::REST`] with no context switch in any of Yuna's threads and no round: no
-    /// frame, frame callback, configure, commit or wake-up. Says what it measured.
+    /// Requires [`rest::REST`] with no context switch in any thread of its processes and no round:
+    /// no frame, frame callback, configure, commit or wake-up. Says what it measured.
     fn measure_rest(&self) -> Result<String, Activity> {
-        rest::measure_rest(self.child.id(), &self.log)
+        rest::measure_rest(&self.processes.borrow(), &self.log)
     }
 
     /// Stops Yuna with SIGTERM, as an agent does, and requires that it ends well.

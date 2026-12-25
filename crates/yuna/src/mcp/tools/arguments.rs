@@ -475,15 +475,28 @@ pub fn first_text_type(mime_types: &[String]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// `clock`'s arguments.
+/// `clock`'s arguments. `seat` names whose clock, for the front, which holds a Yuna for each
+/// seat; a server's own seats share its one clock.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClockCall {
-    Now {},
+    Now {
+        seat: Option<u64>,
+    },
     Advance {
+        seat: Option<u64>,
         by_ns: Option<u64>,
         by_ms: Option<f64>,
     },
+}
+
+impl ClockCall {
+    /// The seat it names, if any.
+    pub fn seat(&self) -> Option<u64> {
+        match self {
+            ClockCall::Now { seat } | ClockCall::Advance { seat, .. } => *seat,
+        }
+    }
 }
 
 /// Reads a tool's arguments; the error says what is wrong, for the model to correct.

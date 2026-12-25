@@ -1,6 +1,7 @@
 //! A program's log, and how its output reaches it: [`ProgramLog`], a file that keeps the first
-//! [`LOG_HEAD`] bytes of the output and a ring of its newest [`LOG_TAIL`], read by offsets since
-//! the program started ([`LogRead`]); and the source that reads the output into it, throttled
+//! [`LOG_HEAD`] bytes of the output and a ring of its newest [`LOG_TAIL`], or less of each once the
+//! seat's logs fill their share ([`LogSize`]), read by offsets since the program started
+//! ([`LogRead`]); and the source that reads the output into it, throttled
 //! once the program has written more than its log keeps ([`THROTTLE`]).
 //!
 //! Its neighbours: `mod.rs` gives each program a log, and a seat's `dbus-daemon` one
@@ -27,9 +28,51 @@ pub const LOG_HEAD: u64 = 256 << 10;
 
 /// How much of the newest of a program's output its log keeps, after its first [`LOG_HEAD`]:
 /// 1 MiB. What comes between is counted and dropped, so that a program that never stops writing
-/// fills neither the disk nor memory: the logs are in `XDG_RUNTIME_DIR`, most often in memory,
-/// [`MAX_KEPT`](super::MAX_KEPT) of them at most, 160 MiB together at worst.
+/// fills neither the disk nor memory: the logs are in `XDG_RUNTIME_DIR`, most often in memory.
 pub const LOG_TAIL: u64 = 1 << 20;
+
+/// What the logs of a server's programs may take together before a new program's keeps less
+/// (`LogSize::Small`): 32 MiB, 25 whole logs.
+///
+/// Counted when a program starts, each log that may still grow at its whole size, one whose
+/// output ended at what it holds. Past it, the oldest programs that ended are forgotten first,
+/// those whose log holds more than a small one would, when that makes room for a whole one; a
+/// forgotten program's log takes nothing more, though a tree it left still writes. So the logs of
+/// [`MAX_KEPT`](super::MAX_KEPT) programs take 45 MiB at worst, 32 and 103 small ones, where 128
+/// whole ones would take 160; and those of the front's 16 seats, with their two buses' daemons'
+/// logs, 760 MiB, within the 10 % of memory systemd gives a runtime folder on a machine of 8 GiB
+/// (ADR-0222).
+pub const LOGS_SHARE: u64 = 32 << 20;
+
+/// How much a log keeps, of its output's start and of its newest: chosen when its program starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LogSize {
+    /// [`LOG_HEAD`] and [`LOG_TAIL`].
+    Whole,
+    /// 64 KiB of each, once the logs fill [`LOGS_SHARE`].
+    Small,
+}
+
+impl LogSize {
+    fn head(self) -> u64 {
+        match self {
+            LogSize::Whole => LOG_HEAD,
+            LogSize::Small => 64 << 10,
+        }
+    }
+
+    fn tail(self) -> u64 {
+        match self {
+            LogSize::Whole => LOG_TAIL,
+            LogSize::Small => 64 << 10,
+        }
+    }
+
+    /// The most its file takes.
+    pub(super) fn most(self) -> u64 {
+        self.head() + self.tail()
+    }
+}
 
 /// How much of a program's output is read at a time.
 const READ_SIZE: usize = 64 * 1024;
@@ -55,11 +98,12 @@ pub struct LogRead {
     pub ended: bool,
 }
 
-/// A program's log: its file, which holds its first [`LOG_HEAD`] bytes, then its newest
-/// [`LOG_TAIL`] in a ring, byte `n` past the head at `LOG_HEAD + (n - LOG_HEAD) % LOG_TAIL`.
+/// A program's log: its file, which holds its first bytes, the head, then its newest in a ring,
+/// the tail, byte `n` past the head at `head + (n - head) % tail`.
 #[derive(Debug)]
 pub(super) struct ProgramLog {
     file: File,
+    keeps: LogSize,
     /// Every byte the program wrote.
     pub(super) size: u64,
     /// The bytes put in the file: `size`, unless a write failed, after which none is.
@@ -71,9 +115,10 @@ pub(super) struct ProgramLog {
 }
 
 impl ProgramLog {
-    pub(super) fn new(file: File) -> ProgramLog {
+    pub(super) fn new(file: File, keeps: LogSize) -> ProgramLog {
         ProgramLog {
             file,
+            keeps,
             size: 0,
             written: 0,
             failed: false,
@@ -83,35 +128,61 @@ impl ProgramLog {
     }
 
     /// Where byte `offset` of the output is in the file.
-    fn position(offset: u64) -> u64 {
-        if offset < LOG_HEAD {
+    fn position(&self, offset: u64) -> u64 {
+        let head = self.keeps.head();
+        if offset < head {
             offset
         } else {
-            LOG_HEAD + (offset - LOG_HEAD) % LOG_TAIL
+            head + (offset - head) % self.keeps.tail()
         }
     }
 
     /// How many bytes from byte `offset` lie in the file before its head's end or the ring's
     /// end, whichever comes first.
-    fn contiguous_from(offset: u64) -> u64 {
-        if offset < LOG_HEAD {
-            LOG_HEAD - offset
+    fn contiguous_from(&self, offset: u64) -> u64 {
+        let head = self.keeps.head();
+        if offset < head {
+            head - offset
         } else {
-            LOG_HEAD + LOG_TAIL - Self::position(offset)
+            self.keeps.most() - self.position(offset)
         }
     }
 
     /// The end of the head kept, and the start of the tail kept: equal when nothing was
     /// dropped between.
     fn kept_bounds(&self) -> (u64, u64) {
-        let head_end = self.written.min(LOG_HEAD);
-        let tail_start = head_end.max(self.written.saturating_sub(LOG_TAIL));
+        let head_end = self.written.min(self.keeps.head());
+        let tail_start = head_end.max(self.written.saturating_sub(self.keeps.tail()));
         (head_end, tail_start)
     }
 
     pub(super) fn kept(&self) -> u64 {
         let (head_end, tail_start) = self.kept_bounds();
         head_end + (self.written - tail_start)
+    }
+
+    /// What its file takes, or may yet take while its output goes on.
+    pub(super) fn may_take(&self) -> u64 {
+        if self.ended {
+            self.kept()
+        } else {
+            self.keeps.most()
+        }
+    }
+
+    /// Empties its file, which is removed: its program is forgotten. What its output still brings is
+    /// counted and dropped.
+    pub(super) fn abandon(&mut self) {
+        if let Err(error) = self.file.set_len(0) {
+            tracing::warn!(%error, "a forgotten program's log keeps its place");
+        }
+        self.written = 0;
+        self.failed = true;
+    }
+
+    /// Whether its output goes on past what it keeps: it is read slowly from then on.
+    fn is_full(&self) -> bool {
+        self.size >= self.keeps.most()
     }
 
     pub(super) fn dropped(&self) -> u64 {
@@ -124,11 +195,11 @@ impl ProgramLog {
         self.size += bytes.len() as u64;
         let mut rest = bytes;
         while !rest.is_empty() && !self.failed {
-            let room = usize::try_from(Self::contiguous_from(self.written)).unwrap_or(usize::MAX);
+            let room = usize::try_from(self.contiguous_from(self.written)).unwrap_or(usize::MAX);
             let length = room.min(rest.len());
             match self
                 .file
-                .write_all_at(&rest[..length], Self::position(self.written))
+                .write_all_at(&rest[..length], self.position(self.written))
             {
                 Ok(()) => {
                     self.written += length as u64;
@@ -172,9 +243,9 @@ impl ProgramLog {
         let mut offset = start;
         let mut filled = 0;
         while offset < end {
-            let length = Self::contiguous_from(offset).min(end - offset) as usize;
+            let length = self.contiguous_from(offset).min(end - offset) as usize;
             self.file
-                .read_exact_at(&mut bytes[filled..filled + length], Self::position(offset))
+                .read_exact_at(&mut bytes[filled..filled + length], self.position(offset))
                 .map_err(|error| format!("its log cannot be read: {error}"))?;
             filled += length;
             offset += length as u64;
@@ -296,12 +367,11 @@ pub(super) fn decode_newest_within(bytes: &[u8], budget: usize) -> (String, usiz
 /// socket with it, alive for ever.
 pub(super) type Throttled = Rc<RefCell<Vec<Rc<Cell<Option<RegistrationToken>>>>>>;
 
-/// Reads a program's output as it comes, into `log`, the source named `wake`; the source goes
-/// when the output ends.
-/// Once the program has written more than its log keeps, [`LOG_HEAD`] and [`LOG_TAIL`], it is
-/// read at most [`READ_SIZE`] every [`THROTTLE`]: the source stops reading and joins
-/// `throttled`, which the server lets read again at the end of the throttle. A program that
-/// writes faster waits on its pipe, rather than keep Yuna reading for what it drops.
+/// Reads a program's output as it comes, into `log`, the source named `wake`; the source goes when
+/// the output ends. Once the program has written more than its log keeps, it is read at most
+/// [`READ_SIZE`] every [`THROTTLE`]: the source stops reading and joins `throttled`, which the
+/// server lets read again at the end of the throttle. A program that writes faster waits on its
+/// pipe, rather than keep Yuna reading for what it drops.
 pub(super) fn watch_output(
     handle: &LoopHandle<'static, State>,
     wake: Wake,
@@ -327,7 +397,7 @@ pub(super) fn watch_output(
                 Ok(read) => {
                     let mut log = log.borrow_mut();
                     log.append(&buffer[..read]);
-                    if log.size < LOG_HEAD + LOG_TAIL {
+                    if !log.is_full() {
                         return Ok(PostAction::Continue);
                     }
                     throttled.borrow_mut().push(own_source.clone());

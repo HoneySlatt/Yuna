@@ -362,6 +362,14 @@ impl State {
         OutputId(self.next_output_id)
     }
 
+    /// Has the ids of this Yuna start apart from another's: its first agent seat is `seat`, its
+    /// first output and window `first`. Before any is made (`Compositor::start_ids_at`).
+    pub(crate) fn start_ids_at(&mut self, seat: SeatId, first: u64) {
+        self.next_seat_id = seat.0;
+        self.next_output_id = first;
+        self.next_window_id = first;
+    }
+
     /// Takes [`State::next_output_id`]: an output was made with it.
     pub(crate) fn take_output_id(&mut self) {
         self.next_output_id += 1;

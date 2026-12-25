@@ -24,7 +24,8 @@ limits are in its code's documentation, linked from here; why each decision was 
   `--renderer=vulkan`, Yuna's own renderer draws, on Mesa's lavapipe or on the same GPU
   ([Drawn through Vulkan](#drawn-through-vulkan)).
 - **[The MCP server](#the-mcp-server)** around the compositor, for agents: seats, programs,
-  input, captures, events, the clipboard and each seat's [accessibility buses](#accessibility).
+  input, captures, events, the clipboard and each seat's [accessibility buses](#accessibility);
+  in front of it, a small process with no compositor, *the front*, which starts one for each seat.
   **[The program](#the-program)**, `yuna`, runs `yuna --headless` or `yuna mcp`.
 - **[The rivals' bench](#the-rivals-bench)**, `yuna-bench`, apart: it measures every compositor,
   Yuna included, from outside; beside it, **[the parity script](#the-parity-script)** compares
@@ -71,10 +72,11 @@ limits are in its code's documentation, linked from here; why each decision was 
 
 **What runs on which thread** (the table of tasks, [`tasks.rs`](../crates/yuna/src/tasks.rs), gives
 each its owner, inbox, stop and failure): the *state thread* runs the event loop and everything
-`State` holds, and in `yuna mcp` the server, and never waits on a client, a pipe or an X server;
-each running Xwayland's X11 window manager waits on X11 on a thread of its own; in `yuna mcp`,
-encoder threads make the captures' PNGs, four at most, or the cores less one if fewer; with
-Vulkan, one thread waits for the frames the GPU draws. Every thread
+`State` holds, and in a seat's Yuna of `yuna mcp` the server, and never waits on a client, a pipe or
+an X server; each running Xwayland's X11 window manager waits on X11 on a thread of its own; in a
+seat's Yuna, encoder threads make the captures' PNGs, four at most, or the cores less one if fewer;
+with Vulkan, one thread waits for the frames the GPU draws. `yuna mcp`'s front is one thread, and one
+more while it sweeps old folders. Every thread
 starts through `tasks::spawn`, which names it `yuna-…`
 ([ADR-0152](adr/0152-the-table-of-tasks-one-spawner-the-x11-manager-inline-at-m2-17.md)).
 
@@ -281,7 +283,7 @@ wires the crate behind a switch.
 | [`tasks.rs`](../crates/yuna/src/tasks.rs) | the table of tasks and the one spawner of Yuna's threads, with their bounded joins |
 | [`xwayland/`](../crates/yuna/src/xwayland/mod.rs) | each seat's X display, its Xwayland and its X11 window manager |
 | [`dbus/`](../crates/yuna/src/dbus/mod.rs) | Yuna's own D-Bus client, for the seats' accessibility and session buses |
-| [`mcp/`](../crates/yuna/src/mcp/mod.rs) | the MCP server |
+| [`mcp/`](../crates/yuna/src/mcp/mod.rs) | the MCP server of a seat's Yuna, and `yuna mcp`'s front (`front/`) |
 | [`ipc/`](../crates/yuna/src/ipc/mod.rs) | the IPC socket: its JSON shapes, which MCP shares, the JSON lines' framing, which MCP shares too, and its server |
 | [`main.rs`](../crates/yuna/src/main.rs), `fatal.rs`, `msg.rs` | the program alone: its command line, its signals, its fatal path, and `yuna msg`, the IPC socket's client; its logs start through the library's `start_logging`, which WLCS's module shares |
 
@@ -289,13 +291,13 @@ wires the crate behind a switch.
 
 `Compositor::dispatch` runs one round. `yuna --headless` repeats rounds through
 `Compositor::run_until`, which serves the IPC socket between them
-([The IPC socket](#the-ipc-socket)); in `yuna mcp`, `Server::dispatch` runs each round, then
+([The IPC socket](#the-ipc-socket)); in a seat's Yuna of `yuna mcp`, `Server::dispatch` runs each round, then
 serves what came; tests call `dispatch` themselves, and `Compositor::advance` on the manual clock.
 
 1. On the real clock, one calloop timer is armed at the clock's earliest deadline. The loop then
    waits for a source: a client, a new connection, that timer, an X11 window manager's events,
-   in `yuna --headless` the IPC socket's connections, or in `yuna mcp` the server's pipes and
-   timers. Every source is inserted through the
+   in `yuna --headless` the IPC socket's connections, or in a seat's Yuna the MCP server's pipes
+   and timers. Every source is inserted through the
    [rest auditor](#the-rest-auditor), which counts what woke Yuna.
 2. The seats' sockets that paused on a failed `accept` listen again once their pause ends. The
    X11 window managers' events are handled, in a slice of the round (`MANAGER_SLICE`).
@@ -975,15 +977,42 @@ that rest: each wake of the loop, by source, seat and client, and each frame dra
 
 ## The MCP server
 
-`yuna mcp` is a headless Yuna of one MCP client's own: JSON-RPC on its standard input and output,
-one message per line, nothing else there
-([ADR-0120](adr/0120-the-mcp-server-a-private-yuna-on-stdio.md)).
-[`mcp/mod.rs`](../crates/yuna/src/mcp/mod.rs) gives the server's parts, one module for each group
-of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas, which
-`tests/contracts/tools-list.json` holds as a contract
-([ADR-0079](adr/0079-yunas-contracts-in-0-x-changes-announced-never-silent.md)).
+`yuna mcp` speaks JSON-RPC with one MCP client on its standard input and output, one message per
+line, nothing else there ([ADR-0120](adr/0120-the-mcp-server-a-private-yuna-on-stdio.md)). It is
+several processes
+([ADR-0222](adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md),
+[ADR-0227](adr/0227-the-front-as-built-its-bounds-its-children-and-the-programs-logs.md)):
 
-- **On the loop.** Everything runs on the state thread. The client's pipes, the programs' output
+```text
+the agent's client ── lines ── the front ──┬── lines ── seat 2's Yuna ── its programs
+                                           └── lines ── seat 3's Yuna ── its programs
+```
+
+- **The front** ([`mcp/front/`](../crates/yuna/src/mcp/front/mod.rs)) is what the client starts: one
+  thread and one `poll`, no compositor, no Mesa. It answers `initialize`, `ping` and `tools/list`
+  itself, starts a Yuna at each `seat create`, 16 at most, and passes each other call to its seat's
+  Yuna, under a number of its own, with its parameters. `model.rs` decides all of it without a
+  process, and a property test holds it to one reply for each request, or none once cancelled;
+  `yuna.rs` is a Yuna's process and its socket.
+- **A seat's Yuna** is the same program, run as `yuna mcp --seat-server=HANDLE`, an option of
+  Yuna's own that `--help` leaves out: the compositor and the server the rest of this section
+  tells. Its input is a socket the front holds. Its ids start a million after the seat's before,
+  so that an id given with the wrong seat is refused.
+- **What a failure costs.** A Yuna killed, crashed or panicked fails its own calls, with the cause
+  (a panic's message comes on a pipe of its own); its handle stays dead, and the others go on. A
+  Yuna stopped or stuck has its calls answered for it after `ANSWER_BOUND`, and `seat close` kills
+  it after `CLOSE_BOUND`. A front that stops closes each Yuna's input and waits for its end, then
+  kills those left after 10 s; one that is killed takes every Yuna with it, by their parent-death
+  signal.
+- **The bounds** of the front, and what they come to for 16 seats, are in its module's
+  documentation; those below are each Yuna's.
+
+[`mcp/mod.rs`](../crates/yuna/src/mcp/mod.rs) gives the server's parts, one module for each group
+of tools; `protocol.rs` the two revisions `yuna mcp` serves; `tools/` the tools' schemas, which
+`tests/contracts/tools-list.json` holds as a contract
+([ADR-0079](adr/0079-yunas-contracts-in-0-x-changes-announced-never-silent.md)). In a seat's Yuna:
+
+- **On the loop.** Everything runs on the state thread. The front's socket, the programs' output
   and exits, SIGCHLD, the waiting calls' timers, the clipboard reads, the accessibility buses and
   the encoders' results are sources that only note what came. After each round,
   `Server::dispatch` reaps the children that ended, reads and answers the requests, records the
@@ -991,14 +1020,14 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
 - **Seats.** Everything an agent does is on a seat of its own, which `seat create` makes with its
   outputs, its Wayland socket and its X display
   ([ADR-0117](adr/0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md)).
-  Every tool but `clock` names it, `rest` when it is to name only that seat's; another seat's
-  output, window or program is unknown there. The owner's seat has no output, socket or
-  `wl_seat`. A Yuna on the manual clock holds one seat at a time.
+  Every tool names it, `clock` and `rest` unless one seat alone is live; another seat's output,
+  window or program is unknown there. Each seat's Yuna has its own clock, which moves alone when
+  manual. The owner's seat, in each, has no output, socket or `wl_seat`.
 - **The tools**: `seat`, `outputs`, `workspaces`, `spawn`, `windows`, `events`, `frames`,
-  `accessibility`, `capture`, `pointer`, `keyboard`, `clipboard`, `clock` and `rest`. Each one's arguments are its
-  schema and its results are told in its description (`mcp/tools/schemas.rs`); the arguments are
-  read in `mcp/tools/arguments.rs`, and the results made in `mcp/tools/results.rs` and the tool's
-  own module.
+  `accessibility`, `capture`, `pointer`, `keyboard`, `clipboard`, `clock` and `rest`. Each one's
+  arguments are its schema and its results are told in its description (`mcp/tools/schemas.rs`); the
+  arguments are read in `mcp/tools/arguments.rs`, and the results made in `mcp/tools/results.rs` and
+  the tool's own module.
 - **Calls that wait**, `windows`, `events`, `rest`, `clipboard get`, `accessibility` and a
   `spawn` waiting for its seat's buses, are answered from a later round or when their time is up,
   on real time, `MAX_WAIT` at most. `MAX_WAITING_CALLS` wait at once. Each reserves, at its
@@ -1017,7 +1046,8 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   output (`log.rs`). Their folder, `yuna-mcp-<pid>` in `XDG_RUNTIME_DIR`, holds the seats'
   sockets, the logs and the programs' runtime folders; the homes' folder is in `TMPDIR`. Each is
   locked from its `mkdir` until Yuna ends, the folder itself and a lock file in it (`folder.rs`);
-  the next `yuna mcp` sweeps every folder of theirs that no living Yuna holds.
+  the front sweeps every folder of theirs that no living Yuna holds, at its start and after one of
+  its Yunas was killed. The logs keep less each once they fill `LOGS_SHARE`: 45 MiB a seat at worst.
   `MAX_RUNNING` programs' trees run at once, and `MAX_KEPT` programs are remembered.
 - **A seat's init** (`inits.rs`,
   [ADR-0174](adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md),
@@ -1076,13 +1106,13 @@ of tools; `protocol.rs` the two revisions it serves; `tools/` the tools' schemas
   `ipc::MAX_WINDOWS_PER_PAGE` (1,024). What an agent may ask is bounded
   ([ADR-0131](adr/0131-bounds-on-what-a-client-or-an-agent-may-ask.md),
   [ADR-0183](adr/0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md)).
-- **Stopping.** When its input closes, or at SIGTERM or SIGINT, Yuna ends every process under it
+- **Stopping.** When its input closes, or at SIGTERM or SIGINT, a seat's Yuna ends every process under it
   while it still serves their clients: each seat's programs through their init, SIGTERM then the
   init's end `END_GRACE` later; Xwayland, the buses' daemons and what they started through
   pidfds checked against `/proc`, read again from the whole of `/proc` before it decides that
   none is left. It then removes its folder and the seats' homes. A Yuna killed by SIGKILL, or by
   its process group, takes its seats' inits with it, and their programs, its Xwayland and its
-  buses' daemons; the folders it left are removed by the next `yuna mcp` that finds them, once
+  buses' daemons; the folders it left are removed by the front, or the next one that finds them, once
   their locks are free.
 - **How it fails.** A panic of the server's thread, the state thread, is fatal
   ([The program](#the-program)).
@@ -1225,24 +1255,25 @@ program that does not answer owes;
   ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)); with
   `--floating` too, that seat opens its xdg-shell windows floating, at their clients' sizes
   ([ADR-0169](adr/0169-floating-an-agents-seat-whose-windows-float-at-their-own-size.md)).
-- `yuna mcp` starts the same compositor without an output or a socket, and serves MCP until its
-  input closes, or SIGTERM or SIGINT comes.
+- `yuna mcp` serves MCP until its input closes, or SIGTERM or SIGINT comes, and starts the same
+  compositor, without an output or a socket at first, for each seat, in a process of its own
+  ([The MCP server](#the-mcp-server)).
 
 Both turn XWayland on, and animations off unless asked. Both raise their limit of open files at
 start, and give the programs they start the limit they started with. A usage error prints why
 and the help, and exits with 2. The signal handlers write to a pipe the loop watches
-(`yuna_process::wake_on`), so that the loop returns and the sockets are removed. In `yuna mcp`,
+(`yuna_process::wake_on`), so that the loop returns and the sockets are removed. In a seat's Yuna,
 SIGCHLD wakes the loop only when a child ends, never when one is stopped or continued.
 
 **The fatal path** ([`fatal.rs`](../crates/yuna/src/fatal.rs),
 [ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md)). The panic hook, installed
-first, keeps the standard library's message. On the state thread, it then removes the X
-displays' files in `/tmp`; `yuna mcp` ends every process under it and removes its seats' homes and
-its folder; and Yuna exits with status 101 through `_exit`, so that no destructor runs on a state
-left half changed. `yuna --headless` leaves its Wayland socket and its lock, which the next server
-takes as stale, its IPC socket, which the next one removes, and its Xauthority folder beside them
-([debt](debt.md#the-headless-compositor)). A panic on another thread unwinds that thread alone.
-Nothing starts Yuna again yet.
+first, keeps the standard library's message. On the state thread, a seat's Yuna of `yuna mcp` first
+tells the front why; it removes the X displays' files in `/tmp`; a seat's Yuna ends every process
+under it, and removes its home and its folder; and Yuna exits with status 101 through `_exit`, so
+that no destructor runs on a state left half changed. `yuna --headless` leaves its Wayland socket
+and its lock, which the next server takes as stale, its IPC socket, which the next one removes, and
+its Xauthority folder beside them ([debt](debt.md#the-headless-compositor)). A panic on another
+thread unwinds that thread alone. Nothing starts Yuna again yet.
 
 **The log** goes to standard error, at `YUNA_LOG`'s level; `main.rs` lists the `debug` lines
 tests and measures read.
@@ -1306,13 +1337,14 @@ and each test file's documentation says what the file covers.
   ([The compositor's events](#the-compositors-events)).
 - **The program**, run as a process, in `crates/yuna/tests/`: `command_line.rs`; `contracts.rs`,
   which compares `--help` and `tools/list` with `tests/contracts/` and checks `socket.json` both
-  ways; `mcp.rs`, `yuna mcp` with its
-  programs; `applications.rs`, real applications, with Yuna's rest read from its log and `/proc`
-  ([ADR-0122](adr/0122-real-applications-in-ci-and-rest-checked-on-the-program.md));
-  `consumers.rs`, the owner's other projects' drivers
-  ([ADR-0126](adr/0126-yuna-and-the-owners-other-projects.md)); `opium.rs`, Opium's window, which
-  an agent opens, clicks and checks by capture through `yuna mcp` alone. They share
-  `tests/common/`. SlimeEngine's examples and Opium run in ignored tests, which weekly jobs run.
+  ways; `mcp.rs`, one MCP server with its programs, as each seat's Yuna runs it; `mcp_front.rs`,
+  `yuna mcp` whole, its seats' Yunas killed, stopped and stuck; `applications.rs`, real
+  applications, with Yuna's rest read from its log and `/proc`
+  ([ADR-0122](adr/0122-real-applications-in-ci-and-rest-checked-on-the-program.md)); `consumers.rs`,
+  the owner's other projects' drivers ([ADR-0126](adr/0126-yuna-and-the-owners-other-projects.md));
+  `opium.rs`, Opium's window, which an agent opens, clicks and checks by capture through `yuna mcp`
+  alone. They share `tests/common/`. SlimeEngine's examples and Opium run in ignored tests, which
+  weekly jobs run.
 - **Documents as tests**: `headless/protocols.rs` checks that the rows `Offered` of
   [`protocols.md`](protocols.md) are the globals each seat's clients are shown.
 - **Protocol traces held for parity**
@@ -1386,12 +1418,12 @@ To add a test:
   [`measurements.md`](measurements.md):
   - in `crates/yuna/examples/`: `frame_time.rs`, a frame's cost while `vkcube` draws;
     `agent_time.rs`, an agent's calls and captures; `motion_time.rs`, motion's budget
-    ([ADR-0127](adr/0127-motions-budget-no-frame-lost-to-motion.md));
-    `xwayland_time.rs`, XWayland's start and cost; `instances.rs`, N `yuna mcp` against one with N
-    seats; `layout_time.rs`, a keyboard layout's change; `rest_cost.rs`, the rest auditor's cost;
+    ([ADR-0127](adr/0127-motions-budget-no-frame-lost-to-motion.md)); `xwayland_time.rs`, XWayland's
+    start and cost; `instances.rs`, N `yuna mcp` with a seat each against one with N seats;
+    `layout_time.rs`, a keyboard layout's change; `rest_cost.rs`, the rest auditor's cost;
     `events_look.rs`, the build of the events from their marks. What they share is in
-    `examples/common/`, whose [`mod.rs`](../crates/yuna/examples/common/mod.rs) says which file
-    each one includes;
+    `examples/common/`, whose [`mod.rs`](../crates/yuna/examples/common/mod.rs) says which file each
+    one includes;
   - `crates/yuna-layout/examples/timing.rs` and `crates/yuna-motion/examples/motion_timing.rs`:
     the models' costs at an operation and at a frame; `operations.rs` and
     `motion_operations.rs` beside them, the same operations repeated and timed by nothing, for
@@ -1486,15 +1518,15 @@ A run of the CI tier:
    and DHAT, each `n` and `2n` periods), each case of the counted programs twice (`n` and `2n`
    repeats) under callgrind, the latch's under DHAT too, all in a random order from a recorded
    seed, several at once.
-3. **Each run** (`scenario.rs`, `launch.rs`) is a user namespace of its own, with its own PID,
-   mount and network namespaces and its own `/tmp`. In it, a launcher starts `yuna mcp
-   --manual-clock`, alone or under valgrind, and beside it the *lockstep client*
-   (`lockstep.rs`). The script speaks MCP to Yuna on its standard input and output, and to the
-   client through a socket. Each *period* gives Yuna one refresh of work, always in this order:
-   the scenario's MCP calls (pointer motions, a workspace's switch), the client's step (its
-   commits, then a round trip), and one advance of the clock by the output's period, which draws
-   the frame. Nothing else runs. In its namespaces, Yuna's start and stop see the same processes
-   and X displays in every run.
+3. **Each run** (`scenario.rs`, `launch.rs`) is a user namespace of its own, with its own PID, mount
+   and network namespaces and its own `/tmp`. In it, a launcher starts `yuna mcp --seat-server
+   --manual-clock`, one server without the front, alone or under valgrind, and beside it the
+   *lockstep client* (`lockstep.rs`). The script speaks MCP to Yuna on its standard input and
+   output, and to the client through a socket. Each *period* gives Yuna one refresh of work, always
+   in this order: the scenario's MCP calls (pointer motions, a workspace's switch), the client's
+   step (its commits, then a round trip), and one advance of the clock by the output's period, which
+   draws the frame. Nothing else runs. In its namespaces, Yuna's start and stop see the same
+   processes and X displays in every run.
 4. **The figures** (`figures.rs`). A valgrind figure a frame is the run of `2n` periods less the
    run of `n`, over `n`: Yuna's start, warm-up and stop cancel. Allocations a frame leave out
    what an advance costs alone, `idle`'s, and LLVM's, whose count at Yuna's start varies from run

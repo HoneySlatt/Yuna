@@ -180,7 +180,9 @@ impl Yuna {
                 .create(folder.join(inner))
                 .expect("a runtime folder and a temporary one");
         }
-        command.args(["mcp", "--output", "1920x1080@60,1"]);
+        // The server itself, without the front that `yuna mcp` is, which has its own tests
+        // (`mcp_front.rs`): what a seat's Yuna runs (ADR-0222).
+        command.args(["mcp", "--seat-server", "--output", "1920x1080@60,1"]);
         draw_with_test_renderer(&mut command);
         let mut child = command
             .args(options)
@@ -713,7 +715,7 @@ fn a_file_as_input_is_refused() {
     let requests = folder.join("requests");
     fs::write(&requests, "{}\n").expect("a file of requests");
     let output = Command::new(env!("CARGO_BIN_EXE_yuna"))
-        .args(["mcp", "--output", "640x480@60,1"])
+        .args(["mcp", "--seat-server", "--output", "640x480@60,1"])
         .env("XDG_RUNTIME_DIR", &folder)
         .stdin(fs::File::open(&requests).expect("the file"))
         .output()
@@ -731,6 +733,185 @@ fn a_file_as_input_is_refused() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// The logs of a seat's programs keep to their share: once whole logs fill it, the oldest program
+/// that ended with a long log is forgotten, one with a short log never; and while none can be, a
+/// new program's log keeps 64 KiB of each end.
+#[test]
+fn the_programs_logs_keep_to_their_share() {
+    use yuna::mcp::{LOG_HEAD, LOG_TAIL, LOGS_SHARE};
+    let mut yuna = Yuna::start("logs-share");
+    let whole = LOG_HEAD + LOG_TAIL;
+    let start = |yuna: &mut Yuna, script: &str| {
+        let started = yuna.call(
+            "spawn",
+            json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", script]}),
+        );
+        started["json"]["program"]["id"].as_u64().expect("an id")
+    };
+    let list = |yuna: &mut Yuna| {
+        let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
+        listed["json"]["programs"]
+            .as_array()
+            .cloned()
+            .expect("a list")
+    };
+    let write = format!("head -c {} /dev/zero", whole + 1);
+    let settled = |yuna: &mut Yuna, count: usize, state: &str| {
+        wait_for("the programs' output", || {
+            let programs = list(yuna);
+            let written = |program: &Value| {
+                let bytes = |key: &str| program[key].as_u64().unwrap_or(0);
+                program["state"] == json!(state)
+                    && bytes("log_bytes") + bytes("log_dropped") > whole
+            };
+            (programs.iter().filter(|program| written(program)).count() >= count)
+                .then_some(programs)
+        })
+    };
+    let short = start(&mut yuna, "echo short");
+    let fits = usize::try_from(LOGS_SHARE / whole).expect("a count") - 1;
+    let ended = fill_the_logs_share(&mut yuna, "");
+    // Two of them make room for each two that stay.
+    let running: Vec<u64> = (0..fits + 2)
+        .map(|_| start(&mut yuna, &format!("{write}; exec sleep 600")))
+        .collect();
+    let programs = settled(&mut yuna, fits + 2, "running");
+    let ids: Vec<u64> = programs.iter().filter_map(|p| p["id"].as_u64()).collect();
+    assert!(ids.contains(&short), "{ids:?}");
+    assert!(!ended.iter().any(|id| ids.contains(id)), "{ids:?}");
+    let kept: Vec<u64> = programs
+        .iter()
+        .filter(|program| running.contains(&program["id"].as_u64().unwrap_or(0)))
+        .filter_map(|program| program["log_bytes"].as_u64())
+        .collect();
+    let small = kept.iter().filter(|&&bytes| bytes == 128 << 10).count();
+    assert!((1..=2).contains(&small), "{kept:?}");
+    assert_eq!(
+        kept.iter().filter(|&&bytes| bytes == whole).count(),
+        fits + 2 - small
+    );
+    assert!(kept.iter().sum::<u64>() <= LOGS_SHARE + (small as u64) * (128 << 10));
+}
+
+/// Starts programs until whole logs fill the logs' share, each with `then` behind its output; gives
+/// their ids once all is written.
+fn fill_the_logs_share(yuna: &mut Yuna, then: &str) -> Vec<u64> {
+    use yuna::mcp::{LOG_HEAD, LOG_TAIL, LOGS_SHARE};
+    let whole = LOG_HEAD + LOG_TAIL;
+    // Not one byte more: Yuna then reads slowly, and sees the output's end only later.
+    let written = whole - 1;
+    let script = format!("head -c {written} /dev/zero{then}");
+    let ids: Vec<u64> = (0..LOGS_SHARE / whole)
+        .map(|_| {
+            program_id(&yuna.call(
+                "spawn",
+                json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", script]}),
+            ))
+        })
+        .collect();
+    let state = if then.is_empty() { "exited" } else { "running" };
+    wait_for("the programs' output", || {
+        let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
+        let programs = listed["json"]["programs"].as_array()?.clone();
+        ids.iter()
+            .all(|&id| {
+                programs.iter().any(|program| {
+                    program["id"] == json!(id)
+                        && program["state"] == json!(state)
+                        && program["log_bytes"] == json!(written)
+                })
+            })
+            .then_some(())
+    });
+    ids
+}
+
+/// The ids of the programs remembered.
+fn programs_remembered(yuna: &mut Yuna) -> Vec<u64> {
+    let listed = yuna.call("spawn", json!({"action": "list", "seat": SEAT}));
+    let programs = listed["json"]["programs"].as_array().expect("a list");
+    programs.iter().filter_map(|p| p["id"].as_u64()).collect()
+}
+
+/// A start that fails costs no ended program its log and its exit code, though a start that
+/// succeeds would have.
+#[test]
+fn a_start_that_fails_forgets_no_program() {
+    let mut yuna = Yuna::start("logs-failed-start");
+    let ended = fill_the_logs_share(&mut yuna, "");
+    let failed = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["/nonexistent/program"]}),
+    );
+    assert_eq!(failed["isError"], json!(true), "{failed}");
+    assert_eq!(programs_remembered(&mut yuna), ended);
+    let started = program_id(&yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["true"]}),
+    ));
+    let remembered = programs_remembered(&mut yuna);
+    assert!(remembered.contains(&started), "{remembered:?}");
+    let forgotten = ended.iter().filter(|id| !remembered.contains(id)).count();
+    assert_eq!(forgotten, 1, "{remembered:?}");
+}
+
+/// An ended program whose log leaves too little room for a whole one is not forgotten for it.
+#[test]
+fn a_log_that_makes_no_room_is_not_forgotten() {
+    let mut yuna = Yuna::start("logs-no-room");
+    let ended = program_id(&yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["head", "-c", "200000", "/dev/zero"]}),
+    ));
+    wait_for("the first program's end", || {
+        let first = program(&mut yuna, 0);
+        (first["state"] == json!("exited") && first["log_bytes"] == json!(200_000)).then_some(())
+    });
+    let running = fill_the_logs_share(&mut yuna, "; exec sleep 600");
+    let small = program_id(&yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["true"]}),
+    ));
+    let expected: Vec<u64> = [ended].into_iter().chain(running).chain([small]).collect();
+    assert_eq!(programs_remembered(&mut yuna), expected);
+}
+
+/// A program forgotten while a tree it left still writes keeps no place on the disk: no call can
+/// read its log any more.
+#[test]
+fn a_forgotten_programs_log_is_emptied_and_takes_nothing_more() {
+    let mut yuna = Yuna::start("logs-forgotten");
+    let script = "(while :; do head -c 100000 /dev/zero; sleep 0.05; done) & exit 0";
+    let first = yuna.call(
+        "spawn",
+        json!({"action": "start", "seat": SEAT, "command": ["sh", "-c", script]}),
+    );
+    let forgotten = program_id(&first);
+    let log = first["json"]["program"]["log"]
+        .as_str()
+        .expect("a log")
+        .to_owned();
+    while programs_remembered(&mut yuna).contains(&forgotten) {
+        // Refused while the trees of those before have not all ended.
+        yuna.call(
+            "spawn",
+            json!({"action": "start", "seat": SEAT, "command": ["true"]}),
+        );
+    }
+    let held = fs::read_dir(format!("/proc/{}/fd", yuna.child.id()))
+        .expect("Yuna's descriptors")
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .find(|fd| {
+            fs::read_link(fd)
+                .is_ok_and(|target| target.to_string_lossy() == format!("{log} (deleted)"))
+        })
+        .expect("the log is read on, so that the tree it left is not held back");
+    for _ in 0..5 {
+        assert_eq!(fs::metadata(&held).expect("the log").len(), 0);
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Whether process `pid` lives: neither gone nor a zombie.

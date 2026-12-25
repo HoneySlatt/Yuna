@@ -16,14 +16,18 @@ use crate::command::{MAX_OUTPUT_PIXELS, MAX_OUTPUT_SIDE, MAX_WORKSPACE_NAME};
 use crate::ipc::MAX_LINE;
 use crate::mcp::accessibility::MAX_NODES;
 use crate::mcp::events::Kind;
+use crate::mcp::{MAX_CLOSING_PIDS, MAX_SEATS};
 use crate::rest::{Cause, Source};
 use crate::{CLIPBOARD_TIMEOUT, KEPT_COMMITS, KEPT_FRAMES, KEPT_INPUTS, MAX_LAYOUT_NAME};
 
-/// What a seat's id means in a schema: every tool but `clock` and `rest` acts on one seat, and
-/// `rest` on one when it is given.
+/// What a seat's id means in a schema: every tool acts on one seat, which `clock` and `rest` may
+/// leave out while one alone is live.
 const SEAT_PROPERTY: &str = "the seat's handle, from `seat create`";
 
-/// Every tool's definition, for `tools/list`, always in this order.
+/// Every tool's definition, for `tools/list`, always in this order. A tool that only reads says so
+/// in `readOnlyHint`: without it, Claude Code and Codex send a server's calls one at a time
+/// (ADR-0222). `capture` does not have it yet: a second capture of a seat is refused while the
+/// first is in flight, rather than wait its turn.
 pub fn definitions() -> Value {
     let seat = json!({ "type": "integer", "minimum": 2, "description": SEAT_PROPERTY });
     let kind_names: Vec<&str> = Kind::ALL.iter().map(|kind| kind.name()).collect();
@@ -47,18 +51,24 @@ pub fn definitions() -> Value {
         {
             "name": "seat",
             "title": "Seats",
-            "description": "Create a seat of your own, list the seats, or close one. A seat has \
-                its own pointer, keyboard, focus and clipboard, its own outputs and workspaces, \
+            "description": format!("Create a seat of your own, list the seats, or close one. A seat \
+                has its own pointer, keyboard, focus and clipboard, its own outputs and workspaces, \
                 and its own Wayland socket, which the programs it starts use; no input, focus \
-                or clipboard of one seat reaches another. Create one first: every other tool but clock takes its \
-                handle, rest when it is to name only that seat's. Closing it releases what it holds, disconnects its windows, ends its \
-                programs and every process they started (SIGTERM and SIGCONT, then SIGKILL 2 s later) and removes its outputs; it answers \
-                once they are gone, in 3 s at most, with the pids it ended and those left \
-                running, 4096 of each at most, and ended_count and left_running_count, their \
-                whole counts. A Yuna on a manual clock holds one seat. \
+                or clipboard of one seat reaches another. Create one first: every other tool takes \
+                its handle, which clock and rest may leave out while one seat alone is live. Each \
+                seat is served by a Yuna process of its own, whose pid create and list give; should \
+                it end, its calls fail with the cause, its handle stays dead, and the other seats go \
+                on: create another. list gives answering: false for one that is stuck, which close \
+                ends all the same. {MAX_SEATS} seats are live at most. Closing it releases what it \
+                holds, disconnects its windows, ends its programs and every process they started \
+                (SIGTERM and SIGCONT, then SIGKILL 2 s later) and removes its outputs; it answers \
+                once they are gone, in 3 s, with the pids it ended and those left running, \
+                {MAX_CLOSING_PIDS} of each at most, and ended_count and left_running_count, their \
+                whole counts. A stuck seat's Yuna is killed after 5 s, its programs with it, and \
+                those lists then name that Yuna alone. \
                 A seat, as create and list give it, names its containment from its first \
                 program on, while its programs' init runs: namespace or tree, as spawn's \
-                programs say; null before.",
+                programs say; null before."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -88,7 +98,7 @@ pub fn definitions() -> Value {
                 rate or under VRR, announcing SDR or HDR colours. Windows open on the seat's \
                 focused output. Coordinates are logical: physical pixels divided by the scale. \
                 A seat keeps one output at least. An output's side is {MAX_OUTPUT_SIDE} pixels \
-                at most, and Yuna's outputs, every seat's, hold {MAX_OUTPUT_PIXELS} pixels at \
+                at most, and a seat's outputs hold {MAX_OUTPUT_PIXELS} pixels at \
                 most together, those of 16 at 3840 × 2160. list gives each output's VRR range \
                 in Hz and the \
                 monitor whose HDR colours it announces, each null when it has none. configure \
@@ -193,7 +203,9 @@ pub fn definitions() -> Value {
                 control character taking up to 7 bytes there, the text stops earlier, at a \
                 character's edge: read on from to; without from, it starts later instead, \
                 still ending at the newest byte. size is every byte it wrote, dropped \
-                those its log did not keep: a log keeps its first 256 KiB and its newest 1 MiB; \
+                those its log did not keep: a log keeps its first 256 KiB and its newest 1 MiB, and \
+                once the seat's logs hold 32 MiB together, a new program's 64 KiB of each, the \
+                oldest programs ended with a longer log forgotten first; \
                 ended is true once its output has closed. freeze stops its whole tree \
                 (SIGSTOP), answered once every process is stopped, until thaw continues it \
                 (SIGCONT); slow lets it run run_percent of each 100 ms and stops it the rest, on \
@@ -242,6 +254,7 @@ pub fn definitions() -> Value {
         {
             "name": "windows",
             "title": "Windows",
+            "annotations": { "readOnlyHint": true },
             "description": "List a seat's windows, in the order they opened: id, seat, shell \
                 (xdg for a Wayland program's window, x11 for an X11 program's), application id \
                 (an X11 window's WM_CLASS class; null when its client gave none), title, process \
@@ -302,6 +315,7 @@ pub fn definitions() -> Value {
         {
             "name": "events",
             "title": "Events",
+            "annotations": { "readOnlyHint": true },
             "description": "Wait for what happens on a seat, or read what happened since a \
                 cursor, rather than asking in a loop. Each event gives seq, a number that grows \
                 with each event of its seat and is never reused while the seat lives, so keep \
@@ -374,6 +388,7 @@ pub fn definitions() -> Value {
         {
             "name": "frames",
             "title": "Frames",
+            "annotations": { "readOnlyHint": true },
             "description": format!("Read an output's frames: what made each, the input and the \
                 commits it followed, and when it was shown. A frame is one refresh of the \
                 output. Each gives seq, its number among the output's frames, the cursor; id, \
@@ -424,6 +439,7 @@ pub fn definitions() -> Value {
         {
             "name": "accessibility",
             "title": "Accessibility tree",
+            "annotations": { "readOnlyHint": true },
             "description": "Find nodes of the accessibility trees of a seat's programs started \
                 with spawn start and accessibility: true, a button by its name for one: each \
                 node's window, app (its process id), role and name as AT-SPI gives them, \
@@ -645,14 +661,16 @@ pub fn definitions() -> Value {
         {
             "name": "clock",
             "title": "Clock",
-            "description": "Read Yuna's clock, on CLOCK_MONOTONIC's scale, in nanoseconds; or \
+            "description": "Read a seat's clock, on CLOCK_MONOTONIC's scale, in nanoseconds; or \
                 advance it, when Yuna was started with --manual-clock, running every frame due \
                 on the way. It never moves past real time. At rest, next_deadline_ns is null; \
-                drawing is true while the GPU draws a frame, else absent. It is the whole Yuna's.",
+                drawing is true while the GPU draws a frame, else absent. Each seat has its own.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["now", "advance"] },
+                    "seat": { "type": "integer", "minimum": 2,
+                        "description": "whose clock; the only live seat's by default" },
                     "by_ns": { "type": "integer", "minimum": 1,
                         "description": "advance: nanoseconds" },
                     "by_ms": { "type": "number", "exclusiveMinimum": 0,
@@ -665,6 +683,7 @@ pub fn definitions() -> Value {
         {
             "name": "rest",
             "title": "Rest audit",
+            "annotations": { "readOnlyHint": true },
             "description": format!("Name what woke Yuna and what made it draw: at rest, \
                 nothing does. Without wait_ms, what was counted since Yuna started; with \
                 wait_ms, what is counted in the next wait_ms of real time, whatever the clock, \
@@ -673,7 +692,7 @@ pub fn definitions() -> Value {
                 window and its reply goes after it. The timer of --rest-audit's log is never \
                 counted, in a window or since Yuna started. It counts among the calls that wait, \
                 and fails when its seat closes. since_ns and now_ns are the counts' start and \
-                end on the clock's scale. wakes: the times Yuna woke, every seat's. sources: \
+                end on the clock's scale. wakes: the times the seat's Yuna woke. sources: \
                 each source that woke it, with how many times: {}. clients: each client that \
                 woke Yuna or made it draw, with pid, program (null for none), seat, xwayland \
                 (its seat's Xwayland, the client of every X11 program there), wakes (times it \
@@ -700,15 +719,15 @@ pub fn definitions() -> Value {
                 captures' timers, \
                 the programs' throttle, the hidden windows' frames, X11 answers and drags' \
                 time limits; wakes and \
-                unnamed_client_wakes stay every seat's, an unnamed wake's client, and so its \
-                seat, being unknown.",
+                unnamed_client_wakes are the whole Yuna's, an unnamed wake's client being \
+                unknown.",
                 source_names.join(", "), cause_names.join(", ")),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "seat": { "type": "integer", "minimum": 2,
-                        "description": "only this seat's, beside Yuna's own parts; every \
-                            seat's by default" },
+                        "description": "whose Yuna, and only this seat's, beside Yuna's own parts; \
+                            the only live seat's by default, with all its Yuna counted" },
                     "wait_ms": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT.as_millis(),
                         "description": "count this long from now and answer then; by \
                             default, what was counted since Yuna started" }

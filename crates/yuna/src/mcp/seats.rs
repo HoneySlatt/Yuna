@@ -170,9 +170,9 @@ impl Server {
         }
     }
 
-    /// A seat, as the tools give it: its handle, its outputs, its socket, its windows' and
-    /// running programs' counts, and how its programs are contained once its first program has
-    /// started its init, null before
+    /// A seat, as the tools give it: its handle, the pid of its Yuna, which measures read, its
+    /// outputs, its socket, its windows' and running programs' counts, and how its programs are
+    /// contained once its first program has started its init, null before
     /// ([ADR-0174](../../../../docs/adr/0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)).
     fn seat_json(&self, seat: SeatId) -> Value {
         let outputs: Vec<Value> = self
@@ -202,6 +202,7 @@ impl Server {
         };
         json!({
             "seat": seat.0,
+            "pid": std::process::id(),
             "outputs": outputs,
             "socket": socket,
             "windows": windows,

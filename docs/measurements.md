@@ -9,6 +9,46 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.12a — The front (2026-12-25)
+
+On the high tier's desktop (Ryzen 7 7800X3D), Linux 7.3.9, Mesa 26.3.2, release builds, llvmpipe,
+outputs of 1920 × 1080 at 60 Hz. **Every time below is disturbed**: other sessions built and tested
+throughout, a load average of 45 to 75 on 16 threads. The memory is not a time. The runs on a quiet
+machine wait for the owner's go:
+
+```sh
+nix develop -c cargo build --release -p yuna --bin yuna --example instances -p yuna-process --bin yuna-init
+nix develop -c target/release/examples/instances
+```
+
+- **Seats started together**, `instances --phase together --rest 1`, two runs: from the first spawn
+  to the last reply of `seat create`, and to every output's first frame, in ms. ADR-0100's budgets are
+  100 and 150 for one start.
+
+  | Seats | `yuna mcp`, a seat each: replies | first frames | one `yuna mcp`: replies | first frames |
+  |---:|---:|---:|---:|---:|
+  | 1 | 161.9, 66.1 | 180.8, 98.8 | 73.2, 95.7 | 109.1, 125.9 |
+  | 2 | 82.2, 80.2 | 118.1, 108.8 | 65.1, 67.7 | 103.3, 111.4 |
+  | 4 | 96.6, 73.4 | 136.9, 107.0 | 79.1, 68.4 | 124.6, 99.3 |
+  | 6 | 139.3, 76.0 | 182.2, 111.5 | 161.8, 69.3 | 210.1, 113.2 |
+  | 8 | 306.2, 90.8 | 363.9, 148.4 | 73.9, 93.0 | 117.5, 110.1 |
+  | 10 | 96.3, 164.3 | 126.9, 210.2 | 119.8, 75.3 | 163.3, 122.4 |
+
+  A run before them, made while a build of Yuna started beside it, had two outliers, 4,986 ms for two
+  seats of one `yuna mcp` and 6,384 ms for four. Neither came back in those two runs nor in 32 more
+  starts of 1 to 8 seats, 685 ms the longest: taken as that build's, their cause not proved.
+- **Memory at rest**, each seat with Alacritty: 10 seats of one `yuna mcp`, 455.5 MiB of the seats'
+  Yunas' own, 45.6 each, and 1.3 of the front's; 10 `yuna mcp`, 495.4 and 10.5. One seat's Yuna
+  alone, 74.8 to 85.7 MiB, for a budget of 125: the pages of Mesa's files that several share are no
+  one's own.
+- **The front**: 0.8 MiB of anonymous memory, 5.0 MiB of `Pss` with no seat, one thread; the compositor
+  that each idle `yuna mcp` held before took 24.7 MiB and 34 threads
+  ([ADR-0222](adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)). Its first reply
+  comes 1.7 ms after its spawn, median; a call passes through it in 15 to 20 µs; `seat create`
+  through it takes 59.8 ms at the least, 57.6 without it.
+- **At rest**, 10 s with real applications open (`tests/applications.rs`): no context switch in the
+  front nor in the seats' Yunas.
+
 ## M2.8e — Yuna's drawing off its event loop (2026-12-25)
 
 On the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT and the processor's own GPU), Linux 7.3.9,

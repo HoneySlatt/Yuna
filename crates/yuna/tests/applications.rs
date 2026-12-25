@@ -88,7 +88,7 @@ mod xauthority;
 #[path = "common/yuna_run.rs"]
 mod yuna_run;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, DirBuilder, File};
@@ -519,8 +519,7 @@ fn qml_on_x11() -> Result<String, String> {
     let logical = yuna
         .capture_image(json!({"seat": seat, "window": window["id"]}))
         .map_err(failure)?;
-    yuna.call("seat", json!({"action": "close", "seat": reference_seat}))
-        .map_err(failure)?;
+    yuna.close_seat(reference_seat).map_err(failure)?;
 
     let moved = yuna
         .move_to_new_output(seat, &window, OUTPUT_AT_ONE)
@@ -1522,6 +1521,8 @@ struct Yuna {
     socket: PathBuf,
     /// The MCP connection of `yuna mcp`.
     mcp: Option<McpClient>,
+    /// The process of each live seat's Yuna, by the seat's handle, with `yuna mcp`.
+    seats_yunas: RefCell<BTreeMap<u64, u32>>,
     /// Whether a failure was reported: the folder, with its logs, is then kept.
     failed: Cell<bool>,
 }
@@ -1615,6 +1616,7 @@ impl Yuna {
             log,
             socket: PathBuf::new(),
             mcp: None,
+            seats_yunas: RefCell::default(),
             failed: Cell::new(false),
         }
     }
@@ -1638,7 +1640,18 @@ impl Yuna {
         let created = self.call("seat", arguments)?;
         let seat = &created["json"];
         self.socket = PathBuf::from(seat["socket"].as_str().ok_or("no socket")?);
-        seat["seat"].as_u64().ok_or_else(|| "no handle".to_owned())
+        let handle = seat["seat"].as_u64().ok_or("no handle")?;
+        self.seats_yunas
+            .borrow_mut()
+            .insert(handle, rest::pid_of(seat)?);
+        Ok(handle)
+    }
+
+    /// Closes `seat` through MCP, which ends its Yuna.
+    fn close_seat(&self, seat: u64) -> Result<(), String> {
+        self.call("seat", json!({"action": "close", "seat": seat}))?;
+        self.seats_yunas.borrow_mut().remove(&seat);
+        Ok(())
     }
 
     /// Starts `command` on `seat` through MCP, with the environment `application` gives, and
@@ -1988,10 +2001,12 @@ impl Yuna {
         rest::wait_until_quiet(&self.log, quiet, patience)
     }
 
-    /// Requires [`rest::REST`] with no context switch in any of Yuna's threads and no round: no
-    /// frame, frame callback, configure, commit or wake-up. Says what it measured.
+    /// Requires [`rest::REST`] with no context switch in any thread of its processes and no round:
+    /// no frame, frame callback, configure, commit or wake-up. Says what it measured.
     fn measure_rest(&self) -> Result<String, Activity> {
-        rest::measure_rest(self.child.id(), &self.log)
+        let mut processes = vec![self.child.id()];
+        processes.extend(self.seats_yunas.borrow().values());
+        rest::measure_rest(&processes, &self.log)
     }
 
     /// Stops Yuna with SIGTERM, as an agent does, and requires that it ends well.

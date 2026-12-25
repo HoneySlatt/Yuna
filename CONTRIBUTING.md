@@ -166,7 +166,7 @@ nix develop -c cargo run --release -p yuna --example layout_time
 
 What agents' Yunas cost is measured with `crates/yuna/examples/instances.rs`
 ([ADR-0138](docs/adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)): one `yuna
-mcp`'s start to its seat's first frame and its memory at rest; N `yuna mcp` with a seat each
+mcp`'s start to its seat's first frame and the memory at rest of its seat's Yuna, its front's apart; N `yuna mcp` with a seat each
 against one with N seats, up to 10, each seat with Alacritty; ten held at rest for 5 minutes,
 which must grow nothing; and a seat's first `spawn`, which makes its namespaces, against its second. It reads the other programs' load beside each phase, as `xwayland_time`
 does. Its documentation gives its options, `--gpu` and `--phase` among them:
@@ -244,11 +244,11 @@ input and output, with `--gpu`, one `--output` for each seat's first output, `--
 ([ADR-0109](docs/adr/0109-animations-and-effects-what-moves-reduced-motion-and-games.md)). Both
 take `--rest-audit` too: a line at `info` for each second in which something woke Yuna, naming
 what did ([ADR-0096](docs/adr/0096-a-rest-auditor-naming-what-wakes-yuna-or-makes-it-draw.md)).
-An agent's first call is `seat create`; every other tool but `clock` takes the seat's handle,
-`rest` when it is to name only that seat's
+An agent's first call is `seat create`, which starts a Yuna for that seat; every other tool takes the
+seat's handle, which `clock` and `rest` may leave out while one seat alone is live
 ([ADR-0117](docs/adr/0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md)). For Claude Code, for example:
 `claude mcp add --transport stdio yuna -- <path to yuna> mcp`. It stops when its input closes,
-and ends the programs it started then.
+and ends its seats and their programs then.
 
 `yuna --headless` prints `WAYLAND_DISPLAY=<socket>`; a client started with that variable connects
 to it. It draws on llvmpipe; `--gpu` draws on the primary GPU's render node instead, and
@@ -276,10 +276,11 @@ applications' tests (`crates/yuna/tests/applications.rs`) run the program with r
 and check that it rests; they need the shell's applications, and take about 45 s, Qt's `qml` on
 X11 and Wine's notepad the longest, which each wait for Xwayland's end.
 Each `yuna` has one output, 1920 × 1080 at 60 Hz, or the mode `YUNA_APPLICATIONS_OUTPUT` names.
-`crates/yuna/tests/mcp.rs` runs `yuna mcp` with the programs it starts, Alacritty among them,
-in about 4 s. Its programs run under their seat's init, `yuna-init`, which Yuna finds beside its
+`crates/yuna/tests/mcp.rs` runs one MCP server, `yuna mcp --seat-server`, as each seat's Yuna is,
+with the programs it starts, Alacritty among them, in about 4 s; `mcp_front.rs` runs `yuna mcp`
+whole, its seats' Yunas killed, stopped and stuck. Its programs run under their seat's init, `yuna-init`, which Yuna finds beside its
 own executable: `cargo test --workspace` builds it, `cargo test -p yuna` does not, so a test of
-`yuna` alone that starts programs, `mcp`, `applications` or `opium`, needs `cargo build -p
+`yuna` alone that starts programs, `mcp`, `mcp_front`, `applications` or `opium`, needs `cargo build -p
 yuna-process` first. Each story asks for its seats' namespaces, and runs on in tree mode where the
 kernel refuses them, saying so; with `YUNA_REQUIRE_NAMESPACES=1`, as CI sets it, a story that
 would skip namespace mode fails instead. A debug build's `YUNA_SEATS_IN_TREE_MODE=1` asks for

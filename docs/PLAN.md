@@ -22,10 +22,10 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)). `--gpu` draws on the primary GPU,
   `--gpu=NODE` on another (ADR-0201).
 - **M2.7c** and **M2.8a** to **M2.8c** done on 2026-12-24 (ADR-0202 to ADR-0208), **M2.8d** on
-  2026-12-25 (ADR-0210), **M2.8d2** to **M2.8f** and **M2.14** the same day (ADR-0211, 0217, 0219 to
-  0221, 0226). Waiting for the owner: M2.8b's frame on the laptop ([owner runs](owner-runs.md)); the
-  timed parity run; copying images drawn in while shown ([debt](debt.md#the-vulkan-renderer)).
-  Next: **M2.9**.
+  2026-12-25 (ADR-0210), **M2.8d2** to **M2.8f**, **M2.12a** and **M2.14** the same day (ADR-0211,
+  0217, 0219 to 0221, 0226, 0227). Waiting for the owner: M2.8b's frame on the laptop ([owner
+  runs](owner-runs.md)); the timed parity run; copying images drawn in while shown
+  ([debt](debt.md#the-vulkan-renderer)). Next: **M2.9**.
 - **A design session on Yuna's uses** was held on 2026-12-25, building nothing: its facts are in the
   [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories
   (ADR-0212); colour
@@ -130,9 +130,8 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   contract's cases, alone and with uwui's.
 - **M2.12 Seats and input**, designed on 2026-12-25 (ADR-0222 to ADR-0225): six milestones, after
   M2.14, on the owner's go; a and b may run together, the others follow.
-  - **M2.12a The front.** `yuna mcp`, a small process that starts a Yuna for each seat. *Done when*
-    a killed Yuna leaves the others, a killed front leaves no process, and ten agents' Yunas meet
-    their budgets.
+  - **M2.12a The front.** Done, but for its timed run, on the owner's go: `yuna mcp` starts a Yuna
+    for each seat (ADR-0227). *Done when* ten agents' Yunas meet their budgets.
   - **M2.12b The net.** WLCS's `main`, patched; today's behaviours as tests; the first fuzz target.
     *Done when* today's seat, on Smithay, passes them.
   - **M2.12c One seat per Yuna.** Several seats leave the core. *Done when* each test removed is
@@ -173,7 +172,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8f, M2.14, M2.18a to M2.18d done |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8f, M2.12a, M2.14, M2.18a to M2.18d done |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

@@ -314,7 +314,7 @@ fn a_seats_daemon_gets_the_kept_variables_and_no_session_bus() {
 }
 
 /// A log in a file of its own, in the test's temporary folder.
-fn log_in(name: &str) -> (ProgramLog, PathBuf) {
+fn log_in(name: &str, keeps: LogSize) -> (ProgramLog, PathBuf) {
     let path = std::env::temp_dir().join(format!("yuna-program-log-{name}-{}", std::process::id()));
     let file = OpenOptions::new()
         .read(true)
@@ -323,7 +323,7 @@ fn log_in(name: &str) -> (ProgramLog, PathBuf) {
         .truncate(true)
         .open(&path)
         .expect("a log file");
-    (ProgramLog::new(file), path)
+    (ProgramLog::new(file, keeps), path)
 }
 
 /// A text budget no read passes: the reads of the ring, whose text's cut by its cost in a reply
@@ -338,7 +338,7 @@ fn output(start: u64, end: u64) -> Vec<u8> {
 
 #[test]
 fn a_log_keeps_its_head_and_its_newest_bytes_by_offset() {
-    let (mut log, path) = log_in("ring");
+    let (mut log, path) = log_in("ring", LogSize::Whole);
     let size = LOG_HEAD + 3 * LOG_TAIL + 12_345;
     // Written in uneven pieces, so that pieces cross the head's end and the ring's.
     let mut written = 0;
@@ -372,7 +372,7 @@ fn a_log_keeps_its_head_and_its_newest_bytes_by_offset() {
 
 #[test]
 fn a_short_log_keeps_everything_and_reads_across_head_and_tail() {
-    let (mut log, path) = log_in("short");
+    let (mut log, path) = log_in("short", LogSize::Whole);
     let size = LOG_HEAD + 1_000;
     log.append(&vec![b'a'; size as usize]);
     let whole = log
@@ -384,6 +384,29 @@ fn a_short_log_keeps_everything_and_reads_across_head_and_tail() {
     assert!(!whole.ended);
     let newest = log.read(None, 2_000, UNCUT).expect("a read");
     assert_eq!((newest.from, newest.to), (size - 2_000, size));
+}
+
+/// A log made once the logs fill their share keeps 64 KiB of each end, and its file no more.
+#[test]
+fn a_small_log_keeps_64_kib_of_each_end() {
+    const KEPT: u64 = 64 << 10;
+    let (mut log, path) = log_in("small", LogSize::Small);
+    let size = 5 * KEPT + 321;
+    log.append(&output(0, KEPT - 7));
+    assert_eq!((log.kept(), log.may_take()), (KEPT - 7, 2 * KEPT));
+    log.append(&output(KEPT - 7, size));
+    let taken = fs::metadata(&path).expect("its file").len();
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        (taken, log.kept(), log.dropped()),
+        (2 * KEPT, 2 * KEPT, size - 2 * KEPT)
+    );
+    let text = |start, end| String::from_utf8_lossy(&output(start, end)).into_owned();
+    let head = log.read(Some(0), size, UNCUT).expect("a read");
+    assert_eq!((head.from, head.to, head.text), (0, KEPT, text(0, KEPT)));
+    let newest = log.read(None, KEPT, UNCUT).expect("a read");
+    assert_eq!((newest.from, newest.to), (size - KEPT, size));
+    assert_eq!(newest.text, text(size - KEPT, size));
 }
 
 /// What `text` takes in a reply's line as a string of a result's JSON, its quotes apart, as
@@ -476,7 +499,7 @@ fn a_logs_reads_stay_within_their_reply_and_read_on_from_to() {
         })
         .collect();
     for (name, bytes) in [("colours", colours), ("invalid", invalid)] {
-        let (mut log, path) = log_in(name);
+        let (mut log, path) = log_in(name, LogSize::Whole);
         log.append(&bytes);
         let mut from = 0;
         let mut reads = 0;
@@ -561,7 +584,7 @@ fn a_read_of_the_newest_bytes_keeps_their_end() {
     for (name, mut bytes) in [("newest-colours", colours), ("newest-wide", wide)] {
         bytes.extend_from_slice(b"error: X\n");
         let size = bytes.len() as u64;
-        let (mut log, path) = log_in(name);
+        let (mut log, path) = log_in(name, LogSize::Whole);
         log.append(&bytes);
         let read = log
             .read(None, MAX_LOG_READ, log_text_budget())

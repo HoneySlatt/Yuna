@@ -62,6 +62,15 @@
 //!   - Class: normal. Clock: none. On the manual clock the loop waits for each frame in its place,
 //!     and gives it those alone that passed the wait's bound.
 //!
+//! - **[`Task::Sweep`]**, `yuna-sweep`, in `yuna mcp`'s front (`mcp/front/`), which has no state
+//!   thread: its process's first thread runs it.
+//!   - Owner: the front.
+//!   - Inbox: none; it removes the folders that killed Yunas left, once, and ends. One at a time.
+//!   - Stop: joined when the front ends, within its bound; past it, detached: what is left is
+//!     swept by the next `yuna mcp`.
+//!   - Failure: contained; the folders stay.
+//!   - Class: normal. Clock: none.
+//!
 //! Every task runs at the normal scheduling class: an agent's Yuna is never lowered for a game
 //! ([ADR-0082](../../../docs/adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
 //! item 24). At a session pause and at a GPU loss, the stop order is none until Stage 2b brings
@@ -100,6 +109,8 @@ pub(crate) enum Task {
     Encoder,
     /// What waits for the GPU to end each frame, with the Vulkan renderer.
     GpuWatch,
+    /// The sweep of the folders that killed Yunas left, in `yuna mcp`'s front.
+    Sweep,
 }
 
 impl Task {
@@ -111,6 +122,7 @@ impl Task {
             Task::X11Manager(seat) => format!("yuna-x11-{}", seat.0),
             Task::Encoder => "yuna-capture".to_owned(),
             Task::GpuWatch => "yuna-gpu".to_owned(),
+            Task::Sweep => "yuna-sweep".to_owned(),
         };
         // Every name is ASCII, so any byte is a character's boundary.
         name.truncate(MAX_THREAD_NAME);
@@ -129,6 +141,9 @@ impl Task {
             // It looks whether it is asked to stop ten times a second while the GPU draws, and at
             // once otherwise.
             Task::GpuWatch => Duration::from_secs(1),
+            // Seconds on a loaded disk; the seats' homes may hold anything. Only the front's exit
+            // waits, its client answered and its Yunas ended.
+            Task::Sweep => Duration::from_secs(5),
         }
     }
 }
@@ -220,6 +235,7 @@ mod tests {
         for task in [
             Task::Encoder,
             Task::GpuWatch,
+            Task::Sweep,
             Task::X11Manager(SeatId(u64::MAX)),
         ] {
             let name = task.thread_name();

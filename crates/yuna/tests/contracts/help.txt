@@ -11,12 +11,13 @@ Usage: yuna --headless [--agent-seat [--floating]] [--gpu[=NODE]] [--renderer=NA
 Without an argument, Yuna would start the desktop session, which does not exist yet.
 
 Commands:
-  mcp                An MCP server on standard input and output: a headless Yuna of its own,
-                     whose tools create seats, each with its own outputs, Wayland socket,
-                     X display, pointer and keyboard, start programs on them, list
-                     windows, give input, and read the clock. Logs to standard error;
-                     stops when its input closes, or on SIGTERM or SIGINT, and ends its
-                     programs then.
+  mcp                An MCP server on standard input and output, whose tools create seats,
+                     start programs on them, list windows, give input, and read the clock.
+                     Each seat is a headless Yuna of its own, a process started with it,
+                     with its own outputs, Wayland socket, X display, pointer, keyboard and
+                     clock; one that ends leaves the others. Logs to standard error; stops
+                     when its input closes, or on SIGTERM or SIGINT, and ends its seats and
+                     their programs then.
   msg                Ask a running Yuna through its IPC socket, and print its answer: text,
                      a line for each output, workspace, window or message, or with --json the
                      reply's JSON as it came. VERB is one of:
@@ -107,5 +108,5 @@ Exit status:
   2                  A usage error: an argument, or an output's mode, Yuna does not take;
                      with msg, also no socket to ask, a connection that failed or that Yuna
                      closed before wait-window found its window, or a reply it cannot read.
-  101                Yuna's state panicked, a bug: it stopped at once, with mcp after ending
-                     its programs.
+  101                Yuna's state panicked, a bug: it stopped at once. With mcp, a seat's Yuna
+                     that panics ends its programs and itself alone: its calls say why.

@@ -93,7 +93,7 @@ pub struct RpcError {
 }
 
 impl RpcError {
-    fn new(code: i64, message: impl Into<String>) -> RpcError {
+    pub(super) fn new(code: i64, message: impl Into<String>) -> RpcError {
         RpcError {
             code,
             message: message.into(),
@@ -186,6 +186,12 @@ pub struct Session {
 }
 
 impl Session {
+    /// The state of a seat's Yuna behind the front, which alone answers `initialize` and routes
+    /// each request before it sends it on: one that names no revision was routed as 2025-11-25's.
+    pub fn behind_front() -> Session {
+        Session { legacy: true }
+    }
+
     /// The revision `method` is served under and what it asks, or the error to answer it
     /// with. See the module's documentation.
     pub fn route(
@@ -328,6 +334,41 @@ pub fn client_identity(method: &str, params: &Map<String, Value>) -> Option<Clie
     })
 }
 
+/// Logs a connection's client once.
+#[derive(Debug, Default)]
+pub struct ClientLog {
+    logged: bool,
+}
+
+impl ClientLog {
+    /// Logs nothing: a seat's Yuna, whose front has logged the client.
+    pub fn silent() -> ClientLog {
+        ClientLog { logged: true }
+    }
+
+    /// Logs the client's identity, its name and version, and the revision its request names,
+    /// the first time a request carries one with a name: `initialize`'s `clientInfo`, or
+    /// 2026-07-28's `_meta`. An identity without one names no client, and is not logged. Never
+    /// again for the connection: one line, whatever the client sends. Each text is cut
+    /// ([`client_identity`]) and logged escaped, so that a client's text cannot forge a line of
+    /// Yuna's log.
+    pub fn note(&mut self, method: &str, params: &Map<String, Value>) {
+        if self.logged {
+            return;
+        }
+        let Some(client) = client_identity(method, params) else {
+            return;
+        };
+        self.logged = true;
+        tracing::info!(
+            name = ?client.name,
+            version = ?client.version,
+            revision = ?client.revision,
+            "the MCP client"
+        );
+    }
+}
+
 /// The cancelled request's id, from `notifications/cancelled`'s parameters; none when they name
 /// no valid id, which is ignored, as MCP asks.
 pub fn cancelled_request(params: &Map<String, Value>) -> Option<&Value> {
@@ -370,8 +411,9 @@ pub fn result(revision: Revision, mut result: Map<String, Value>) -> Value {
 
 /// What the server tells a model about itself.
 const INSTRUCTIONS: &str = "Yuna is a Wayland compositor of your own, without a screen. \
-    `spawn` starts a program in it; its windows open on Yuna's virtual outputs (`outputs`) and \
-    `windows` lists them, waiting for one if asked. Started with --manual-clock, Yuna's time \
+    Begin with `seat create`: each seat is a Yuna apart, and the other calls take its handle. \
+    `spawn` starts a program on it; its windows open on the seat's virtual outputs (`outputs`) and \
+    `windows` lists them, waiting for one if asked. Started with --manual-clock, a seat's time \
     moves only through `clock`.";
 
 /// `server/discover`'s result.

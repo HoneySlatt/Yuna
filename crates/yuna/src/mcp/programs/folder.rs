@@ -8,13 +8,14 @@
 //! name keeps; then its [`LOCK_FILE`] is made inside, locked too ([`FolderLocks`]). The kernel
 //! releases both at any end of the process, SIGKILL included, and in any PID namespace.
 //!
-//! **Its sweep.** When a `yuna mcp` starts, it removes each of its kind's folders, and each folder
-//! still being made, whose locks it can take, with them held, so that no other sweep or Yuna takes
-//! it meanwhile: the folders a Yuna killed by SIGKILL left, a folder whose making a crash cut, or
-//! one a program made again at a name Yuna's had. A folder whose own lock is held is a living
-//! Yuna's; one whose lock file's lock is held, a Yuna's older than the folder's lock. A folder is
-//! never removed by its pid alone, a link is never followed, and a folder another user owns, in a
-//! `/tmp` every user shares, is left.
+//! **Its sweep.** `yuna mcp`'s front, at its start and after one of its seats' Yunas was killed
+//! (`front/`), and a server run alone, at its start, removes each of its kind's folders, and each
+//! folder still being made, whose locks it can take, with them held, so that no other sweep or Yuna
+//! takes it meanwhile: the folders a Yuna killed by SIGKILL left, a folder whose making a crash
+//! cut, or one a program made again at a name Yuna's had. A folder whose own lock is held is a
+//! living Yuna's; one whose lock file's lock is held, a Yuna's older than the folder's lock. A
+//! folder is never removed by its pid alone, a link is never followed, and a folder another user
+//! owns, in a `/tmp` every user shares, is left.
 //!
 //! In such a shared `/tmp`, another user may take a name Yuna would take, which Yuna cannot
 //! remove: a name that holds Yuna's pid alone can be foreseen, so that the name a folder is made

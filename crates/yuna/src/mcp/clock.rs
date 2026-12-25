@@ -10,11 +10,16 @@ use crate::ClockMode;
 
 impl Server {
     pub(super) fn clock(&mut self, arguments: Map<String, Value>) -> ToolResult {
-        let call = match tools::arguments(arguments) {
+        let call: ClockCall = match tools::arguments(arguments) {
             Ok(call) => call,
             Err(reason) => return ToolResult::failed(reason),
         };
-        if let ClockCall::Advance { by_ns, by_ms } = call {
+        if let Some(seat) = call.seat()
+            && let Err(failed) = self.agent_seat(seat)
+        {
+            return failed;
+        }
+        if let ClockCall::Advance { by_ns, by_ms, .. } = call {
             if self.compositor.clock_mode() != ClockMode::Manual {
                 return ToolResult::failed(
                     "the clock is real time, which moves by itself: start `yuna mcp \

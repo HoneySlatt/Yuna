@@ -1,18 +1,26 @@
-//! Yuna's MCP server: what `yuna mcp` runs, a headless compositor of one MCP client's own, which
-//! speaks MCP on the client's pipes ([ADR-0033](../../../../docs/adr/0033-the-mcp-server.md)).
+//! Yuna's MCP server ([ADR-0120](../../../../docs/adr/0120-the-mcp-server-a-private-yuna-on-stdio.md)),
+//! in two parts
+//! ([ADR-0222](../../../../docs/adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)):
 //!
-//! Everything runs in the compositor's event loop, on its thread: the client's input and output,
-//! the programs' output and exits, the calls that wait. Their sources only note what came; after
-//! each round, [`Server::dispatch`] reads the requests, answers them, and writes the replies. A
-//! call that waits is answered from a later round, or when its time is up, on the real clock
-//! whatever the compositor's: [`tools::MAX_WAIT`] at most, under the time a client gives a call.
-//! `notifications/cancelled` drops a waiting call unanswered.
+//! - `front/`, what `yuna mcp` runs: a small process without a compositor, which speaks with the
+//!   agent's client, starts a Yuna for each seat, and passes it that seat's calls;
+//! - the rest, what each of those Yunas runs: [`Server`], a headless compositor that reads and
+//!   answers MCP's lines on the socket the front gave it. The tests of one server and the parity
+//!   script run it alone, by `yuna mcp --seat-server`, on their own pipes: it then serves several
+//!   seats, and MCP's whole protocol, itself.
+//!
+//! What follows is of [`Server`]. Everything runs in the compositor's event loop, on its thread:
+//! the client's input and output, the programs' output and exits, the calls that wait. Their
+//! sources only note what came; after each round, [`Server::dispatch`] reads the requests, answers
+//! them, and writes the replies. A call that waits is answered from a later round, or when its time
+//! is up, on the real clock whatever the compositor's: [`tools::MAX_WAIT`] at most, under the time
+//! a client gives a call. `notifications/cancelled` drops a waiting call unanswered.
 //!
 //! Everything an agent does is on a seat of its own, which `seat create` makes
 //! ([ADR-0078](../../../../docs/adr/0078-agents-seats-in-one-yuna-frozen-until-stage-2s-core.md),
-//! [ADR-0095](../../../../docs/adr/0095-an-agents-seat-through-mcp-its-tools-input-keyboard-layouts-and-closing.md)): every tool but
-//! `clock` names it, `rest` when it is to name only that seat's, and an id of another seat's
-//! output, window or program is unknown there.
+//! [ADR-0095](../../../../docs/adr/0095-an-agents-seat-through-mcp-its-tools-input-keyboard-layouts-and-closing.md)):
+//! every tool names it, `clock` and `rest` unless one seat alone is live, and an id of another
+//! seat's output, window or program is unknown there.
 //!
 //! Bounds ([ADR-0179](../../../../docs/adr/0179-replies-bounded-in-bytes-reserved-at-a-calls-start.md)):
 //!
@@ -75,6 +83,7 @@ mod clipboard;
 mod clock;
 mod events;
 mod frames;
+mod front;
 mod image;
 mod input;
 mod outputs;
@@ -95,6 +104,7 @@ use std::time::{Duration, Instant};
 use calloop::channel::{self, SyncSender};
 use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction, RegistrationToken};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::OFlags;
 use serde_json::{Value, json};
 use yuna_types::SeatId;
@@ -112,7 +122,7 @@ use clipboard::ClipboardRead;
 use events::EventLog;
 use image::Encoded;
 use programs::Programs;
-use protocol::{Call, Message, Revision, RpcError, Session};
+use protocol::{Call, ClientLog, Message, Revision, RpcError, Session};
 use seats::SeatClosing;
 use spawn::SpawnWait;
 use tools::ToolResult;
@@ -124,13 +134,14 @@ pub use accessibility::{
 };
 pub use captures::{MAX_ENCODERS, RECENT_CAPTURES};
 pub use events::{MAX_EVENTS, MAX_EVENTS_PER_REPLY};
+pub use front::{IDS_APART, MAX_SEATS, run_front};
 pub use image::{MAX_IMAGE_BYTES, MAX_IMAGE_SIDE};
 #[cfg(debug_assertions)]
 pub use programs::SEATS_IN_TREE_MODE;
 pub use programs::{
     ACCESSIBILITY_VARIABLES, BUS_VARIABLE, END_GRACE, HOMES_LINK, KILL_WAIT, LOCK_FILE, LOG_HEAD,
-    LOG_TAIL, MAX_KEPT, MAX_RUNNING, NO_ACCESSIBILITY_VARIABLES, PACE_PERIOD, SEAT_VARIABLE,
-    end_after_panic,
+    LOG_TAIL, LOGS_SHARE, MAX_KEPT, MAX_RUNNING, NO_ACCESSIBILITY_VARIABLES, PACE_PERIOD,
+    SEAT_VARIABLE, end_after_panic, sweep_folders,
 };
 pub use protocol::{LEGACY_REVISION, MODERN_REVISION};
 pub use tools::{
@@ -166,6 +177,30 @@ const READ_SIZE: usize = 64 * 1024;
 
 /// How long Yuna, stopping, still tries to write the replies the client has not read.
 const LAST_WRITE_WAIT: Duration = Duration::from_secs(1);
+
+/// The most bytes of the cause that a Yuna that cannot go on gives the front that started it: 4
+/// KiB, which a pipe takes whole or not at all (`PIPE_BUF`), and an empty one always.
+pub const MAX_WHY: usize = 4 << 10;
+
+/// Writes the replies the client has not read, for [`LAST_WRITE_WAIT`] at most: the last thing a
+/// server that stops writes.
+fn write_last(replies: &mut OutputQueue, output: &OwnedFd) {
+    let until = Instant::now() + LAST_WRITE_WAIT;
+    while !replies.is_empty() && replies.write_to(output).is_ok() && !replies.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let mut fds = [PollFd::new(output, PollFlags::OUT)];
+        let timeout = Timespec {
+            tv_sec: left.as_secs() as i64,
+            tv_nsec: i64::from(left.subsec_nanos()),
+        };
+        if !matches!(poll(&mut fds, Some(&timeout)), Ok(1..)) {
+            break;
+        }
+    }
+}
 
 /// What the event loop's sources noted during a round, read after it.
 #[derive(Debug, Default)]
@@ -258,8 +293,7 @@ pub struct Server {
     spawn_waits: Vec<SpawnWait>,
     /// Why the server stops, once it does.
     stopping: Option<Stop>,
-    /// Whether the client's identity was logged: once a connection.
-    client_identified: bool,
+    client_log: ClientLog,
     /// The tool whose calls panic, from [`PANIC_ON_TOOL`].
     #[cfg(debug_assertions)]
     panic_on_tool: Option<String>,
@@ -277,6 +311,21 @@ pub enum Stop {
     Signal,
     /// The client broke the connection: a line too long, its input or output failing.
     Broken(String),
+}
+
+/// `XDG_RUNTIME_DIR`, where the seats' sockets and the programs' logs go; an error when it is not
+/// set, or not an absolute path.
+pub fn runtime_folder() -> Result<PathBuf, Error> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .ok_or_else(|| {
+            Error::Socket(
+                "XDG_RUNTIME_DIR is not set, or not an absolute path; the seats' sockets and the \
+                 programs' logs go there"
+                    .to_owned(),
+            )
+        })
 }
 
 /// Whether epoll refused a descriptor because it cannot be watched: a regular file, or a device
@@ -352,18 +401,8 @@ impl Server {
                     events.children_ended = true
                 })?
                 .ok_or_else(|| Error::EventLoop("SIGCHLD's pipe cannot be watched".to_owned()))?;
-                let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
-                    .map(PathBuf::from)
-                    .filter(|folder| folder.is_absolute())
-                    .ok_or_else(|| {
-                        Error::Socket(
-                            "XDG_RUNTIME_DIR is not set, or not an absolute path; the seats' \
-                             sockets and the programs' logs go there"
-                                .to_owned(),
-                        )
-                    })?;
-                let programs =
-                    Programs::new(&runtime_dir).map_err(|e| failed("programs' folder", &e))?;
+                let programs = Programs::new(&runtime_folder()?)
+                    .map_err(|e| failed("programs' folder", &e))?;
                 Some((programs, children))
             }
         };
@@ -421,7 +460,7 @@ impl Server {
             accessibility: Accessibility::new(handle.clone()),
             spawn_waits: Vec::new(),
             stopping: None,
-            client_identified: false,
+            client_log: ClientLog::default(),
             #[cfg(debug_assertions)]
             panic_on_tool: std::env::var(PANIC_ON_TOOL).ok(),
             #[cfg(debug_assertions)]
@@ -437,6 +476,23 @@ impl Server {
     /// out.
     pub fn set_seat_output(&mut self, mode: OutputMode) {
         self.compositor.set_default_output(mode);
+    }
+
+    /// Has it serve seat `seat` alone, behind the front that started this Yuna
+    /// ([ADR-0222](../../../../docs/adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)):
+    /// its first seat takes that handle; its outputs, windows, programs and captures are counted
+    /// from the seat's own start, so that an id given with another seat is refused; and the front
+    /// has chosen each request's revision, and logged the client. Before any call is answered.
+    pub fn serve_front(&mut self, seat: SeatId) -> Result<(), Error> {
+        let first = front::first_id(seat);
+        self.compositor.start_ids_at(seat, first)?;
+        if let Some((programs, _)) = &mut self.programs {
+            programs.start_ids_at(first);
+        }
+        self.next_capture = first;
+        self.session = Session::behind_front();
+        self.client_log = ClientLog::silent();
+        Ok(())
     }
 
     /// The compositor it serves.
@@ -603,7 +659,10 @@ impl Server {
             if self.stopping.is_some() {
                 break Ok(());
             }
-            if let Err(error) = self.dispatch(None) {
+            // Lines read and not answered, for want of room, are answered once the client read
+            // enough, which nothing tells when its replies go to a file.
+            let timeout = (self.has_room() && !self.lines.is_empty()).then_some(Duration::ZERO);
+            if let Err(error) = self.dispatch(timeout) {
                 self.stop(Stop::Broken(format!("the compositor failed: {error}")));
                 break Err(error);
             }
@@ -635,24 +694,7 @@ impl Server {
         for line in std::mem::take(&mut self.held) {
             self.queue.push_line(&line);
         }
-        let until = Instant::now() + LAST_WRITE_WAIT;
-        while !self.queue.is_empty() && self.queue.write_to(&self.output).is_ok() {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            let mut fds = [rustix::event::PollFd::new(
-                &self.output,
-                rustix::event::PollFlags::OUT,
-            )];
-            let timeout = rustix::event::Timespec {
-                tv_sec: left.as_secs() as i64,
-                tv_nsec: i64::from(left.subsec_nanos()),
-            };
-            if !matches!(rustix::event::poll(&mut fds, Some(&timeout)), Ok(1..)) {
-                break;
-            }
-        }
+        write_last(&mut self.queue, &self.output);
         let _ = rustix::fs::fcntl_setfl(&self.output, self.output_flags);
         // The buses' daemons end among every process under Yuna.
         self.accessibility.stop();
@@ -753,14 +795,14 @@ impl Server {
     /// [`Server::queue_reply`]. Past [`MAX_REPLY`], it is replaced by a failure that says so
     /// ([`ToolResult::into_line`]).
     fn queue_tool_reply(&mut self, id: Value, revision: Revision, result: ToolResult) {
-        self.queue.push_line(&result.into_line(id, revision));
+        self.queue.push_line(result.into_line(id, revision));
     }
 
     /// Queues `reply`, a reply that is not a tool's result: an error, the discovery, the list of
     /// tools, a ping's answer. Past [`MAX_REPLY`], it is replaced by an error that says so
     /// ([`tools::bounded_line`]).
     fn queue_reply(&mut self, reply: Value) {
-        self.queue.push_line(&tools::bounded_line(reply));
+        self.queue.push_line(tools::bounded_line(reply));
     }
 
     fn answer_line(&mut self, line: &[u8]) {
@@ -776,7 +818,7 @@ impl Server {
                 }
             }
             Ok(Message::Request { id, method, params }) => {
-                self.identify_client(&method, &params);
+                self.client_log.note(&method, &params);
                 match self.session.route(&method, &params) {
                     Ok((revision, call)) => self.answer(id, revision, call),
                     Err(error) => self.queue_reply(protocol::error_response(id, &error)),
@@ -856,28 +898,6 @@ impl Server {
             }
         };
         self.queue_reply(protocol::response(id, result));
-    }
-
-    /// Logs the client's identity, its name and version, and the revision its request names,
-    /// the first time a request carries one with a name: `initialize`'s `clientInfo`, or
-    /// 2026-07-28's `_meta`. An identity without one names no client, and is not logged. Never
-    /// again for the connection: one line, whatever the client sends. Each text is cut
-    /// ([`protocol::client_identity`]) and logged escaped, so that a client's text cannot forge a
-    /// line of Yuna's log.
-    fn identify_client(&mut self, method: &str, params: &serde_json::Map<String, Value>) {
-        if self.client_identified {
-            return;
-        }
-        let Some(client) = protocol::client_identity(method, params) else {
-            return;
-        };
-        self.client_identified = true;
-        tracing::info!(
-            name = ?client.name,
-            version = ?client.version,
-            revision = ?client.revision,
-            "the MCP client"
-        );
     }
 
     /// Panics when [`PANIC_ON_TOOL`] names `tool`: the state thread's panic that the tests of

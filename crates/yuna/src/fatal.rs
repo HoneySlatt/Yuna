@@ -7,7 +7,10 @@
 //! first. On any other thread a panic then unwinds that thread alone: an encoder's fails its
 //! capture, an X11 window manager's ends its Xwayland. On the state thread, `yuna mcp` first ends
 //! every process under it and removes its seats' homes and its folder
-//! ([`yuna::mcp::end_after_panic`]), at most `END_GRACE` + `KILL_WAIT`; then Yuna exits with
+//! ([`yuna::mcp::end_after_panic`]), at most `END_GRACE` + `KILL_WAIT`, once it has told the front
+//! that started it the panic's message, when one did
+//! ([ADR-0222](../../../docs/adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md));
+//! then Yuna exits with
 //! [`PANIC_STATUS`]. `yuna --headless` starts no program and has no such folder: it exits at
 //! once. Both first remove their X displays' files in `/tmp`
 //! ([`yuna::remove_displays_after_panic`]), which no drop removes then. The hook touches neither
@@ -26,10 +29,13 @@
 
 use std::cell::Cell;
 use std::ffi::c_int;
+use std::fs::File;
 use std::io::{self, Write};
 use std::panic;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+
+use yuna::mcp::MAX_WHY;
 
 /// The status Yuna exits with after a panic of its state: 101, the status the standard library
 /// gives a panic that leaves `main`, so that a test or a keeper reads a panic as before.
@@ -53,6 +59,14 @@ unsafe extern "C" {
 #[derive(Debug, Default)]
 pub struct OnPanic {
     programs_folder: Arc<OnceLock<PathBuf>>,
+    /// The pipe of the front that started this Yuna, when one did (ADR-0222).
+    front: Arc<OnceLock<File>>,
+}
+
+/// Writes `why`, cut to [`MAX_WHY`], to the front's pipe. If that fails, the front is gone, and
+/// this Yuna ends with it.
+fn tell_front(mut pipe: &File, why: &str) {
+    let _ = pipe.write_all(&why.as_bytes()[..why.floor_char_boundary(MAX_WHY)]);
 }
 
 impl OnPanic {
@@ -60,6 +74,19 @@ impl OnPanic {
     /// `folder`, `yuna mcp`'s folder of sockets and logs. Set once; a second folder is ignored.
     pub fn end_programs_of(&self, folder: PathBuf) {
         let _ = self.programs_folder.set(folder);
+    }
+
+    /// From now on, a panic of the state thread is told to `pipe`, the front's, before anything
+    /// ends: its calls in flight fail at once with the panic's message. Set once.
+    pub fn say_why_to(&self, pipe: File) {
+        let _ = self.front.set(pipe);
+    }
+
+    /// Tells the front `why` this Yuna could not start, when a front started it.
+    pub fn say_why(&self, why: &str) {
+        if let Some(pipe) = self.front.get() {
+            tell_front(pipe, why);
+        }
     }
 }
 
@@ -69,10 +96,20 @@ pub fn install() -> OnPanic {
     STATE_THREAD.with(|state| state.set(true));
     let on_panic = OnPanic::default();
     let programs_folder = on_panic.programs_folder.clone();
+    let front = on_panic.front.clone();
     let standard_hook = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         standard_hook(info);
         if STATE_THREAD.try_with(Cell::get).unwrap_or(false) {
+            if let Some(pipe) = front.get() {
+                let message = info.payload_as_str().unwrap_or("no message");
+                match info.location() {
+                    Some(location) => {
+                        tell_front(pipe, &format!("it panicked at {location}: {message}"));
+                    }
+                    None => tell_front(pipe, &format!("it panicked: {message}")),
+                }
+            }
             stop(programs_folder.get());
         }
     }));
