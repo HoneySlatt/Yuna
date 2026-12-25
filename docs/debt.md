@@ -1351,6 +1351,13 @@ and Yuna drawing with it
 - A snapshot would freeze the name of a surface's shared memory, whose pixels go on changing under it
   (ADR-0208): the feed must then name the surface's content afresh. Nothing takes snapshots yet. Paid
   at Stage 6, with the effects.
+- A subsurface shows the parent it hides while a window fades, and two surfaces rounded at one corner
+  let the wallpaper through: the scene multiplies each one's opacity instead of joining the window's
+  picture (`crates/yuna-scene/src/latch.rs`), as GLES does. Paid at M2.8f
+  ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md)).
+- A window drawn below a quarter of its size averages the middle 4 texels of each pixel's footprint
+  on an axis and skips the others: thin lines may vanish. Paid at Stage 6 (effects and polish), whose
+  overview is the first to draw windows that small.
 - WLCS runs with GLES alone. Paid at M2.9 (Vulkan the default).
 - No test sees a wait missing between two frames that use one image, or before one is read back, nor
   memory freed a frame early: the validation layer says nothing, and lavapipe draws right. Nor does
