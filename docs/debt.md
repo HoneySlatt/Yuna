@@ -963,9 +963,10 @@ Yuna's code were not traced.
   pointer's grab is the menu's, and keeps the serial it opened with. Taking the pointer from that
   grab would leave the menu open with nothing to close it. Paid at Stage 2a, M2.12e (the seat
   wired), where Yuna's own grabs both start from the serials the seat sent.
-- A drag refused is logged, and its source told nothing: a program may wait for its end. ADR-0219
-  has a refused copy told `cancelled`; whether a drag is too is a change of behaviour that a test
-  holds (`selection.rs`), left to the owner. To settle with M2.12e's grabs.
+- A drag refused is logged, and its source told nothing: a program may wait for its end. The owner
+  chose on 2026-12-25 that it be told `cancelled`, as a refused copy is (ADR-0219); a test holds
+  today's silence (`selection.rs`) and changes with it. Paid at Stage 2a, M2.12e (the seat wired),
+  with Yuna's own grabs.
 - `finish` on an offer of a selection is ignored, where `wl_data_offer` makes it an error; a source's
   `target` may name a type it never offered, as its target said it. No toolkit is known to do
   either. Kept.
