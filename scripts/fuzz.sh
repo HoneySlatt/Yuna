@@ -20,9 +20,19 @@ for target in $targets; do
     printf '\n==> %s, %s s\n' "$target" "$seconds"
     found="fuzz/target/corpus/$target"
     mkdir -p "$found"
+    sanitizer=""
+    case "$target" in
+    # An input is 48 steps of 3 bytes on a whole Yuna, which starts in about a tenth of a second:
+    # four at once. Mesa keeps memory of its own for as long as its process runs, which the leak
+    # detector would take for Yuna's.
+    input)
+        limits=(-max_len=144 -timeout=20 -rss_limit_mb=2048 -fork=4)
+        sanitizer="detect_leaks=0"
+        ;;
     # 8 KiB: longer than any message Yuna reads of a toolkit but a long list, which says nothing
     # more. 2 s and 1 GiB: a message takes microseconds, and its size bounds its memory.
-    cargo fuzz run "$target" "$found" "fuzz/seeds/$target" -- \
-        -max_total_time="$seconds" -max_len=8192 -timeout=2 -rss_limit_mb=1024 \
-        -print_final_stats=1
+    *) limits=(-max_len=8192 -timeout=2 -rss_limit_mb=1024) ;;
+    esac
+    ASAN_OPTIONS="$sanitizer" cargo fuzz run "$target" "$found" "fuzz/seeds/$target" -- \
+        -max_total_time="$seconds" -print_final_stats=1 "${limits[@]}"
 done

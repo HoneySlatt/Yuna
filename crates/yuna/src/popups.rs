@@ -611,7 +611,9 @@ fn check_seat_grab_and_keyboard(
             seat.id.0
         ));
     }
+    // A surface gone has no client left to say its seat: the check above holds it.
     if let Some(focus) = &focus
+        && focus.is_alive()
         && seat_of_surface(focus) != seat.id
     {
         return Err(format!(

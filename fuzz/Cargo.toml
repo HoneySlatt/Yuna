@@ -21,6 +21,15 @@ cargo-fuzz = true
 # LLVM's libFuzzer, which `cargo fuzz` drives. It brings `arbitrary` and `jobserver`.
 libfuzzer-sys = "0.4.13"
 yuna = { path = "../crates/yuna" }
+# What the tests' clients name, in Yuna's versions and features: the target `input` drives Yuna
+# with those clients.
+rustix = { version = "1.1.6", features = ["use-libc-auxv"] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+xkbcommon = "0.9.0"
+yuna-types = { path = "../crates/yuna-types" }
 
 [workspace]
 
@@ -34,6 +43,13 @@ bench = false
 [[bin]]
 name = "dbus_stream"
 path = "targets/dbus_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "input"
+path = "targets/input.rs"
 test = false
 doc = false
 bench = false

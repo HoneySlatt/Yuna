@@ -1409,9 +1409,11 @@ To add a test:
   reads (`scripts/test_workflows.py` checks their filters), Opium built from its Nix package at a
   pinned revision, uncached ([ADR-0122](adr/0122-real-applications-in-ci-and-rest-checked-on-the-program.md)).
 - [`fuzz/`](../fuzz/Cargo.toml): the fuzz targets, a project of its own outside the workspace, so
-  that nothing it brings enters Yuna. Each target calls a function of the module it fuzzes, compiled
-  for it and for the tests, which run its seeds (`crates/yuna/src/dbus/fuzzing.rs`).
-  `scripts/fuzz.sh` runs them in the `fuzz` shell, on a pinned nightly toolchain, and `fuzz.yml`
+  that nothing it brings enters Yuna. Each target calls one function, which the tests run too, on
+  the target's seeds. The D-Bus ones are in the module they fuzz (`crates/yuna/src/dbus/fuzzing.rs`).
+  The input's reads steps of a pointer, a keyboard, virtual devices and two programs, runs them on a
+  whole headless Yuna with the tests' own clients, and checks what each program was told
+  (`crates/yuna/tests/headless/input_fuzzing.rs`). `scripts/fuzz.sh` runs them in the `fuzz` shell, on a pinned nightly toolchain, and `fuzz.yml`
   weekly.
 - `deny.toml`: the dependency policy. `clippy.toml`: the rule that every event source goes
   through the rest auditor, and the refusal of `thread_local!`. `crates/map.toml`: the crate map.

@@ -35,6 +35,7 @@ mod event_stream;
 mod flights;
 mod input_bounds;
 mod input_client;
+mod input_fuzzing;
 mod input_net;
 mod keyboard_layouts;
 mod late_drawing;
