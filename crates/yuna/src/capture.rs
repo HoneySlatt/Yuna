@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use smithay::utils::{Physical, Rectangle};
-use yuna_types::{OutputId, Rect, SeatId, WindowId};
+use yuna_types::{FrameId, OutputId, Rect, SeatId, WindowId};
 
 use crate::Error;
 use crate::clock::Deadline;
@@ -393,6 +393,8 @@ pub(crate) struct PendingCapture {
     pub output: Option<OutputId>,
     /// Whether it waits for a refresh that draws something, rather than the next refresh.
     pub new_content: bool,
+    /// The frame it is a copy of, once that one is known, until it is drawn.
+    pub frame: Option<FrameId>,
     pub destination: Destination,
 }
 
@@ -487,6 +489,7 @@ impl State {
             None => self.pending_captures.push(PendingCapture {
                 output: None,
                 new_content: false,
+                frame: None,
                 destination,
             }),
         }
@@ -506,7 +509,7 @@ impl State {
     }
 
     /// Queues a capture of `output` for its next refresh, or the next that draws something when
-    /// `new_content`. A capture of the newest frame arms that refresh when none is armed: due at
+    /// `new_content`; or for its frame in flight, if nothing newer waits to be drawn. A capture of the newest frame arms that refresh when none is armed: due at
     /// once on an idle output, and drawing nothing new, so that a client asking frames again and
     /// again costs one copy a refresh at most. An agent's, one at a time for each seat, is
     /// copied at once instead, unless the output lost its frame to a drawing that failed: a
@@ -526,7 +529,21 @@ impl State {
             );
             return;
         };
-        let armed = self.clock.is_armed(Deadline::Refresh(output));
+        let armed = self.clock.is_armed(Deadline::Refresh(output))
+            || self.outputs[index].refresh_wanted.is_some();
+        // New to whoever asks: it was not drawn when the last capture was copied.
+        let flight = self.outputs[index].flight.as_ref();
+        if let Some(frame) = flight.and_then(|flight| flight.frame_to_show())
+            && (new_content || !armed)
+        {
+            self.pending_captures.push(PendingCapture {
+                output: Some(output),
+                new_content,
+                frame: Some(frame),
+                destination,
+            });
+            return;
+        }
         match destination {
             Destination::Agent { .. }
                 if !new_content && !armed && self.outputs[index].target.holds_a_frame() =>
@@ -541,21 +558,20 @@ impl State {
                 self.pending_captures.push(PendingCapture {
                     output: Some(output),
                     new_content,
+                    frame: None,
                     destination,
                 });
             }
         }
     }
 
-    /// At output `id`'s refresh, presented at refresh `presented`, after its arrangement: copies the
-    /// captures that waited for it, those that wait for new content only if it `drew`. A
-    /// window's capture that waited for the arrangement takes its window's output now, or fails
-    /// if the window is hidden.
-    pub(crate) fn copy_captures(&mut self, id: OutputId, drew: bool, presented: RefreshAt) {
+    /// At output `id`'s refresh, after its arrangement: the captures that waited for it are of its
+    /// frame `frame`, those that wait for new content only if it `drew`. A window's capture that
+    /// waited for the arrangement takes its window's output now, or fails if the window is hidden.
+    pub(crate) fn claim_captures(&mut self, id: OutputId, drew: bool, frame: FrameId) {
         if self.pending_captures.is_empty() {
             return;
         }
-        let mut due = Vec::new();
         let mut waiting = Vec::new();
         for mut pending in std::mem::take(&mut self.pending_captures) {
             if pending.output.is_none()
@@ -584,13 +600,26 @@ impl State {
                 }
             }
             if pending.output == Some(id) && (drew || !pending.new_content) {
-                due.push(pending.destination);
-            } else {
-                waiting.push(pending);
+                pending.frame = Some(frame);
             }
+            waiting.push(pending);
         }
         self.pending_captures = waiting;
+    }
+
+    /// Copies the captures of output `id`'s frame `frame`, which its image holds, presented at
+    /// refresh `presented`.
+    pub(crate) fn copy_captures(&mut self, id: OutputId, frame: FrameId, presented: RefreshAt) {
+        if self.pending_captures.is_empty() {
+            return;
+        }
+        let (due, waiting): (Vec<PendingCapture>, Vec<PendingCapture>) =
+            std::mem::take(&mut self.pending_captures)
+                .into_iter()
+                .partition(|pending| pending.frame == Some(frame));
+        self.pending_captures = waiting;
         if let Some(index) = self.output_index(id) {
+            let due = due.into_iter().map(|pending| pending.destination).collect();
             self.copy(index, due, presented);
         }
     }
@@ -753,7 +782,7 @@ impl State {
                 let drawn = output
                     .drawn
                     .iter()
-                    .find(|drawn| drawn.window == window && drawn.rect.overlaps(&output.rect))
+                    .find(|drawn| drawn.window == window && drawn.rect.overlaps(&output.drawn_on))
                     .ok_or_else(|| {
                         format!(
                             "window {} left output {} before its frame: capture it again",
@@ -761,8 +790,8 @@ impl State {
                         )
                     })?;
                 let rect = Rect::new(
-                    drawn.rect.x - output.rect.x,
-                    drawn.rect.y - output.rect.y,
+                    drawn.rect.x - output.drawn_on.x,
+                    drawn.rect.y - output.drawn_on.y,
                     drawn.rect.w,
                     drawn.rect.h,
                 );

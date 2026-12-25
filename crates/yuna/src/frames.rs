@@ -14,7 +14,11 @@
 //! whose time minus the lead is not yet past, and, while its motion runs, after the boundary its
 //! last frame sampled (step 2 below). The lead is the longest drawing of the last
 //! [`DRAWING_WINDOW`], each at least [`DRAWING_FLOOR`], plus [`LEAD_MARGIN`], at most one period;
-//! a drawing is timed from its deadline to its end.
+//! a drawing is timed from its deadline to its end, which the GPU's own clock gives with Vulkan.
+//!
+//! With Vulkan, the refresh gives its frame to the GPU and the loop goes on: what follows the
+//! drawing below waits for the GPU's end (`flights.rs`). An output whose frame is still being drawn
+//! starts no other: its next refresh is armed when that one ends.
 //!
 //! At the refresh, in order:
 //!
@@ -36,11 +40,12 @@
 //!    rate that boundary shows it again. Each window is drawn at its rectangle and alpha then;
 //!    with animations off, or at rest, that is the arrangement. The output is drawn if anything on
 //!    it is damaged, and keeps what it drew, which captures cut.
-//! 3. The windows it shows, and those it tells they are visible, get their frame callbacks. The
+//! 3. The windows it shows, and those it tells they are visible, get their frame callbacks: once
+//!    drawn with GLES, once given to the GPU with Vulkan. The
 //!    presentation feedback of those it shows is taken and held until the boundary the frame is
 //!    presented at: the one it aimed at if its drawing ended by then, else the first after. It is
 //!    sent at that boundary, through a deadline of its own. The captures that waited for the
-//!    refresh are copied after its drawing (`capture.rs`).
+//!    refresh are copied once it is drawn (`capture.rs`).
 //! 4. While the motion is not over at the boundary sampled, the next refresh is armed as for
 //!    something new, whether this one drew, found nothing changed or failed: the last frame is
 //!    the arrangement, and then nothing is armed. Under VRR, a refresh of the motion that found
@@ -71,7 +76,8 @@
 //! reported presented or discarded, and entering or leaving outputs with its own surfaces.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::ops::Range;
+use std::time::Duration;
 
 use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::desktop::utils::{
@@ -90,20 +96,25 @@ use yuna_layout::Placed;
 use yuna_motion::{Change, Drawn};
 use yuna_types::{FrameId, OutputId, SeatId, WindowId};
 
-use crate::capture::Failure;
+use crate::Error;
 use crate::clock::Deadline;
 use crate::command::refusal;
-use crate::frame_record::{FrameOutcome, FrameRecord};
+use crate::flights::Refreshed;
 use crate::output::{RefreshAt, VirtualOutput};
 use crate::popups::window_surface_trees;
-use crate::rest::{Causes, DrawCause, Source, Wake};
+use crate::rest::{DrawCause, Source, Wake};
+use crate::scene::Drew;
 use crate::seats::seat_of_surface;
 use crate::shell::Told;
 use crate::state::State;
 use crate::xwayland::ShownMenus;
 
+/// The presentation feedback of what one frame of an output shows, taken to be sent when it is
+/// presented, or discarded.
+pub(crate) type TakenFeedback = OutputPresentationFeedback;
+
 /// The later of two refreshes, by number.
-fn later(a: RefreshAt, b: RefreshAt) -> RefreshAt {
+pub(crate) fn later(a: RefreshAt, b: RefreshAt) -> RefreshAt {
     if b.seq > a.seq { b } else { a }
 }
 
@@ -183,18 +194,25 @@ impl State {
     /// a refresh armed for nothing new is paced; something new that comes before it arms it
     /// again, sooner. A refresh armed when none was takes a new [`FrameId`]; aimed again, it
     /// keeps it. Its causes are noted apart: a commit that brought nothing new arms the refresh
-    /// that calls its client back, but is no cause of what that frame shows.
+    /// that calls its client back, but is no cause of what that frame shows. While the output's
+    /// last frame is in flight, the refresh is only noted wanted: it is armed when that one ends.
     pub(crate) fn arm_refresh(&mut self, output: OutputId) {
         self.arm_refresh_from(output, self.clock.now());
     }
 
-    /// Arms `output`'s next refresh as [`State::arm_refresh`] does, as if the time were `now`, the
-    /// present or later.
+    /// Arms `output`'s next refresh as [`State::arm_refresh`] would have at `now`, or just before:
+    /// one that waited for a frame is due when it would have been had the loop learned that frame's
+    /// end at once, though it learned it later.
     fn arm_refresh_from(&mut self, output: OutputId, now: Duration) {
         let deadline = Deadline::Refresh(output);
         let Some(index) = self.output_index(output) else {
             return;
         };
+        self.look_at_unwatched_frames();
+        if self.must_wait_to_draw(index) {
+            self.outputs[index].refresh_wanted.get_or_insert(now);
+            return;
+        }
         let output = &mut self.outputs[index];
         let paced = !output.content_pending || output.content_misses >= 2;
         // At a fixed rate nothing is paced: a refresh armed stands, as before VRR.
@@ -247,10 +265,20 @@ impl State {
         // A refresh armed anew is a new frame; one aimed again keeps its id (ADR-0155).
         if !self.clock.is_armed(deadline) {
             output.frame = FrameId(self.next_frame_id);
-            output.frame_armed_at = self.clock.now();
+            output.frame_armed_at = now;
             self.next_frame_id += 1;
         }
         self.clock.arm(deadline, at);
+    }
+
+    /// Arms `output`'s next refresh if one was wanted while it waited for a frame, which ended at
+    /// `ended`.
+    pub(crate) fn arm_refresh_if_wanted(&mut self, output: OutputId, ended: Duration) {
+        if let Some(index) = self.output_index(output)
+            && let Some(wanted) = self.outputs[index].refresh_wanted.take()
+        {
+            self.arm_refresh_from(output, wanted.max(ended));
+        }
     }
 
     /// What a commit in the toplevel of `root` arms, `surfaces` those it applied: its output's next refresh
@@ -403,6 +431,16 @@ impl State {
 
     /// An output's refresh. See the module's documentation.
     fn refresh(&mut self, output: OutputId) {
+        if let Some(index) = self.output_index(output) {
+            if self.must_wait_to_draw(index) {
+                // Armed by the arrangement of the refresh before, whose frame was not given yet.
+                let now = self.clock.now();
+                self.outputs[index].refresh_wanted.get_or_insert(now);
+                return;
+            }
+            // This is the refresh wanted.
+            self.outputs[index].refresh_wanted = None;
+        }
         // Read first: an arrangement that changes the layout arms every output, this one too, its
         // deadline taken already, and would overwrite what this refresh was armed with.
         let running = self
@@ -432,9 +470,9 @@ impl State {
         }
     }
 
-    /// Draws output `index`'s frame, `drawn` as the motion gives it, if anything on it is
-    /// damaged; calls back the surfaces it shows or tells they are visible; holds their
-    /// presentation feedback until the frame's boundary; and copies the captures that waited.
+    /// Draws output `index`'s frame, `drawn` as the motion gives it, if anything on it is damaged;
+    /// calls back the surfaces it shows or tells they are visible; and takes their presentation
+    /// feedback. The refresh ends with its frame (`flights.rs`), which GLES has drawn by then.
     fn draw_and_present(&mut self, index: usize, drawn: Vec<Drawn>, running: Running) {
         let output_id = self.outputs[index].id;
         // What waited is drawn now, or found unchanged.
@@ -448,27 +486,20 @@ impl State {
         let menus = self.x11_shown_menus(&self.outputs[index]);
         // What this frame shows; a cause noted from here on is the next frame's.
         let causes = self.outputs[index].draw_causes.take();
-        let drawing = self.draw(index, &shown, &menus);
-        if matches!(drawing, Drawing::Drawn { .. }) {
-            self.rest.frame_drawn(self.outputs[index].seat, &causes);
+        let (inputs, commits) = self.take_recorded(index);
+        // From here, so that a frame's time includes the copy or import of its clients' buffers.
+        let began = self.clock.real_now();
+        let drawing = self.draw_output(index, (&shown, &menus));
+        let drew = matches!(drawing, Ok(Drew::Done(_) | Drew::Given(..)));
+        if drew && let Some(hook) = &mut self.draw_hook {
+            hook(&mut self.clock);
         }
-        let frame_causes = causes.causes();
-        let late = self
-            .scene_feed
-            .as_ref()
-            .is_some_and(|feed| feed.is_late(output_id));
-        if late {
-            // The GPU still draws it. It is asked again until it is done, whatever the clients do:
-            // they may be waiting for the buffers this frame reads.
-            self.outputs[index].draw_causes.put_back(causes);
-            self.arm_refresh_from(output_id, self.clock.now() + LATE_FRAME_RETRY);
-        } else {
-            self.outputs[index].draw_causes.recycle(causes);
-        }
-        // Readers follow the last frame drawn. After a failed drawing, GLES's buffer still holds
-        // it; Vulkan's image holds none until the next.
-        if !matches!(drawing, Drawing::Failed) {
+        let on_the_loop = self.clock.real_now().saturating_sub(began);
+        // Readers follow the last frame given to the renderer. After a failed drawing, GLES's
+        // buffer still holds the one before; Vulkan's image holds none until the next.
+        if drawing.is_ok() {
             self.outputs[index].drawn = drawn;
+            self.outputs[index].drawn_on = output_rect;
             self.outputs[index].sampled_at = running.sample_at;
         }
         let now = self.clock.now();
@@ -484,81 +515,92 @@ impl State {
                 self.x11_menu_called_back(&lone.surface, now);
             }
         }
-        let drew = matches!(drawing, Drawing::Drawn { .. });
         let misses = &mut self.outputs[index].content_misses;
         *misses = match (drew, running.for_content) {
             (true, _) => 0,
             (false, true) => misses.saturating_add(1),
             (false, false) => *misses,
         };
-        let output = &mut self.outputs[index];
-        let aimed = running.aimed;
-        let presented = match drawing {
-            Drawing::Drawn { started, damaged } => {
-                let took = now.saturating_sub(running.ran);
-                output.drawings.record(now, took);
-                // When the drawing could first show, and never before the refresh it aimed at.
-                let presented = output.timing.present(now, aimed, output.last_refresh);
-                tracing::debug!(
-                    output = output.id.0,
-                    elements = shown.len(),
-                    damaged_rectangles = damaged,
-                    took_us = started.elapsed().as_micros(),
-                    lead_us = aimed.at.saturating_sub(running.ran).as_micros(),
-                    at_once = running.at_once,
-                    frame = running.frame.0,
-                    causes = %frame_causes,
-                    boundary = aimed.seq,
-                    presented = presented.seq,
-                    presented_at_us = presented.at.as_micros() as u64,
-                    "frame drawn"
-                );
-                presented
-            }
-            // While a motion runs, a VRR panel is shown the same frame again, so that it refreshes
-            // where this refresh is counted and keeps the motion's pace: shown nothing, it would
-            // show the next frame sooner than a shortest refresh after this one, and after a few
-            // such refreshes insert its own below its range.
-            Drawing::Unchanged if output.in_motion && output.timing.is_variable() => {
-                output.timing.present(now, aimed, output.last_refresh)
-            }
-            // Nothing new to show: content updates show with the frame this refresh aimed at.
-            Drawing::Unchanged => aimed,
-            Drawing::Failed => {
-                output.last_refresh = later(output.last_refresh, aimed);
-                for drawn in &shown {
-                    if let Some(root) = self.root_of(drawn.window) {
-                        discard_presentation_feedback(&self.window_trees(&root));
-                    }
+        if drawing.is_ok() {
+            // Those it will hold the pixels of: a capture asked from here on is another's, unless
+            // nothing changes meanwhile.
+            self.claim_captures(output_id, drew, running.frame);
+        }
+        let refreshed = Refreshed {
+            running,
+            causes,
+            inputs,
+            commits,
+            elements: shown.len(),
+            began,
+            on_the_loop,
+            feedback: self.take_feedback(index, &shown, &menus),
+        };
+        match drawing {
+            Ok(Drew::Given(damaged, given)) => self.frame_given(index, refreshed, damaged, *given),
+            Ok(Drew::Done(damaged)) => self.frame_drawn_now(index, refreshed, damaged, now),
+            Ok(Drew::Nothing) => {
+                let output = &mut self.outputs[index];
+                if let Some(failed) = output.failed_drawings.drew() {
+                    tracing::info!(output = output.id.0, failed, "frames are drawn again");
                 }
-                let lone: Vec<WlSurface> =
-                    menus.lone.iter().map(|lone| lone.surface.clone()).collect();
-                discard_presentation_feedback(&lone);
-                self.fail_captures(output_id, "its frame could not be drawn", Failure::ForNow);
-                self.record_frame(
-                    index,
-                    &running,
-                    FrameOutcome::Failed,
-                    frame_causes,
-                    None,
-                    now,
-                );
-                return;
+                // While a motion runs, a VRR panel is shown the same frame again, so that it
+                // refreshes where this refresh is counted and keeps the motion's pace: shown
+                // nothing, it would show the next frame sooner than a shortest refresh after this
+                // one, and after a few such refreshes insert its own below its range. Otherwise
+                // content updates show with the frame this refresh aimed at.
+                let presented = if output.in_motion && output.timing.is_variable() {
+                    output
+                        .timing
+                        .present(now, running.aimed, output.last_refresh)
+                } else {
+                    running.aimed
+                };
+                self.end_refresh(index, refreshed, None, presented);
             }
-        };
-        let outcome = if drew {
-            FrameOutcome::Drawn
-        } else {
-            FrameOutcome::Unchanged
-        };
-        self.record_frame(index, &running, outcome, frame_causes, Some(presented), now);
+            Err(error) => {
+                let crowded = self.too_many_frames_out();
+                let output = &mut self.outputs[index];
+                if output.flight.is_some() || crowded {
+                    // It waits for a frame to end: the next one drawn has the causes of both.
+                    output.draw_causes.put_back(refreshed.causes.clone());
+                }
+                if crowded {
+                    output.refresh_wanted.get_or_insert(now);
+                }
+                self.log_failed_drawing(index, &error);
+                self.fail_refresh(index, refreshed);
+            }
+        }
+    }
+
+    /// The inputs and commits output `index`'s seat recorded since its frame before, which the next
+    /// one shows (`frame_record.rs`).
+    fn take_recorded(&mut self, index: usize) -> (Range<u64>, Range<u64>) {
         let output = &mut self.outputs[index];
-        output.last_refresh = later(output.last_refresh, presented);
-        // The frame shown from `presented` on is in the buffer now: the captures that waited.
-        self.copy_captures(output_id, drew, presented);
-        let output = &mut self.outputs[index];
-        let smithay_output = output.output.clone();
-        let mut feedback = OutputPresentationFeedback::new(&smithay_output);
+        let (inputs_end, commits_end) = self
+            .seats
+            .iter()
+            .find(|seat| seat.id == output.seat)
+            .map_or((output.inputs_from, output.commits_from), |seat| {
+                (seat.record.next_input(), seat.record.next_commit())
+            });
+        (
+            std::mem::replace(&mut output.inputs_from, inputs_end)..inputs_end,
+            std::mem::replace(&mut output.commits_from, commits_end)..commits_end,
+        )
+    }
+
+    /// Takes the presentation feedback of what output `index` shows, `shown` and the X11 menus
+    /// `menus`; none when nobody asked any.
+    fn take_feedback(
+        &self,
+        index: usize,
+        shown: &[Drawn],
+        menus: &ShownMenus,
+    ) -> Option<TakenFeedback> {
+        let output = &self.outputs[index].output;
+        let mut feedback = OutputPresentationFeedback::new(output);
         let mut any = false;
         let mut trees: Vec<WlSurface> = shown
             .iter()
@@ -570,57 +612,29 @@ impl State {
             take_presentation_feedback_surface_tree(
                 tree,
                 &mut feedback,
-                |_, _| Some(smithay_output.clone()),
+                |_, _| Some(output.clone()),
                 |_, states| {
                     any |= has_presentation_feedback(states);
                     Kind::empty()
                 },
             );
         }
-        // Nothing to tell: no deadline, so that a frame nobody asked feedback for wakes nothing.
-        if !any {
-            return;
-        }
-        let output = &mut self.outputs[index];
-        output.held_feedback.push((presented, feedback));
-        self.clock
-            .arm(Deadline::Presentation(output.id), presented.at);
+        any.then_some(feedback)
     }
 
-    /// Records output `index`'s frame in its seat's record, its refresh, `running`, having ended
-    /// at `now` with `outcome`, for `causes`, its frame shown from `presented`: the inputs and
-    /// commits its seat recorded since the output's frame before (`frame_record.rs`). A constant
-    /// cost, written in place.
-    fn record_frame(
-        &mut self,
-        index: usize,
-        running: &Running,
-        outcome: FrameOutcome,
-        causes: Causes,
-        presented: Option<RefreshAt>,
-        now: Duration,
-    ) {
+    /// Logs that output `index`'s frame could not be drawn, for `error`, at most a line a
+    /// [`FAILED_DRAWINGS_LOG_PERIOD`].
+    pub(crate) fn log_failed_drawing(&mut self, index: usize, error: &Error) {
+        let now = self.clock.now();
         let output = &mut self.outputs[index];
-        let Some(seat) = self.seats.iter_mut().find(|seat| seat.id == output.seat) else {
-            return;
-        };
-        let (inputs_end, commits_end) = (seat.record.next_input(), seat.record.next_commit());
-        output.frames_recorded += 1;
-        seat.record.frame(FrameRecord {
-            id: running.frame,
-            output: output.id,
-            number: output.frames_recorded,
-            outcome,
-            causes,
-            inputs: std::mem::replace(&mut output.inputs_from, inputs_end)..inputs_end,
-            commits: std::mem::replace(&mut output.commits_from, commits_end)..commits_end,
-            armed: running.armed,
-            ran: running.ran,
-            sampled: running.sample_at,
-            drawn: (outcome == FrameOutcome::Drawn).then_some(now),
-            aimed: running.aimed,
-            presented,
-        });
+        if let Some(not_logged) = output.failed_drawings.failed(now) {
+            tracing::warn!(
+                %error,
+                output = output.id.0,
+                failed_since_last_line = not_logged,
+                "a frame could not be drawn"
+            );
+        }
     }
 
     /// An output's presentation deadline: the feedback held for each boundary now reached is
@@ -650,43 +664,6 @@ impl State {
         if let Some(at) = next {
             self.clock.arm(Deadline::Presentation(output), at);
         }
-    }
-
-    /// Draws output `index`, which shows `shown` and the X11 menus `menus`, if anything on it is
-    /// damaged.
-    fn draw(&mut self, index: usize, shown: &[Drawn], menus: &ShownMenus) -> Drawing {
-        // From here, so that a frame's time includes the copy or import of its clients' buffers.
-        let started = Instant::now();
-        let drawing = self.draw_output(index, (shown, menus));
-        let drawing = match drawing {
-            Ok(Some(damaged)) => {
-                self.counters.frames_drawn += 1;
-                self.outputs[index].drawn_frames += 1;
-                if let Some(hook) = &mut self.draw_hook {
-                    hook(&mut self.clock);
-                }
-                Drawing::Drawn { started, damaged }
-            }
-            Ok(None) => Drawing::Unchanged,
-            Err(error) => {
-                let now = self.clock.now();
-                let output = &mut self.outputs[index];
-                if let Some(not_logged) = output.failed_drawings.failed(now) {
-                    tracing::warn!(
-                        %error,
-                        output = output.id.0,
-                        failed_since_last_line = not_logged,
-                        "a frame could not be drawn"
-                    );
-                }
-                return Drawing::Failed;
-            }
-        };
-        let output = &mut self.outputs[index];
-        if let Some(failed) = output.failed_drawings.drew() {
-            tracing::info!(output = output.id.0, failed, "frames are drawn again");
-        }
-        drawing
     }
 
     /// The windows output `index` calls back at its refresh, at full rate: those its frame
@@ -1090,17 +1067,17 @@ impl<Window> HiddenFrames<Window> {
 
 /// What a refresh that runs was armed with, taken from its output when its deadline fires.
 #[derive(Debug, Clone, Copy)]
-struct Running {
-    frame: FrameId,
+pub(crate) struct Running {
+    pub frame: FrameId,
     /// When it was first armed.
-    armed: Duration,
+    pub armed: Duration,
     /// Its deadline, as last aimed.
-    ran: Duration,
-    aimed: RefreshAt,
+    pub ran: Duration,
+    pub aimed: RefreshAt,
     /// The time its frame samples the output's motion at.
-    sample_at: Duration,
+    pub sample_at: Duration,
     /// Whether it was armed at once, the output being idle.
-    at_once: bool,
+    pub at_once: bool,
     /// Whether it was armed for something new, unpaced.
     for_content: bool,
 }
@@ -1118,22 +1095,6 @@ impl Running {
             for_content: std::mem::take(&mut output.armed_for_content),
         }
     }
-}
-
-/// How long an output whose frame is late waits before it asks whether the GPU is done with it: a
-/// GPU that holds a frame for seconds is asked ten times a second.
-const LATE_FRAME_RETRY: Duration = Duration::from_millis(100);
-
-/// What a refresh's drawing did.
-enum Drawing {
-    /// Drawn, from `started`, when its elements began to be built, which imports its clients'
-    /// new buffers; `damaged` rectangles.
-    Drawn { started: Instant, damaged: usize },
-    /// Nothing was damaged.
-    Unchanged,
-    /// The renderer failed: logged, at most a line a [`FAILED_DRAWINGS_LOG_PERIOD`], and the
-    /// content updates are not shown.
-    Failed,
 }
 
 /// How often an output whose frames keep failing to draw logs it again, on Yuna's clock.

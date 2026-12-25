@@ -32,6 +32,7 @@ mod dialogs;
 mod dmabuf;
 mod drags;
 mod event_stream;
+mod flights;
 mod input_bounds;
 mod input_client;
 mod keyboard_layouts;

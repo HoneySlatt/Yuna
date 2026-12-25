@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
-use yuna_render::{BufferInfo, ClientBuffers, Renderer, Vulkan};
+use yuna_render::{BufferInfo, ClientBuffers, QueuePriority, Renderer, Vulkan};
 use yuna_scene::{
     Batch, Colour, Effects, Filter, Latch, Owner, Scene, SceneId, ViewConfig, ZOrder,
 };
@@ -62,7 +62,7 @@ fn keep_awake(node: &str) -> Result<(), Box<dyn Error>> {
                 if node == format!("/dev/dri/renderD{minor}"))
         })
         .ok_or_else(|| format!("no Vulkan device draws on {node}"))?;
-    let mut renderer = Renderer::open(&vulkan, info, &[FORMAT])?;
+    let mut renderer = Renderer::open(&vulkan, info, &[FORMAT], QueuePriority::Normal)?;
     if let Some(compiler) = renderer.compiler() {
         compiler.run()?;
     }

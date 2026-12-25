@@ -50,6 +50,18 @@
 //!   - Failure: contained; its panic fails its capture alone.
 //!   - Class: normal. Clock: none; it reads the real clock only to log how long it took.
 //!
+//! - **[`Task::GpuWatch`]**, `yuna-gpu`, one per Yuna drawing with Vulkan (`render/watch.rs`).
+//!   - Owner: the state, which draws (`flights.rs`).
+//!   - Inbox: the frames given to the GPU, a list under a `Mutex` neither side waits under,
+//!     bounded by the frames out: one an output, and those of outputs gone, 32 in all. It
+//!     answers by a ping, which wakes the loop to ask the renderer which frames are done.
+//!   - Stop: asked when the compositor drops, then joined within its bound; past it, left.
+//!     It keeps the device open itself, so that the renderer may go before it.
+//!   - Failure: contained. The loop, woken, waits for the frame in flight, and for each one itself
+//!     from then on.
+//!   - Class: normal. Clock: none. On the manual clock the loop waits for each frame in its place,
+//!     and gives it those alone that passed the wait's bound.
+//!
 //! Every task runs at the normal scheduling class: an agent's Yuna is never lowered for a game
 //! ([ADR-0082](../../../docs/adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
 //! item 24). At a session pause and at a GPU loss, the stop order is none until Stage 2b brings
@@ -86,6 +98,8 @@ pub(crate) enum Task {
     X11Manager(SeatId),
     /// One capture's PNG encoder, in `yuna mcp`.
     Encoder,
+    /// What waits for the GPU to end each frame, with the Vulkan renderer.
+    GpuWatch,
 }
 
 impl Task {
@@ -96,6 +110,7 @@ impl Task {
         let mut name = match self {
             Task::X11Manager(seat) => format!("yuna-x11-{}", seat.0),
             Task::Encoder => "yuna-capture".to_owned(),
+            Task::GpuWatch => "yuna-gpu".to_owned(),
         };
         // Every name is ASCII, so any byte is a character's boundary.
         name.truncate(MAX_THREAD_NAME);
@@ -111,6 +126,9 @@ impl Task {
             // A 4K image encodes in 68 to 79 ms in a release build (docs/debt.md), longer in a
             // debug build; an image no one will read is left past the bound.
             Task::Encoder => Duration::from_secs(1),
+            // It looks whether it is asked to stop ten times a second while the GPU draws, and at
+            // once otherwise.
+            Task::GpuWatch => Duration::from_secs(1),
         }
     }
 }
@@ -199,7 +217,11 @@ mod tests {
         );
         let longest = Task::X11Manager(SeatId(u64::MAX)).thread_name();
         assert_eq!(longest, "yuna-x11-184467");
-        for task in [Task::Encoder, Task::X11Manager(SeatId(u64::MAX))] {
+        for task in [
+            Task::Encoder,
+            Task::GpuWatch,
+            Task::X11Manager(SeatId(u64::MAX)),
+        ] {
             let name = task.thread_name();
             assert!(name.len() <= MAX_THREAD_NAME, "{name}");
             assert!(name.starts_with("yuna-"), "{name}");

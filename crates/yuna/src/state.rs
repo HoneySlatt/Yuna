@@ -225,6 +225,8 @@ pub(crate) struct State {
     /// The scene: what the Vulkan renderer draws; beside GLES, fed and checked against it in the
     /// tests alone ([`Config::check_scene`](crate::Config::check_scene)).
     pub scene_feed: Option<crate::scene::SceneFeed>,
+    /// The frames the GPU draws, beside those their outputs hold (`flights.rs`).
+    pub frames_out: crate::flights::FramesOut,
     /// The commits that wait for their buffer to be drawn.
     pub waits: crate::waits::Waits,
 }
@@ -349,6 +351,7 @@ impl State {
                 crate::xwayland::X11Windows::default()
             },
             scene_feed: None,
+            frames_out: crate::flights::FramesOut::new(),
             waits: crate::waits::Waits::new().map_err(|e| Error::EventLoop(e.to_string()))?,
         })
     }
@@ -389,6 +392,7 @@ impl State {
                 if let Some(feed) = &mut self.scene_feed {
                     feed.release_textures(renderer);
                 }
+                renderer.collect();
             }
         }
     }

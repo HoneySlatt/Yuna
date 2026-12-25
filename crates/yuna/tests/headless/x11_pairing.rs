@@ -218,7 +218,7 @@ fn a_surface_committed_after_its_windows_serial_is_paired_with_it() {
 
 /// Maps a window of `client`'s titled `title`, painted, whose `WM_NORMAL_HINTS` ask the minimum
 /// `(width, height)` in X11 pixels; returns once X11 says it is mapped.
-fn map_with_minimum(
+pub(crate) fn map_with_minimum(
     compositor: &mut Compositor,
     client: X11Client,
     title: &str,

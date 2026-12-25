@@ -2,8 +2,9 @@
 //! ([ADR-0205](../../../../docs/adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md),
 //! [ADR-0208](../../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)):
 //!
-//! - with the Vulkan renderer, its render list is the frame: [`SceneFeed::draw_frame`] latches it,
-//!   draws it and waits for it;
+//! - with the Vulkan renderer, its render list is the frame: [`SceneFeed::draw_frame`] latches it
+//!   and gives it to the GPU; what the GPU then reads is held until it is done
+//!   ([`GivenFrame`], `flights.rs`);
 //! - with the GLES renderer, GLES draws, and the scene is fed only to be checked against the frame
 //!   GLES drew, in the tests ([`Config::check_scene`](crate::Config::check_scene)); in the program
 //!   no scene is made.
@@ -26,7 +27,6 @@ mod read;
 mod tree;
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use wayland_server::protocol::wl_buffer::WlBuffer;
 use wayland_server::protocol::wl_surface::WlSurface;
@@ -40,9 +40,10 @@ use yuna_scene::{
 use yuna_types::OutputId;
 
 use crate::Error;
+use crate::flights::{no_room_for_a_frame, overdue_frame};
 use crate::frames::FailedDrawings;
 use crate::render::gles::{self, WindowElement};
-use crate::render::vulkan::{FRAME_BOUND, VulkanTarget};
+use crate::render::vulkan::VulkanTarget;
 use crate::render::{self, SessionRenderer, Target};
 use crate::state::State;
 use crate::xwayland::ShownMenus;
@@ -72,24 +73,31 @@ pub(crate) struct SceneFeed {
     /// The buffers not drawn, unread or too large, so that one met at each frame logs a few lines.
     undrawn: FailedDrawings,
     too_large: FailedDrawings,
-    /// Each output's frame whose drawing passed [`FRAME_BOUND`].
-    late: HashMap<OutputId, LateFrame>,
-    /// How long a frame is waited for: [`FRAME_BOUND`], but in a test.
-    frame_bound: Duration,
 }
 
-/// A frame the renderer may still be drawing.
+/// A frame given to the GPU, with what it may still read of Yuna's and its clients'.
 #[derive(Debug)]
-struct LateFrame {
+pub(crate) struct GivenFrame {
+    pub frame: Frame,
     list: RenderList,
-    frame: Frame,
     /// The dmabufs it shows: released to its client, one would be drawn in while the renderer still
     /// reads it. What was copied needs no such care.
     _dmabufs: HeldBuffers,
 }
 
+/// What drawing an output did.
+#[derive(Debug)]
+pub(crate) enum Drew {
+    /// Nothing was damaged.
+    Nothing,
+    /// It is drawn: how many rectangles were damaged.
+    Done(usize),
+    /// The GPU draws it, with how many rectangles damaged.
+    Given(usize, Box<GivenFrame>),
+}
+
 /// Why output `id` has no new frame: `error`, the renderer's.
-fn not_drawn(id: OutputId, error: RenderError) -> Error {
+pub(crate) fn not_drawn(id: OutputId, error: RenderError) -> Error {
     Error::Renderer(format!("cannot draw output {}: {error}", id.0))
 }
 
@@ -117,14 +125,7 @@ impl SceneFeed {
             refused: FailedDrawings::default(),
             undrawn: FailedDrawings::default(),
             too_large: FailedDrawings::default(),
-            late: HashMap::new(),
-            frame_bound: FRAME_BOUND,
         })
-    }
-
-    /// Waits for each frame `bound` at most from now on, as a test does to have one late.
-    pub(crate) fn set_frame_bound(&mut self, bound: Duration) {
-        self.frame_bound = bound;
     }
 
     /// Forgets `surface`, which its client destroyed.
@@ -148,11 +149,11 @@ impl SceneFeed {
         if let Some(tree) = self.trees.remove(&output) {
             tree.remove(&mut self.scene, &mut self.batch, &mut self.effects);
         }
-        if let Some(late) = self.late.remove(&output) {
-            // The renderer keeps the textures it may still read until it is done with them. A
-            // client may draw in one meanwhile: it changes an image nobody sees any more.
-            self.scene.return_list(late.list, &mut self.effects);
-        }
+    }
+
+    /// Takes back `given`, which the GPU is done with: its buffers may go back to their clients.
+    pub(crate) fn take_back(&mut self, given: GivenFrame) {
+        self.scene.return_list(given.list, &mut self.effects);
     }
 
     /// Lets go the renderer's copies of the contents nothing shows any more, and the dmabufs it
@@ -192,18 +193,15 @@ impl SceneFeed {
     }
 
     /// Draws what changed of output `index` of `state`, which shows `shown` and `menus`, through
-    /// the Vulkan `renderer`, and waits until the drawing is done, [`FRAME_BOUND`] at most. Returns
-    /// how many rectangles were damaged, or `None` when nothing was.
+    /// the Vulkan `renderer`, which gives it to the GPU without waiting. The output has no frame in
+    /// flight.
     fn draw_frame(
         &mut self,
         state: &mut State,
         index: usize,
         shown: (&[Drawn], &ShownMenus),
-    ) -> Result<Option<usize>, Error> {
+    ) -> Result<Drew, Error> {
         let id = state.outputs[index].id;
-        if let SessionRenderer::Vulkan(renderer) = &state.renderer {
-            self.settle_late(renderer, id)?;
-        }
         self.feed_to_draw(state, index, shown)?;
         let view = self
             .view_of(id)
@@ -228,13 +226,14 @@ impl SceneFeed {
         }
         let drawn = match latch {
             Ok(Latch::List(list)) => self.draw_list(renderer, target, id, list),
-            Ok(Latch::Unchanged) => Ok(None),
+            Ok(Latch::Unchanged) => Ok(Drew::Nothing),
             Ok(Latch::Busy) => Err(no_frame(id, "its last list is still out")),
             Err(e) => Err(no_frame(id, e)),
         }?;
-        let frame = target.frame;
-        let (missing, layered) = frame.map_or((0, false), |frame| (frame.missing, frame.layered));
-        if drawn.is_some()
+        if let Drew::Given(_, given) = &drawn
+            && let Frame {
+                missing, layered, ..
+            } = given.frame
             && (missing > 0 || layered)
             && let Some(not_logged) = self.undrawn.failed(state.clock.now())
         {
@@ -248,28 +247,6 @@ impl SceneFeed {
             );
         }
         Ok(drawn)
-    }
-
-    /// Whether output `id` has a late frame, whose image and dmabufs nothing gives back before the
-    /// next drawing finds it done.
-    pub(crate) fn is_late(&self, id: OutputId) -> bool {
-        self.late.contains_key(&id)
-    }
-
-    /// Takes back the list of output `id`'s late frame, if it has one. Fails while the renderer
-    /// draws it still, or once that drawing failed.
-    fn settle_late(&mut self, renderer: &Renderer, id: OutputId) -> Result<(), Error> {
-        let Some(late) = self.late.get(&id) else {
-            return Ok(());
-        };
-        let done = renderer.is_done(&late.frame);
-        if done == Ok(false) {
-            return Err(not_drawn(id, RenderError::TimedOut));
-        }
-        if let Some(late) = self.late.remove(&id) {
-            self.scene.return_list(late.list, &mut self.effects);
-        }
-        done.map(|_| ()).map_err(|e| not_drawn(id, e))
     }
 
     /// Feeds the scene the frame of output `index` of `state`. A batch the scene refused, then took
@@ -305,51 +282,41 @@ impl SceneFeed {
         }
     }
 
-    /// Draws `list`, output `id`'s, into `target`, waits for it, and gives the list back; a list
-    /// whose frame is late is kept, since the renderer may still read what it names.
+    /// Has the GPU draw `list`, output `id`'s, into `target`, which holds no frame from here until
+    /// that one is done.
     fn draw_list(
         &mut self,
         renderer: &mut Renderer,
         target: &mut VulkanTarget,
         id: OutputId,
         list: RenderList,
-    ) -> Result<Option<usize>, Error> {
+    ) -> Result<Drew, Error> {
         let damaged = match list.damage(1) {
             Damage::Whole => 1,
             Damage::Rects(rects) => rects.len(),
         };
         if damaged == 0 {
             self.scene.return_list(list, &mut self.effects);
-            return Ok(None);
+            return Ok(Drew::Nothing);
         }
-        // Until this frame is known to be there, the image holds none.
         target.draw_whole();
-        let drawn = renderer.draw(&list, &mut target.canvas, self.reader.copies());
-        let waited = drawn.and_then(|frame| match renderer.wait(&frame, self.frame_bound) {
-            Ok(()) => Ok((frame, None)),
-            Err(RenderError::DeviceLost) => Err(RenderError::DeviceLost),
-            // Too long, or a wait that failed: the GPU may still draw it.
-            Err(error) => Ok((frame, Some(error))),
-        });
-        if let Ok((frame, Some(error))) = waited {
-            // No client's request was read since the frame was fed: its surfaces still hold what it
-            // shows.
-            let _dmabufs = HeldBuffers::dmabufs_of(&self.surfaces);
-            let late = LateFrame {
-                list,
-                frame,
-                _dmabufs,
-            };
-            self.late.insert(id, late);
-            return Err(not_drawn(id, error));
+        match renderer.draw(&list, &mut target.canvas, self.reader.copies()) {
+            Ok(frame) => {
+                // No client's request was read since the frame was fed: its surfaces still hold
+                // what it shows.
+                let _dmabufs = HeldBuffers::dmabufs_of(&self.surfaces);
+                let given = GivenFrame {
+                    frame,
+                    list,
+                    _dmabufs,
+                };
+                Ok(Drew::Given(damaged, Box::new(given)))
+            }
+            Err(error) => {
+                self.scene.return_list(list, &mut self.effects);
+                Err(not_drawn(id, error))
+            }
         }
-        self.scene.return_list(list, &mut self.effects);
-        let (frame, _) = waited.map_err(|e| not_drawn(id, e))?;
-        target.frame = Some(frame);
-        // One that lacked a client's pixels, or the memory to join a group as one picture, is
-        // shown, and the next is drawn whole.
-        target.whole_next = frame.missing > 0 || frame.layered;
-        Ok(Some(damaged))
     }
 
     fn view_of(&self, output: OutputId) -> Option<ViewId> {
@@ -450,17 +417,25 @@ impl SceneFeed {
 }
 
 impl State {
-    /// Draws what changed of output `index`, which shows `shown` and the X11 menus `menus`, and
-    /// waits until the drawing is done. Returns how many rectangles were damaged, or `None` when
-    /// nothing was.
+    /// Draws what changed of output `index`, which shows `shown` and the X11 menus `menus`: GLES
+    /// until the drawing is done, Vulkan by giving it to the GPU.
     pub(crate) fn draw_output(
         &mut self,
         index: usize,
         shown: (&[Drawn], &ShownMenus),
-    ) -> Result<Option<usize>, Error> {
+    ) -> Result<Drew, Error> {
+        let with_vulkan = matches!(self.renderer, SessionRenderer::Vulkan(_));
+        let crowded = with_vulkan && self.too_many_frames_out();
         // Taken out while it reads the state.
         let mut feed = self.scene_feed.take();
         let drawing = match (&mut self.renderer, &mut feed) {
+            // Its last frame is overdue: the GPU may still draw in its image.
+            (SessionRenderer::Vulkan(_), _) if self.outputs[index].flight.is_some() => {
+                Err(overdue_frame(self.outputs[index].id))
+            }
+            (SessionRenderer::Vulkan(_), _) if crowded => {
+                Err(no_room_for_a_frame(self.outputs[index].id))
+            }
             (SessionRenderer::Vulkan(_), Some(feed)) => feed.draw_frame(self, index, shown),
             (SessionRenderer::Vulkan(_), None) => Err(Error::Renderer(
                 "the Vulkan renderer has no scene".to_owned(),
@@ -480,7 +455,7 @@ impl State {
                 if let Some(feed) = feed {
                     feed.check_frame(self, index, shown, &elements, &drawing);
                 }
-                drawing
+                drawing.map(|damaged| damaged.map_or(Drew::Nothing, Drew::Done))
             }
         };
         self.scene_feed = feed;

@@ -647,7 +647,8 @@ pub fn definitions() -> Value {
             "title": "Clock",
             "description": "Read Yuna's clock, on CLOCK_MONOTONIC's scale, in nanoseconds; or \
                 advance it, when Yuna was started with --manual-clock, running every frame due \
-                on the way. It never moves past real time. It is the whole Yuna's.",
+                on the way. It never moves past real time. At rest, next_deadline_ns is null; \
+                drawing is true while the GPU draws a frame, else absent. It is the whole Yuna's.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -694,7 +695,8 @@ pub fn definitions() -> Value {
                 programs, sockets, outputs' refreshes, Xwayland, accessibility and session buses (counted \
                 together as accessibility_*) and \
                 clipboard reads and writes, beside Yuna's own parts: \
-                the fences of the clients' drawing, signals, a test seam's waker, MCP's input and output, encoders, waiting calls, \
+                the fences of the clients' drawing, the ends of the outputs' frames, signals, \
+                a test seam's waker, MCP's input and output, encoders, waiting calls, \
                 captures' timers, \
                 the programs' throttle, the hidden windows' frames, X11 answers and drags' \
                 time limits; wakes and \

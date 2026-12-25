@@ -6,17 +6,19 @@
     reason = "every call of Vulkan's is unsafe, and a mapped buffer is written through its address"
 )]
 
+use std::ffi::CStr;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use ash::vk;
+use ash::{khr, vk};
 use yuna_types::DeviceId;
 
+use crate::clock::DeviceClock;
 use crate::dmabuf::{self, Importer};
 use crate::error::RenderError;
-use crate::vulkan::{DeviceInfo, Instance};
+use crate::vulkan::{DeviceInfo, Instance, has_extension};
 
 /// How long dropping something the GPU may still use waits for it. Past it the GPU hangs, and what
 /// it uses is left allocated rather than freed under it.
@@ -32,9 +34,10 @@ pub(crate) struct Gpu {
     /// Counts the submissions done: the n-th sets it to n.
     pub(crate) timeline: vk::Semaphore,
     pub(crate) longest_side: u32,
-    /// Nanoseconds a tick of the queue's clock, and the bits of a tick count that hold; none when
-    /// the queue tells no time.
-    pub(crate) clock: Option<(f64, u64)>,
+    /// The queue's clock; none when it tells no time.
+    pub(crate) clock: Option<DeviceClock>,
+    /// The queue's priority, as the driver granted it.
+    pub(crate) priority: QueuePriority,
     /// What imports clients' dmabufs; none on a device that cannot.
     pub(crate) importer: Option<Importer>,
     physical: vk::PhysicalDevice,
@@ -46,6 +49,16 @@ pub(crate) struct Gpu {
     most_pieces: u32,
     /// The bytes of the largest buffer the device makes.
     largest_buffer: u64,
+}
+
+/// How the GPU weighs a queue's work against what every other program gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuePriority {
+    /// As any program's.
+    Normal,
+    /// Ahead of the others' where the hardware can. A driver may refuse it: Mesa's for AMD asks for
+    /// the right to raise a process's priority, `CAP_SYS_NICE`.
+    High,
 }
 
 /// What a piece of memory holds: how it is counted.
@@ -62,8 +75,13 @@ pub(crate) enum Use {
 }
 
 impl Gpu {
-    /// Opens `device`, on its first queue that draws.
-    pub(crate) fn open(vulkan: Arc<Instance>, device: &DeviceInfo) -> Result<Gpu, RenderError> {
+    /// Opens `device`, on its first queue that draws, of `priority` if the driver grants it, else
+    /// a normal one.
+    pub(crate) fn open(
+        vulkan: Arc<Instance>,
+        device: &DeviceInfo,
+        priority: QueuePriority,
+    ) -> Result<Gpu, RenderError> {
         let id = device.id;
         let physical = *vulkan
             .physical_devices()?
@@ -101,27 +119,36 @@ impl Gpu {
             .find(|(_, family)| family.queue_flags.contains(vk::QueueFlags::GRAPHICS))
             .ok_or(RenderError::Lacking("a queue that draws"))?;
 
-        let extensions = if Importer::is_possible(&vulkan.extensions(physical)?) {
-            dmabuf::EXTENSIONS.map(std::ffi::CStr::as_ptr).to_vec()
+        let available = vulkan.extensions(physical)?;
+        let imports = Importer::is_possible(&available);
+        let calibrated = has_extension(&available, DeviceClock::EXTENSION);
+        let mut extensions = Vec::new();
+        if imports {
+            extensions.extend(dmabuf::EXTENSIONS);
+        }
+        if calibrated {
+            extensions.push(DeviceClock::EXTENSION);
+        }
+        let ranked = priority == QueuePriority::High
+            && has_extension(&available, khr::global_priority::NAME);
+        let asked = if ranked {
+            priority
         } else {
-            Vec::new()
+            QueuePriority::Normal
         };
-        let queues = [vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(queue_family)
-            .queue_priorities(&[1.0])];
-        let mut wanted12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
-        let mut wanted13 = vk::PhysicalDeviceVulkan13Features::default()
-            .dynamic_rendering(true)
-            .synchronization2(true);
-        let info = vk::DeviceCreateInfo::default()
-            .queue_create_infos(&queues)
-            .enabled_extension_names(&extensions)
-            .push_next(&mut wanted12)
-            .push_next(&mut wanted13);
-        // SAFETY: `physical` comes from this instance; `info` and all it points at live for the
-        // call, and asks for the queue, the features and the extensions just read.
-        let device = unsafe { instance.create_device(physical, &info, None) }
-            .map_err(RenderError::at("open the device"))?;
+        let (device, priority) =
+            match create_device(instance, physical, queue_family, &extensions, asked) {
+                // A right the process lacks, or a rank the hardware does.
+                Err(
+                    vk::Result::ERROR_NOT_PERMITTED_KHR | vk::Result::ERROR_INITIALIZATION_FAILED,
+                ) if ranked => {
+                    let normal = QueuePriority::Normal;
+                    let made = create_device(instance, physical, queue_family, &extensions, normal);
+                    (made, normal)
+                }
+                made => (made, asked),
+            };
+        let device = device.map_err(RenderError::at("open the device"))?;
         // SAFETY: the family and its queue 0 are those the device was made with.
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         let mut kind = vk::SemaphoreTypeCreateInfo::default()
@@ -137,14 +164,9 @@ impl Gpu {
                 return Err(RenderError::at("make the timeline")(result));
             }
         };
-        let clock = match family.timestamp_valid_bits {
-            0 => None,
-            bits => Some((
-                f64::from(limits.timestamp_period),
-                u64::MAX >> (64 - bits.min(64)),
-            )),
-        };
-        let importer = (!extensions.is_empty()).then(|| Importer::new(&vulkan, physical, &device));
+        let ticks = (family.timestamp_valid_bits, limits.timestamp_period);
+        let clock = DeviceClock::new(&vulkan, physical, &device, ticks, calibrated);
+        let importer = imports.then(|| Importer::new(&vulkan, physical, &device));
         Ok(Gpu {
             id,
             importer,
@@ -158,6 +180,7 @@ impl Gpu {
                 .min(limits.max_framebuffer_height)
                 .min(u32::from(u16::MAX)),
             clock,
+            priority,
             physical,
             memory_types,
             counted: Default::default(),
@@ -255,6 +278,40 @@ impl Gpu {
             held,
         })
     }
+}
+
+/// Makes the device, with `extensions` and one queue of `queue_family`, of `priority`: `High` only
+/// where the device has the extension that ranks queues.
+fn create_device(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    queue_family: u32,
+    extensions: &[&CStr],
+    priority: QueuePriority,
+) -> Result<ash::Device, vk::Result> {
+    let mut extensions: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
+    let mut rank = vk::DeviceQueueGlobalPriorityCreateInfoKHR::default()
+        .global_priority(vk::QueueGlobalPriorityKHR::HIGH);
+    let mut queue = vk::DeviceQueueCreateInfo::default()
+        .queue_family_index(queue_family)
+        .queue_priorities(&[1.0]);
+    if priority == QueuePriority::High {
+        extensions.push(khr::global_priority::NAME.as_ptr());
+        queue = queue.push_next(&mut rank);
+    }
+    let queues = [queue];
+    let mut wanted12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
+    let mut wanted13 = vk::PhysicalDeviceVulkan13Features::default()
+        .dynamic_rendering(true)
+        .synchronization2(true);
+    let info = vk::DeviceCreateInfo::default()
+        .queue_create_infos(&queues)
+        .enabled_extension_names(&extensions)
+        .push_next(&mut wanted12)
+        .push_next(&mut wanted13);
+    // SAFETY: `physical` comes from this instance; `info` and all it points at live for the call,
+    // and asks for the queue, the features and the extensions `Gpu::open` read the device has.
+    unsafe { instance.create_device(physical, &info, None) }
 }
 
 /// Counts one more in `held`, unless it holds `most` already.

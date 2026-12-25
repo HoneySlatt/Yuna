@@ -7,12 +7,13 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yuna::ClockMode;
+use yuna::{ClockMode, RendererKind};
 use yuna_types::SeatId;
 
 use crate::RED;
 use crate::client::Client;
 use crate::mcp::{Mcp, modern};
+use crate::renderer::test_renderer;
 
 /// A seat of its own, with an output small enough for llvmpipe to draw at its rate in a debug
 /// build: 640 × 480 at 60 Hz.
@@ -25,10 +26,12 @@ fn small_seat(mcp: &mut Mcp) -> u64 {
     created["json"]["seat"].as_u64().expect("a handle")
 }
 
-/// Runs the loop until nothing is armed: the seat's first frame, and what follows it, drawn.
+/// Runs the loop until nothing is armed nor being drawn: the seat's first frame, and what follows
+/// it, drawn.
 fn settle(mcp: &mut Mcp) {
     let until = Instant::now() + Duration::from_secs(5);
-    while mcp.server.compositor().next_deadline().is_some() {
+    while mcp.server.compositor().next_deadline().is_some() || mcp.server.compositor().is_drawing()
+    {
         assert!(Instant::now() < until, "the compositor never settled");
         mcp.replies();
         std::thread::sleep(Duration::from_millis(1));
@@ -226,10 +229,14 @@ fn a_client_that_animates_is_named_with_its_commits_as_the_frames_cause() {
     eprintln!("in 2 s: {drawn} frames sent, {commits} commits, {draws} draws, {wakes} wakes");
     // Its rate follows the machine's load, a frame a second under a load of 38; each commit is a
     // new buffer, drawn once, the last one's frame and the one before the window's on either side
-    // of it.
+    // of it. With Vulkan, the client commits while its frame before is still drawn: two may be.
+    let out = match test_renderer() {
+        RendererKind::Gles => 1,
+        RendererKind::Vulkan => 2,
+    };
     assert!(commits >= 2 && draws >= 1, "{window_counts}");
     assert!(
-        commits <= draws + 1 && draws <= commits + 1 && commits <= drawn + 1,
+        commits <= draws + out && draws <= commits + out && commits <= drawn + 1,
         "{window_counts}"
     );
     assert!(wakes >= draws, "{window_counts}");

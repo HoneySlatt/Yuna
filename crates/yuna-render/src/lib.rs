@@ -23,6 +23,7 @@
 //! - [`ClientBuffers`]: what the caller gives of the clients' memory: pixels to copy, or a dmabuf
 //!   ([`Dmabuf`]) read where it lies.
 //! - [`PipelineCompiler`]: the pipelines, compiled on a thread of the caller's.
+//! - [`FrameWaiter`]: what waits for frames on a thread of the caller's, while the renderer's draws.
 //!
 //! # A frame
 //!
@@ -66,6 +67,11 @@
 //!   set, 13 for each output format, and 12 for the images of groups blended in 10 bits. lavapipe
 //!   alone still turns one into machine code when it is first drawn with, unless its cache on disk
 //!   holds it.
+//! - **What it asks of the driver without a promise is told.** A queue ahead of other programs'
+//!   ([`QueuePriority::High`]) is a driver's to refuse; the renderer then opens on a normal one,
+//!   and says which it has ([`Renderer::priority`]).
+//! - **A frame's times are the GPU's own** ([`Renderer::gpu_times`]), told on the system's
+//!   `CLOCK_MONOTONIC` where the driver reads both clocks together, as Mesa's do.
 //! - **Its memory on the device is counted** ([`Renderer::memory`]), and each client's
 //!   ([`Renderer::memory_of`]).
 //!
@@ -137,6 +143,7 @@
 //! [the measurements](../../../docs/measurements.md).
 
 mod canvas;
+mod clock;
 mod dmabuf;
 mod error;
 mod gpu;
@@ -150,7 +157,8 @@ mod vulkan;
 pub use canvas::{CANVAS_IMAGES, Canvas};
 pub use dmabuf::{Dmabuf, DmabufPlane};
 pub use error::RenderError;
+pub use gpu::QueuePriority;
 pub use pipelines::PipelineCompiler;
-pub use renderer::{Frame, GpuMemory, GpuTimes, Renderer};
+pub use renderer::{Frame, FrameWaiter, GpuMemory, GpuTimes, Renderer};
 pub use textures::{BufferInfo, BufferPixels, ClientBuffers};
 pub use vulkan::{DeviceInfo, DeviceKind, Vulkan};

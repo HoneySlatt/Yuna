@@ -3740,12 +3740,14 @@ fn rest(yuna: &mut Yuna, arguments: Value) -> Value {
     result["json"].clone()
 }
 
-/// Runs a call that wakes Yuna until nothing is armed: the seat's first frame drawn, and what
-/// follows it.
+/// Runs a call that wakes Yuna until its first frame is drawn, and nothing is armed nor drawn.
 fn settle(yuna: &mut Yuna) {
     wait_for("Yuna's rest", || {
         let clock = yuna.call("clock", json!({"action": "now"}));
-        clock["json"]["next_deadline_ns"].is_null().then_some(())
+        let drawn = rest(yuna, json!({}))["frames"].as_u64() >= Some(1);
+        let rests =
+            clock["json"]["next_deadline_ns"].is_null() && clock["json"]["drawing"].is_null();
+        (drawn && rests).then_some(())
     });
 }
 

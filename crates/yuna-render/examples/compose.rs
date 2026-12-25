@@ -34,7 +34,9 @@ use std::time::{Duration, Instant};
 use drm_fourcc::DrmFourcc;
 use yuna_bench::machine::{MachineState, MachineWatch};
 use yuna_colour::steps::{BlendFormat, BlendTarget, ChannelGains, FinalSteps};
-use yuna_render::{BufferInfo, BufferPixels, Canvas, ClientBuffers, Renderer, Vulkan};
+use yuna_render::{
+    BufferInfo, BufferPixels, Canvas, ClientBuffers, QueuePriority, Renderer, Vulkan,
+};
 use yuna_scene::{
     Batch, BufferSize, Colour, Effects, Filter, Latch, NewBuffer, NodeId, Owner, Scene, SceneId,
     ViewConfig, ViewId, ZOrder,
@@ -321,7 +323,7 @@ fn measure(device: usize, size: (u32, u32), frames: usize) -> Result<(), Box<dyn
     let vulkan = Vulkan::load(false)?;
     let devices = vulkan.devices()?;
     let info = devices.get(device).ok_or("no such device: see --list")?;
-    let mut renderer = Renderer::open(&vulkan, info, &FORMATS)?;
+    let mut renderer = Renderer::open(&vulkan, info, &FORMATS, QueuePriority::Normal)?;
     let opened = start.elapsed();
     let start = Instant::now();
     if let Some(compiler) = renderer.compiler() {

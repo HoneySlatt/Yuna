@@ -15,7 +15,7 @@ use yuna::mcp::{
     MAX_QUEUED_OUTPUT, MAX_TEXT_REPLY, MAX_WAITING_CALLS, MAX_WINDOWS_PER_PAGE, MAX_WORKSPACE_NAME,
     MODERN_REVISION, Server, Stop,
 };
-use yuna::{ClockMode, Compositor, Config, OutputMode};
+use yuna::{ClockMode, Compositor, Config, HeldFrames, OutputMode, RendererKind};
 use yuna_colour::description::PG32UCDM;
 use yuna_ipc::{Caller, Command};
 use yuna_types::{OutputId, SeatId};
@@ -23,6 +23,7 @@ use yuna_types::{OutputId, SeatId};
 use crate::RED;
 use crate::client::Client;
 use crate::colour_client::{ColourClient, Primaries, RenderIntent, TransferFunction};
+use crate::renderer::test_renderer;
 use crate::selection_client::SelectionClient;
 
 /// A test's end of a server: what it writes to, what it reads from.
@@ -845,6 +846,26 @@ fn the_clock_steps_only_a_manual_clock_and_never_past_real_time() {
         real.call("clock", json!({"action": "now"}))["json"]["mode"],
         json!("real")
     );
+}
+
+/// `clock` says `drawing` while a frame given to the GPU has not ended, and nothing of it otherwise.
+#[test]
+fn the_clock_says_that_a_frame_is_being_drawn() {
+    let mut mcp = Mcp::new(ClockMode::Manual);
+    mcp.server.compositor().hold_frames(HeldFrames::InFlight);
+    mcp.call("seat", json!({"action": "create"}));
+    // Past the refresh of the seat's output.
+    std::thread::sleep(Duration::from_millis(40));
+    let drawing = mcp.call("clock", json!({"action": "advance", "by_ms": 40}));
+    let given = test_renderer() == RendererKind::Vulkan;
+    assert_eq!(
+        drawing["json"].get("drawing"),
+        given.then_some(&json!(true)),
+        "{drawing}"
+    );
+    mcp.server.compositor().hold_frames(HeldFrames::Free);
+    let ended = mcp.call("clock", json!({"action": "now"}));
+    assert_eq!(ended["json"].get("drawing"), None, "{ended}");
 }
 
 /// A server that cannot reap children starts no program, and says so.

@@ -18,8 +18,8 @@ yuna-types = { path = "../yuna-types" }
 
 [dev-dependencies]
 proptest.workspace = true
-# The dma-bufs the tests share with a GPU, made of a memfd.
-rustix = { workspace = true, features = ["fs"] }
+# The dma-bufs the tests share with a GPU, made of a memfd; the clock its times are told on.
+rustix = { workspace = true, features = ["fs", "time"] }
 # The machine's load, which `examples/compose.rs` reads beside its timings: the repository reads it
 # one way.
 yuna-bench = { path = "../yuna-bench" }

@@ -60,15 +60,15 @@ read again.
   output's physical size through fractional scale and a viewport, is scaled when drawn: where its
   window geometry starts inside its surface, its right and bottom edges may blend up to one pixel
   of its margin ([Scale](ARCHITECTURE.md#scale)). Kept: such a client's pixels are scaled anyway.
-- The lead's floor and margin, 2 ms and 1 ms, are KWin's. On the GPU at 4K and 240 Hz, with
-  two `vkcube` on lavapipe, 0 or 1 frame in 2,400 was missed in C5's runs; the lead itself was
-  not read there ([measurements](measurements.md)). On llvmpipe it sits at its cap, one period.
+- The lead's floor and margin, 2 ms and 1 ms, are KWin's, kept at M2.8e: shorter ones missed more
+  frames of those recorded, at 1080p and 240 Hz ([measurements](measurements.md)). No 4K frame was
+  recorded so. On llvmpipe, the lead sits at its cap, one period.
   [ADR-0076](adr/0076-input-to-present-read-by-mode.md)'s budget, no frame missed, is missed:
-  0.4 to 0.9 % on llvmpipe at 1080p, 0 or 1 frame in 2,400 on the GPU at 4K. Paid at Stage 2a, M2.8e
-  (time), whose lead comes from the GPU's timestamps; meanwhile each late frame is
-  named by its record, `late` in MCP's `frames`
-  ([ADR-0155](adr/0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md)); its
-  budget is checked on KMS at Stage 2b.
+  0.4 to 0.9 % on llvmpipe at 1080p, 0 or 1 frame in 2,400 on the GPU at 4K; the lead that
+  comes from the GPU's timestamps, with Vulkan, still missed 2 in 1,800 on lavapipe at 1080p on a
+  quiet machine, and none on the GPU, the first two frames of a run apart. Each late frame is named by its record, `late` in MCP's `frames`
+  ([ADR-0155](adr/0155-a-frames-identity-an-opaque-id-numbered-rings-and-a-frames-tool.md)); Paid
+  at Stage 2b, on KMS, where the budget counts.
 - `Compositor::advance`, which the tests use, may run virtual time ahead of real time, while
   [ADR-0118](adr/0118-frames-presentation-times-and-the-clock.md) says never while real clients
   are connected. Kept: MCP's `clock` refuses it, and in the tests every client is the test's own.
@@ -858,7 +858,8 @@ Yuna's code were not traced.
 - The parity script's timed tier has no control for a frame's CPU time (`spin-draw` moves it 3 %
   against 4 % in `partial`), the GPU tier's memory or the soak; inside `agent-headless` the other
   programs' GPU load cannot be read, so a timed case on the GPU is void unless asked by hand. Paid
-  at Stage 2a, M2.8e (time), whose GPU figures need them.
+  at Stage 2a, M2.9 (Vulkan the default): the tier draws with GLES until then, and M2.8e (time), first
+  named here, measured Vulkan with runs of its own ([measurements](measurements.md)).
 - About one start in thirty of `yuna mcp` on llvmpipe at 4K takes 95 to 101 ms to `seat create`'s
   reply, against a median of 88, on a quiet machine with a full `TMPDIR`; why is not known. ADR-0100's
   budget is judged on an empty `TMPDIR` (the owner's choice, 2026-11-21), where the longest of 20
@@ -1323,7 +1324,8 @@ and Yuna drawing with it
   ([ADR-0211](adr/0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md)). With Vulkan,
   each such frame is counted (`Counters::frames_with_unfinished_images`) and the program named in the
   log, once, and its total when it leaves; with GLES, nothing says it. The owner decides whether Yuna
-  copies such images on what is counted, after M2.8e (time).
+  copies such images on what is counted, before M2.9 (Vulkan the default). No program of M2.8e's
+  runs did it.
 - A driver that gives no fence has Yuna's frame wait, or show an image not finished, as before
   ADR-0211: by their sources, Intel's on Xe but through Mesa's Vulkan, and perhaps NVIDIA's own,
   not read. So does a commit let go early: of a client with too many waiting, or of a window that a
@@ -1331,6 +1333,11 @@ and Yuna drawing with it
 - The commits that wait for their drawing are bounded in number, 512 a client, not in memory: 256
   that each carried an input region of 100,000 rectangles took 489 MiB. A client needs a drawing
   that lasts to do so. Paid at M2.16, which sets the bound on a client's memory (ADR-0164).
+- An image not drawn shows when a synchronised subsurface removes its buffer, then commits another,
+  while one under it waits: two stories of `crates/yuna/tests/headless/late_drawing.rs` that commit at
+  random find it now and then, with GLES and with Vulkan, and fail
+  ([#33](https://github.com/HoneySlatt/Yuna/issues/33)). No program known does so. Paid at M2.16, which
+  replaces Smithay's queue.
 - Each plane counts as a fence: a client whose images have three planes has the 172nd that waits no
   longer held. Accepted: no program known waits for so many.
 - A dmabuf is imported at each swap of a client's buffers
@@ -1347,22 +1354,35 @@ and Yuna drawing with it
   `linux-dmabuf`.
 - Without memory for a frame's staging buffer, every buffer it copies is missing, not the largest
   alone. Paid at M2.10 (captures and the GPU's loss), which exhausts the memory on demand.
-- Yuna's loop waits for each frame, as with GLES: a slow one holds the input and the clients for as
-  long, up to 3.7 s seen once with `--gpu` and GLES
+- With GLES, the default, Yuna's loop waits for each frame: a slow one holds the input and the clients
+  for as long, up to 3.7 s seen once with `--gpu`
   ([#25](https://github.com/HoneySlatt/Yuna/issues/25)). One cause is found, a wait for what clients
   draw, and is gone but for the programs above (ADR-0210, ADR-0211); that it made the wait seen is not
-  shown. What is left is one GPU's queue: Yuna's drawing starts after what clients gave the GPU
-  before it, a median of 32 ms and 75 at the longest, seen beside a program made slow ([measurements](measurements.md)). Paid at
-  M2.8e (time), which asks for a higher priority and weighs drawing off the loop.
+  shown. With Vulkan the loop waits for no frame
+  ([ADR-0226](adr/0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md)). Paid at M2.9, which
+  removes GLES.
+- On one GPU, Yuna's drawing starts after what clients gave the GPU before it: a frame comes as late as
+  they are slow ([measurements](measurements.md)). Mesa refuses Yuna a higher priority without a
+  privilege (ADR-0226). Agents' Yunas stay so, by ADR-0135; the session's is weighed at Stage 2b.
+- With Vulkan, one or two frames still hold the loop when windows open or close
+  ([measurements](measurements.md)): 26 to 38 ms in the kernel's call that takes the GPU's work, when
+  a program saturates the GPU; 7 to 14 ms once a Yuna, while RADV opens its shaders' cache on the disk.
+  The owner accepted them on 2026-12-25, over giving the work from another thread now. Paid at M2.11
+  (uwui hosted), which settles who gives work to the GPU's queues.
+- With Vulkan, the loop still waits for the copy of a capture, and the GPU makes it after every frame
+  given before, another output's included. Paid at M2.10 (captures), which reads back off the loop.
+- With Vulkan, a client that commits a buffer again while a frame that shows it is in flight, another
+  shown between the two, is told it may draw in it when that frame ends, though its surface shows it:
+  Smithay tells so for each commit. No program known does. Paid at M2.16, which owns the buffers.
 - After a frame that failed, the output shows nothing new until something changes or is captured:
-  nothing draws it again by itself, with GLES either; a late one is drawn again. No test has the
+  nothing draws it again by itself, with GLES either; an overdue one is drawn again. No test has the
   renderer refuse a frame in Yuna. Paid at M2.10, with the GPU lost on demand.
-- With Vulkan, no test sees four faults of Yuna's own: a late frame's causes lost
-  (`crates/yuna/src/frames.rs`); a buffer too large not logged (`scene/mod.rs`); a dmabuf's memory
+- With Vulkan, no test sees six faults of Yuna's own: an overdue frame's causes lost, and what a
+  frame of the size or scale before says it holds (`Flight::superseded`), another check
+  standing beside it (`crates/yuna/src/flights.rs`); a frame overdue by its 5 seconds, which the tests make so at once
+  (`render/watch.rs`); a buffer too large not logged (`scene/mod.rs`); a dmabuf's memory
   allocated without saying which image it is for, and imports let go but not yet freed left out of
   their count (`crates/yuna-render`). Paid at M2.10, with the frames that fail on demand.
-- An output removed while its frame is late leaves imported the dmabufs of that frame, until another
-  frame is drawn. Paid at M2.10 (the GPU's loss).
 - A surface hidden keeps the buffer it showed last, one, its pool mapped, though its client
   destroyed it: the feed reads what shows alone. Paid at M2.16 (the store, wired), which owns the
   buffers.

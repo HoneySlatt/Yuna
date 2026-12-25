@@ -166,11 +166,15 @@ impl WlcsCompositor {
     pub fn settle(&mut self) -> Result<(), Error> {
         let started = Instant::now();
         self.compositor.dispatch(Some(Duration::ZERO))?;
-        while let Some(due) = self.compositor.next_deadline() {
+        loop {
             let now = self.compositor.now();
-            if due > now + 2 * self.refresh {
-                break;
-            }
+            let soon = now + 2 * self.refresh;
+            let due = match self.compositor.next_deadline() {
+                Some(due) if due <= soon => due,
+                // The loop wakes when the frame ends, and may arm a refresh then.
+                _ if self.compositor.is_drawing() => soon,
+                _ => break,
+            };
             let Some(left) = SETTLE_LIMIT.checked_sub(started.elapsed()) else {
                 tracing::debug!("Yuna did not settle in {SETTLE_LIMIT:?}; the hook answers");
                 break;

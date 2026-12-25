@@ -6,7 +6,9 @@
   client is told) and [0058](0058-what-yuna-takes-from-the-owners-other-projects.md) (hidden
   games, `fifo-v1` and `commit-timing-v1`); superseded in part by
   [0172](0172-hidden-windows-get-no-frame-callbacks-hidden-games-keep-their-pace.md) (hidden
-  windows' frame callbacks)
+  windows' frame callbacks) and by
+  [0226](0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md)
+  (when frame callbacks go out, how a drawing is timed)
 - Date: 2026-11-18
 
 ## Context

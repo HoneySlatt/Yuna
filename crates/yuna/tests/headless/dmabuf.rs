@@ -11,13 +11,13 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::os::fd::AsFd;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustix::fs::{SealFlags, fcntl_add_seals};
 use wayland_client::Proxy;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::{self, Flags};
-use yuna::{Compositor, RendererKind};
+use yuna::{Compositor, HeldFrames, RendererKind};
 use yuna_ipc::Command;
 use yuna_types::{PixelRect, WindowId};
 
@@ -629,31 +629,29 @@ fn a_late_frame_keeps_the_dmabuf_it_reads() {
     }
     let window = client.open_window(&mut compositor);
     client.ack(window);
-    let until = Instant::now() + Duration::from_secs(60);
-    // On a loaded machine a frame may be done before Yuna asks: another is then drawn.
-    let late = loop {
-        assert!(Instant::now() < until, "no frame came late");
-        compositor.set_frame_bound(Duration::ZERO);
-        let drawn = compositor.counters().frames_drawn;
-        let buffer = shared_buffer(&mut client, GREEN);
-        show(&mut compositor, &mut client, window, &buffer);
-        if compositor.counters().frames_drawn == drawn {
-            break buffer;
-        }
-    };
-    // Another takes its place, and nothing draws: Yuna has not asked whether the frame is done.
-    let next = shared_buffer(&mut client, BLUE);
-    client.attach_buffer(window, &next, SHARED_SIDE, SHARED_SIDE);
-    client.commit(window);
-    client.roundtrip(&mut compositor);
-    client.roundtrip(&mut compositor);
-    assert!(!client.state.released.contains(&late), "released too soon");
-
-    compositor.set_frame_bound(Duration::from_secs(60));
-    while !client.state.released.contains(&late) {
-        assert!(Instant::now() < until, "never released");
-        run_armed_deadlines(&mut compositor);
+    for held in [HeldFrames::InFlight, HeldFrames::Overdue] {
+        compositor.hold_frames(held);
+        let read = shared_buffer(&mut client, GREEN);
+        show(&mut compositor, &mut client, window, &read);
+        assert!(compositor.is_drawing(), "{held:?}");
+        // Another takes its place, which waits for the frame to end.
+        let next = shared_buffer(&mut client, BLUE);
+        client.attach_buffer(window, &next, SHARED_SIDE, SHARED_SIDE);
+        client.commit(window);
         client.roundtrip(&mut compositor);
+        client.roundtrip(&mut compositor);
+        assert!(!client.state.released.contains(&read), "{held:?}: too soon");
+
+        // Its client has it back with nothing drawn since, and the renderer reads it no more: a
+        // frame of another output would else wait for what the client draws there.
+        compositor.hold_frames(HeldFrames::Free);
+        compositor
+            .dispatch(Some(Duration::ZERO))
+            .expect("the compositor dispatches");
+        assert_eq!(compositor.imported_bytes(), Some(0), "{held:?}");
+        client.roundtrip(&mut compositor);
+        assert!(client.state.released.contains(&read), "{held:?}: never");
+        run_armed_deadlines(&mut compositor);
     }
     let pixel = compositor
         .read_pixels(OUTPUT, PixelRect::pixel(100, 100))

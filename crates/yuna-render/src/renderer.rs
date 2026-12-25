@@ -15,9 +15,10 @@ use yuna_scene::{Content, Owner, RenderList};
 use yuna_types::{BufferId, DeviceId, FrameId, PixelRect};
 
 use crate::canvas::{Blended, Canvas, Commands, Pictures, TIMES};
+use crate::clock::Calibration;
 use crate::dmabuf::Dmabuf;
 use crate::error::RenderError;
-use crate::gpu::{Gpu, HostBuffer, Image, LAST_WAIT, Use, WHOLE_IMAGE};
+use crate::gpu::{Gpu, HostBuffer, Image, LAST_WAIT, QueuePriority, Use, WHOLE_IMAGE};
 use crate::pipelines::{PipelineCompiler, Pipelines, STAGES, Set, picture_format, target_format};
 use crate::plan::{
     Constants, Contents, Draw, Join, Picture, Plan, Source, Step, constants, to_clip,
@@ -35,6 +36,9 @@ pub struct Renderer {
     barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     /// The submissions made.
     submitted: u64,
+    /// The device's clock against the system's, as last read; none before, or on a device that
+    /// cannot tell.
+    calibration: Option<Calibration>,
 }
 
 /// What the renderer's frames read, let go together once the last is done.
@@ -66,9 +70,31 @@ pub struct Frame {
     submission: u64,
 }
 
-/// How long the GPU took for a frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Waits for a renderer's frames from another thread than the one that draws
+/// ([`Renderer::waiter`]). It keeps the device open while it lives.
+pub struct FrameWaiter {
+    gpu: Arc<Gpu>,
+}
+
+impl fmt::Debug for FrameWaiter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FrameWaiter").finish_non_exhaustive()
+    }
+}
+
+impl FrameWaiter {
+    /// Waits until the GPU is done with `frame`, one of its renderer's, `timeout` at most.
+    pub fn wait(&self, frame: &Frame, timeout: Duration) -> Result<(), RenderError> {
+        self.gpu.wait(frame.submission, timeout)
+    }
+}
+
+/// How long the GPU took for a frame, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuTimes {
+    /// When it began and ended, on the system's `CLOCK_MONOTONIC`, to some microseconds; none on a
+    /// device whose clock is not told against it.
+    pub span: Option<Range<Duration>>,
     /// The clients' pixels copied to their textures.
     pub copies: Duration,
     /// The entries, and the final steps.
@@ -105,11 +131,13 @@ impl fmt::Debug for Renderer {
 
 impl Renderer {
     /// Opens `device`, to blend and to draw into images of `formats`: `Unorm8`, `Unorm10` or both.
-    /// Its pipelines are not compiled yet ([`Renderer::compiler`]).
+    /// Its queue has `priority` if the driver grants it, else a normal one
+    /// ([`Renderer::priority`]). Its pipelines are not compiled yet ([`Renderer::compiler`]).
     pub fn open(
         vulkan: &Vulkan,
         device: &DeviceInfo,
         formats: &[BlendFormat],
+        priority: QueuePriority,
     ) -> Result<Renderer, RenderError> {
         if formats
             .iter()
@@ -117,7 +145,7 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported("16-bit floats"));
         }
-        let gpu = Arc::new(Gpu::open(Arc::clone(&vulkan.shared), device)?);
+        let gpu = Arc::new(Gpu::open(Arc::clone(&vulkan.shared), device, priority)?);
         Ok(Renderer {
             held: Some(Held {
                 pipelines: Arc::new(Pipelines::new(&gpu, formats)?),
@@ -127,6 +155,7 @@ impl Renderer {
             plan: Plan::default(),
             barriers: Vec::new(),
             submitted: 0,
+            calibration: None,
         })
     }
 
@@ -149,6 +178,18 @@ impl Renderer {
     /// The device it draws on.
     pub fn device(&self) -> DeviceId {
         self.gpu.id
+    }
+
+    /// The priority of its queue, as the driver granted it.
+    pub fn priority(&self) -> QueuePriority {
+        self.gpu.priority
+    }
+
+    /// What waits for its frames on a thread of the caller's, while this one draws others.
+    pub fn waiter(&self) -> FrameWaiter {
+        FrameWaiter {
+            gpu: Arc::clone(&self.gpu),
+        }
     }
 
     /// The formats and modifiers of the dmabufs it imports; none on a device that cannot. All are
@@ -253,6 +294,7 @@ impl Renderer {
             plan,
             barriers,
             submitted,
+            calibration: _,
         } = self;
         let Held {
             pipelines,
@@ -430,17 +472,17 @@ impl Renderer {
         self.gpu.wait(frame.submission, timeout)
     }
 
-    /// How long the GPU took for `frame`, drawn into `canvas`; none before it is done, once its
-    /// image was used again, or on a device that tells no time.
+    /// How long the GPU took for `frame`, drawn into `canvas`, and when; none before it is done,
+    /// once its image was used again, or on a device that tells no time.
     pub fn gpu_times(
-        &self,
+        &mut self,
         canvas: &Canvas,
         frame: &Frame,
     ) -> Result<Option<GpuTimes>, RenderError> {
         if !Arc::ptr_eq(&self.gpu, &canvas.gpu) {
             return Err(RenderError::Foreign);
         }
-        let Some((period, mask)) = self.gpu.clock else {
+        let Some(clock) = &self.gpu.clock else {
             return Ok(None);
         };
         let image = match canvas.images.get(frame.image) {
@@ -460,13 +502,14 @@ impl Renderer {
         }
         .map_err(RenderError::at("read a frame's times"))?;
         let [start, copied, drawn] = ticks;
-        let between = |from: u64, to: u64| {
-            let ticks = to.wrapping_sub(from) & mask;
-            Duration::from_nanos((ticks as f64 * period) as u64)
-        };
+        self.calibration = clock.calibrated(self.calibration)?;
+        let span = self
+            .calibration
+            .map(|read| clock.monotonic(&read, start)..clock.monotonic(&read, drawn));
         Ok(Some(GpuTimes {
-            copies: between(start, copied),
-            drawing: between(copied, drawn),
+            span,
+            copies: clock.between(start, copied),
+            drawing: clock.between(copied, drawn),
         }))
     }
 
@@ -571,6 +614,14 @@ impl Renderer {
     pub fn forget(&mut self, buffer: BufferId) {
         if let Some(held) = &mut self.held {
             held.textures.forget(buffer);
+            held.textures.collect();
+        }
+    }
+
+    /// Frees what it was told to forget while the GPU still read it, and that the GPU is done with
+    /// now: a frame's end, which draws nothing.
+    pub fn collect(&mut self) {
+        if let Some(held) = &mut self.held {
             held.textures.collect();
         }
     }

@@ -30,6 +30,7 @@ use crate::canary::ParityCanary;
 use crate::capture::{CaptureSize, CaptureTarget, CaptureTicket, CapturedFrame};
 use crate::clock::{Clock, ClockMode};
 use crate::colour::SurfaceColourDescription;
+use crate::flights::HeldFrames;
 use crate::frame_record::{FramePage, PageLimits};
 use crate::input::PointerDescription;
 use crate::keymap::KeyboardLayout;
@@ -556,6 +557,17 @@ impl Compositor {
             },
         )
         .map_err(|e| Error::EventLoop(e.error.to_string()))?;
+        if config.renderer == RendererKind::Vulkan {
+            let (done, source) = make_ping().map_err(|e| Error::EventLoop(e.to_string()))?;
+            insert_source(
+                &handle,
+                Wake::of(Source::FrameDone),
+                source,
+                |(), &mut (), state| state.end_frames_done(),
+            )
+            .map_err(|e| Error::EventLoop(e.error.to_string()))?;
+            state.watch_frames(done)?;
+        }
         let mut sockets = HashMap::new();
         let socket_name = match socket {
             Some(socket) => {
@@ -1285,9 +1297,24 @@ impl Compositor {
         self.event_loop.handle()
     }
 
-    /// The clock's earliest armed deadline; none at rest.
+    /// The clock's earliest armed deadline; none at rest, nor while each output that waits for one
+    /// has a frame being drawn ([`Compositor::is_drawing`]).
     pub fn next_deadline(&self) -> Option<Duration> {
         self.state.clock.next_deadline()
+    }
+
+    /// Whether a frame it gave to the GPU is still being drawn: the loop wakes when it ends, and may
+    /// then arm a refresh. With no deadline armed either, Yuna is at rest. Never with GLES, and on
+    /// the manual clock only one that takes more than 5 seconds, or that a test holds
+    /// ([`Compositor::hold_frames`]).
+    pub fn is_drawing(&self) -> bool {
+        self.state.has_frames_out()
+    }
+
+    /// How many frames the GPU was given and is not known done with, those of outputs that went
+    /// included: 32 at most. 0 with GLES.
+    pub fn frames_out(&self) -> usize {
+        self.state.frames_out()
     }
 
     /// How many dmabuf formats, each a fourcc code and a modifier, clients are offered through
@@ -1727,12 +1754,11 @@ impl Compositor {
         self.state.draw_hook = Some(Box::new(hook));
     }
 
-    /// Has the Vulkan renderer wait for each frame `bound` at most, in place of its 5 seconds: a
-    /// test gives too little, to have a frame late. No effect with GLES.
-    pub fn set_frame_bound(&mut self, bound: Duration) {
-        if let Some(feed) = &mut self.state.scene_feed {
-            feed.set_frame_bound(bound);
-        }
+    /// Has each frame given to the GPU from now on held in flight, or overdue, as `held` says, in place
+    /// of ending when it is drawn; [`HeldFrames::Free`] ends those held, at the clock's time: a test
+    /// then chooses what happens meanwhile. No effect with GLES, which draws in the call.
+    pub fn hold_frames(&mut self, held: HeldFrames) {
+        self.state.hold_frames(held);
     }
 
     /// The bytes the Vulkan renderer holds of what its clients show; none with GLES.
@@ -1789,12 +1815,13 @@ impl Compositor {
 
     /// The pixels of `region` of `output`'s last frame, in physical pixels from its top-left
     /// corner, as bytes R, G, B, A, row by row from the top. Refused for an unknown output, an
-    /// empty region, and a region not wholly on the output.
+    /// empty region, and a region not wholly on the output. Waits for a frame being drawn.
     pub fn read_pixels(&mut self, output: OutputId, region: PixelRect) -> Result<Vec<u8>, Error> {
         let index = self
             .state
             .output_index(output)
             .ok_or_else(|| Error::Refused(format!("no output {}", output.0)))?;
+        self.state.wait_for_flight(index);
         let virtual_output = &mut self.state.outputs[index];
         let (width, height) = (virtual_output.mode.width(), virtual_output.mode.height());
         if region.width == 0 || region.height == 0 {

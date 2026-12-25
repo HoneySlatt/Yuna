@@ -68,6 +68,8 @@ pub enum Source {
     SeatSocket,
     /// The drawing a client's commit waited for is done (`waits.rs`).
     ClientFence,
+    /// The GPU is done with a frame of Yuna's (`flights.rs`), with the Vulkan renderer.
+    FrameDone,
     /// A seat's socket, its Wayland socket or its IPC socket, listens again, after an `accept`
     /// that failed paused it.
     SocketPause,
@@ -157,13 +159,14 @@ pub enum Source {
 
 impl Source {
     /// How many there are.
-    pub const COUNT: usize = 41;
+    pub const COUNT: usize = 42;
 
     /// Every source, in the order results give them.
     pub const ALL: [Source; Source::COUNT] = [
         Source::Clients,
         Source::SeatSocket,
         Source::ClientFence,
+        Source::FrameDone,
         Source::SocketPause,
         Source::IpcSocket,
         Source::ClockRefresh,
@@ -210,6 +213,7 @@ impl Source {
             Source::Clients => "clients",
             Source::SeatSocket => "seat_socket",
             Source::ClientFence => "client_fence",
+            Source::FrameDone => "frame_done",
             Source::SocketPause => "socket_pause",
             Source::IpcSocket => "ipc_socket",
             Source::ClockRefresh => "clock_refresh",
@@ -255,7 +259,7 @@ impl Source {
     /// outputs' refreshes and presentations, its programs and their init, its closing, its Xwayland, its
     /// accessibility and session buses and calls, its clipboard's reads and writes, and the display's wakes in
     /// which one of its clients had something. The others are Yuna's own parts: the fences of every
-    /// client's drawing, watched together, the signals,
+    /// client's drawing, watched together, the ends of every output's frames, the signals,
     /// the test seams' waker, MCP's input and output, its encoders, its waiting calls and its
     /// captures' timers, the throttle every program shares, the hidden windows', the X11
     /// answers' and the drags' deadlines.
@@ -477,7 +481,7 @@ impl DrawCause {
 
 /// The causes an output's next frame has so far, and the clients whose commits it shows: one
 /// entry each, so at most the clients connected.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct PendingCauses {
     causes: Causes,
     committers: Vec<u64>,

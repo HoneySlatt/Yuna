@@ -2,7 +2,9 @@
 
 - Status: Accepted; supersedes in part 0205 (the name of a buffer in shared memory, and the files
   of the feed that name Smithay) and 0206 (whose generations are unique); superseded in part by 0210
-  (no `--gpu` and no `linux-dmabuf` with Vulkan; a buffer's name never used again once let go)
+  (no `--gpu` and no `linux-dmabuf` with Vulkan; a buffer's name never used again once let go) and by
+  [0226](0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md)
+  (the loop waits for each frame)
 - Date: 2026-12-24
 
 ## Context

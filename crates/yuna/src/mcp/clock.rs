@@ -45,11 +45,16 @@ impl Server {
     fn clock_json(&self) -> Value {
         let now = self.compositor.now();
         let manual = self.compositor.clock_mode() == ClockMode::Manual;
-        json!({
+        let mut clock = json!({
             "mode": if manual { "manual" } else { "real" },
             "now_ns": now.as_nanos() as u64,
             "real_now_ns": self.compositor.real_now().as_nanos() as u64,
             "next_deadline_ns": self.compositor.next_deadline().map(|at| at.as_nanos() as u64),
-        })
+        });
+        // Said while it is true alone: an agent that steps the clock reads this at every frame.
+        if self.compositor.is_drawing() {
+            clock["drawing"] = json!(true);
+        }
+        clock
     }
 }

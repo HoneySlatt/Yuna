@@ -19,12 +19,13 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **A new high tier** from 2026-12-18: a Ryzen 7 7800X3D and an RX 9070 XT
   ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). The
   rivals were measured again there from 2026-12-23 to 25, and the budgets set anew
-  ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)). At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
-  `--gpu=NODE` names another (ADR-0201).
+  ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)). `--gpu` draws on the primary GPU,
+  `--gpu=NODE` on another (ADR-0201).
 - **M2.7c** and **M2.8a** to **M2.8c** done on 2026-12-24 (ADR-0202 to ADR-0208), **M2.8d** on
-  2026-12-25 (ADR-0210), **M2.8d2**, **M2.8f** and **M2.14** the same day (ADR-0211, 0217, 0219 to
-  0221). Waiting for the owner: M2.8b's frame timed on the laptop ([owner runs](owner-runs.md)).
-  Next: **M2.8e**.
+  2026-12-25 (ADR-0210), **M2.8d2** to **M2.8f** and **M2.14** the same day (ADR-0211, 0217, 0219 to
+  0221, 0226). Waiting for the owner: M2.8b's frame on the laptop ([owner runs](owner-runs.md)); the
+  timed parity run; copying images drawn in while shown ([debt](debt.md#the-vulkan-renderer)).
+  Next: **M2.9**.
 - **A design session on Yuna's uses** was held on 2026-12-25, building nothing: its facts are in the
   [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories
   (ADR-0212); colour
@@ -86,8 +87,8 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   the scene, checked against Smithay's
   ([ADR-0205](adr/0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md)).
 - **M2.8a2 Late frames at 240 Hz**, asked by SlimeEngine ([needs](client-needs.md)). Done: a loaded
-  machine makes them, and Yuna's software drawing makes them worse than Weston's
-  ([measurements](measurements.md)). Not the deadline's lead.
+  machine makes them, Yuna's software drawing more than Weston's
+  ([measurements](measurements.md)).
 - **M2.8b The Vulkan renderer, alone.** Done, but for the laptop's times: `yuna-render`, from render
   lists, with no compositor
   ([ADR-0206](adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md),
@@ -107,10 +108,11 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0211](adr/0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md)).
   *Done when* a client's fence held back holds no frame of Yuna's; true but for one that draws in the
   image it shows, counted, and a wait let go early ([debt](debt.md#the-vulkan-renderer)).
-- **M2.8e Time.** The queue's priority a parameter, the deadline led from the GPU's timestamps
-  ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
-  *Done when* M2.8a2's runs under load are made again on lavapipe, drawing off the loop weighed on
-  their figures.
+- **M2.8e Time.** Done: with Vulkan, the loop waits for no frame; the lead from the GPU's timestamps,
+  the queue's priority a parameter
+  ([ADR-0226](adr/0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md),
+  [measurements](measurements.md)). *Done when* M2.8a2's runs under load are made again on lavapipe,
+  drawing off the loop weighed on them.
 - **M2.8f What colour asks of the core.** Done: a group faded or rounded drawn as one picture; the
   blend target's curve and the luminance of 1.0
   ([ADR-0217](adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
@@ -171,7 +173,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8d2, M2.8f, M2.14, M2.18a to M2.18d done |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8f, M2.14, M2.18a to M2.18d done |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

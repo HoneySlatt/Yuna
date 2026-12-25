@@ -40,7 +40,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, TestRunner, contextualize_config};
 use rustix::event::{EventfdFlags, eventfd};
 use wayland_client::protocol::wl_surface::WlSurface;
-use yuna::{ClockMode, Compositor, Config, OWNER_SEAT, OutputMode};
+use yuna::{ClockMode, Compositor, Config, HeldFrames, OWNER_SEAT, OutputMode};
 use yuna_ipc::Command;
 use yuna_motion::Settings;
 use yuna_types::{Direction, OutputId, Tiling, WindowId};
@@ -76,7 +76,8 @@ enum Animations {
 enum Images {
     Drawn,
     /// Two images in three are drawn late, up to 6 steps after their commit: which ones, and by how
-    /// much, follows from their order alone, so that a sequence replays.
+    /// much, follows from their order alone, so that a sequence replays. With Vulkan, so are Yuna's
+    /// own frames: of every seven steps, three keep them in flight, and one makes them overdue.
     Late,
 }
 
@@ -1381,6 +1382,13 @@ fn run(
         compositor.set_fence_of_buffer(move |_| late.borrow_mut().next());
     }
     for (index, step) in steps.iter().enumerate() {
+        if images == Images::Late {
+            compositor.hold_frames(match index % 7 {
+                1..=3 => HeldFrames::InFlight,
+                5 => HeldFrames::Overdue,
+                _ => HeldFrames::Free,
+            });
+        }
         let mut asked = None;
         match step {
             Step::Client { who, request } => {
@@ -1411,6 +1419,7 @@ fn run(
         }
         late.borrow_mut().end_step();
     }
+    compositor.hold_frames(HeldFrames::Free);
     late.borrow_mut().over = true;
     late.borrow_mut().end_step();
     settle(&mut compositor, &mut sentinel, &mut clients);
@@ -1429,6 +1438,14 @@ fn run(
             settle(compositor, &mut sentinel, &mut clients);
         });
         prop_assert_eq!(check(&compositor), Ok(()));
+    }
+    if images == Images::Late {
+        // A frame held counts in its output's lead as long as it was: half a second after it ended,
+        // it is forgotten, and the lead is the shortest again.
+        compositor
+            .advance(Duration::from_millis(500))
+            .expect("the manual clock moves");
+        settle(&mut compositor, &mut sentinel, &mut clients);
     }
     let quiet = compositor.now() + 3 * PERIOD;
     compositor

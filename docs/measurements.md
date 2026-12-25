@@ -9,6 +9,58 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.8e — Yuna's drawing off its event loop (2026-12-25)
+
+On the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT and the processor's own GPU), Linux 7.3.9,
+Mesa 26.3.2, governor `powersave`, the GPU's level left to itself. **The machine was quiet**: the
+owner had every other session pause; the other programs used 0.2 to 0.6 cores throughout. *Waits* is
+`04b2912`, whose loop waits for each frame with Vulkan; *off the loop* is the milestone's code
+([ADR-0226](adr/0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md)).
+
+- **M2.8a2's runs under load again**: SlimeEngine's `window` example, Vulkan on lavapipe, 600 frames
+  asked at 240 a second, output of 1920 × 1080 at 240 Hz, compositor, example and four busy
+  processes held to four threads, release builds, eight rounds in turn. A frame is late past 6 ms after
+  the one before. Medians of the eight, their least and most between brackets:
+
+  | Compositor | Frames a second | Late, of 589 | 99 % under, ms | Its CPU a frame, ms |
+  |---|---:|---:|---:|---:|
+  | GLES on llvmpipe, the default | 93 (88–107) | 586 (573–589) | 15.7 | 6.33 |
+  | Vulkan on lavapipe, waits | 75 (73–85) | 589 (588–589) | 20.1 | 7.69 |
+  | Vulkan on lavapipe, off the loop | 89 (79–112) | 586 (582–588) | 18.1 | 7.73 |
+  | Vulkan on the GPU, waits | 190 (182–197) | 175 (146–208) | 10.2 | 0.33 |
+  | Vulkan on the GPU, off the loop | 196 (188–202) | 146 (123–181) | 10.1 | 0.37 |
+  | Weston, pixman | 209 (207–215) | 98 (64–111) | 7.8 | 0.83 |
+
+  Off the loop presents no fewer frames and no more late ones than waiting in 8 rounds of 8 on
+  lavapipe, and in 7 of 8 on the GPU, where it costs 0.04 ms more of the processor a frame. It does not
+  close the gap with Weston: on the processor, the drawing's own cost decides, as at M2.8a2.
+- **Beside a slow program**, `scripts/slow-client.py`, debug builds, 1080p at 60 Hz, 4 s each, one run
+  a case. The time of a frame, and how long one held the loop, in ms:
+
+  | Yuna draws on, with Vulkan | the slow program on | waits: median | longest | off the loop: median | longest | the loop held, longest |
+  |---|---|---:|---:|---:|---:|---:|
+  | RX 9070 XT | the same | 0.7 | 16.1 | 0.6 | 7.1 | 6.9 |
+  | the processor's GPU | RX 9070 XT | 1.7 | 19.0 | 1.5 | 7.9 | 7.2 |
+  | RX 9070 XT | the processor's GPU | 0.9 | 1.7 | 0.5 | 1.7 | 1.5 |
+  | the processor's GPU | the same | 32.7 | 40.9 | 33.0 | 41.2 | 38.7 |
+
+  On one saturated GPU a frame is as late as before, but the loop is held 0.4 ms by the median frame,
+  not 33. **One or two frames a run still hold it**, past the 5 ms set as the bound before the
+  measures. Traced: 26 to 38 ms, when a window opens or closes on the saturated GPU, in the kernel's
+  call that takes the GPU's work (`DRM_IOCTL_AMDGPU_CS`); 7 to 14 ms, once a Yuna, while RADV opens
+  its cache of its own shaders on the disk. With GLES, the longest frame held it 75 ms.
+- **The lead's floor and margin kept**, 2 and 1 ms. The drawings of ten runs of 1,800 frames, quiet
+  and loaded, were replayed under shorter pairs. 1 ms and 1 ms misses as many or more: 6 frames of
+  1,778 for 2 in one loaded run on the GPU, 1 for 0 in a quiet one. 1 ms and 0.5 ms shortens the mean
+  lead from 3.0 to 1.6 ms on a quiet GPU, and misses 9 and 10 frames for 4 and 2 when loaded. In 2.4 s
+  runs, the shorter pairs seemed free.
+- **On a quiet machine**, the same example, 1,800 frames, its cores its own, two runs each: 0 late with
+  GLES on llvmpipe, 2 and 2 with Vulkan on lavapipe, 0 and 14 on the GPU. By
+  its record, Yuna presented late the first two frames of each run, and two more in each on lavapipe;
+  the 14 are refreshes for which the example had given nothing yet.
+- **ADR-0139's timed parity run** waits for the owner's go: it takes over half an hour. One run on
+  `main` serves M2.8d2, M2.8f, M2.14 and this milestone.
+
 ## M2.14 — Selections and text (2026-12-25)
 
 No frame, start or memory budget is touched: nothing here runs while a frame is made, and nothing at
@@ -46,7 +98,8 @@ On the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT, the processor's own GPU
 
   With the slow program on the RX 9070 XT, no frame waited before either: medians of 1.0 to 3.4 ms
   on both sides. The slow program shows as many images before and after. On two
-  GPUs, no frame waits for it any more; on one, Yuna's drawing still queues behind the program's, which M2.8e weighs.
+  GPUs, no frame waits for it any more; on one, Yuna's drawing still queues behind the program's, which M2.8e left so
+  ([above](#m28e--yunas-drawing-off-its-event-loop-2026-12-25)).
 - **Nearly every image of the slow program comes undrawn**: Yuna woke for a fence for 92 to 99 % of the slow program's
   commits.
 - **The disk held Yuna's loop**, not a client: with its log on the machine's btrfs disk, full of other

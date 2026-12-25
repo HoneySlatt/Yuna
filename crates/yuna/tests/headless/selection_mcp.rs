@@ -214,11 +214,12 @@ fn text_read(mime_types: &[&str], mime: &str, text: &str) -> Value {
            "bytes": text.len(), "truncated": false, "timed_out": false})
 }
 
-/// Waits for the compositor's deadlines to pass, then checks that 300 ms of the server's loop
+/// Waits for the compositor's deadlines to pass and its frames to end, then checks that 300 ms of the server's loop
 /// wake nothing: no write or read left polling.
 fn assert_quiet(mcp: &mut Mcp) {
     let deadline = Instant::now() + PATIENCE;
-    while mcp.server.compositor().next_deadline().is_some() {
+    while mcp.server.compositor().next_deadline().is_some() || mcp.server.compositor().is_drawing()
+    {
         assert!(
             Instant::now() < deadline,
             "a deadline is armed again and again"

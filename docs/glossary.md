@@ -213,6 +213,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   A *minimised window* is hidden too, but gets none.
 - **Home output**: the output a workspace goes back to when that output returns after being
   unplugged ([ADR-0018](adr/0018-workspaces.md)).
+- **In flight** (a frame): given to the GPU, which has not finished it; the event loop goes on, and
+  ends it when the GPU has (`flights.rs`,
+  [ADR-0226](adr/0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md)). Not to be confused
+  with the captures in flight.
 - **Inconclusive** (parity): a timed figure whose pairs, at their cap, show it neither no worse
   than its threshold nor worse; it never passes
   ([ADR-0142](adr/0142-parity-a-pinned-baseline-figures-in-classes-three-verdicts.md)).
@@ -320,6 +324,10 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Ordered group** (scene): a group whose children lie along one axis, a strip of columns, kept
   ordered by position, so that a latch finds the first visible one by binary search
   ([ADR-0189](adr/0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md)).
+- **Overdue frame**: a frame in flight that the GPU has not finished after 5 seconds: its refresh has
+  failed, and its output shows nothing new until the GPU is done with it
+  ([ADR-0226](adr/0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md)). A frame *late* is
+  another thing: one presented after the refresh it aimed at.
 - **Override-redirect**: said of an X11 window its client places itself, past its manager:
   menus, tooltips, a drag's icon.
 - **Owed commands** (X11): the commands Yuna sent a seat's X11 window manager that its thread

@@ -22,7 +22,7 @@ use rustix::ioctl::{Ioctl, IoctlOutput, Opcode, ioctl, opcode};
 use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
 use yuna_render::{
     BufferInfo, BufferPixels, Canvas, ClientBuffers, DeviceInfo, Dmabuf, DmabufPlane, Frame,
-    Renderer, Vulkan,
+    QueuePriority, Renderer, Vulkan,
 };
 use yuna_scene::{
     Batch, BufferSize, Colour, Content, Effects, Entry, Filter, JoinedGroup, Latch, NewBuffer,
@@ -72,13 +72,18 @@ pub fn vulkan() -> &'static Vulkan {
 
 /// A renderer on lavapipe, or on the GPU asked.
 pub fn renderer(formats: &[BlendFormat]) -> Renderer {
+    renderer_of(formats, QueuePriority::Normal)
+}
+
+/// The same, its queue of `priority` if the driver grants it.
+pub fn renderer_of(formats: &[BlendFormat], priority: QueuePriority) -> Renderer {
     let devices = vulkan().devices().expect("the devices");
     let wanted = |device: &&DeviceInfo| match asked_gpu() {
         Some(asked) => matches!(device.id, DeviceId::Gpu { minor, .. } if minor == asked),
         None => device.id == DeviceId::Processor,
     };
     let device = devices.iter().find(wanted).expect("the device");
-    Renderer::open(vulkan(), device, formats).expect("a renderer")
+    Renderer::open(vulkan(), device, formats, priority).expect("a renderer")
 }
 
 /// Fails if the validation layer found a fault in anything the tests asked of Vulkan so far.

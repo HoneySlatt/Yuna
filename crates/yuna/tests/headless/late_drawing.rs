@@ -15,7 +15,7 @@ use rustix::event::{EventfdFlags, eventfd};
 use wayland_client::Proxy;
 use wayland_client::protocol::wl_surface::WlSurface;
 use yuna::rest::Source;
-use yuna::{Compositor, OWNER_SEAT, PageLimits};
+use yuna::{Compositor, HeldFrames, OWNER_SEAT, PageLimits};
 use yuna_types::WindowId;
 
 use crate::client::{Client, Parent, Placement};
@@ -1101,8 +1101,22 @@ fn moves(reopen: bool) -> impl Strategy<Value = Vec<Move>> {
     prop::collection::vec(one, 1..40)
 }
 
-/// Runs `moves`; when `late`, fails if an image not drawn is on the screen after any of them.
-fn end_of(moves: &[Move], late: bool) -> Result<End, TestCaseError> {
+/// What becomes of the frames of the move of number `at`, when some are held: two moves in three end
+/// with one in flight, or overdue.
+fn held_at(at: usize) -> HeldFrames {
+    [
+        HeldFrames::InFlight,
+        HeldFrames::InFlight,
+        HeldFrames::Free,
+        HeldFrames::Overdue,
+        HeldFrames::Overdue,
+        HeldFrames::Free,
+    ][at % 6]
+}
+
+/// Runs `moves`, some with Yuna's own frames `held` ([`held_at`]); when `late`, fails if an image not
+/// drawn is on the screen after any of them.
+fn end_of(moves: &[Move], late: bool, held: bool) -> Result<End, TestCaseError> {
     let mode = yuna::OutputMode::new(480, 270, 60.0, 1.0).expect("a mode");
     let mut compositor = Compositor::new(yuna::Config {
         outputs: vec![mode],
@@ -1150,6 +1164,9 @@ fn end_of(moves: &[Move], late: bool) -> Result<End, TestCaseError> {
         height: 270,
     };
     for (now, one) in moves.iter().enumerate() {
+        if held {
+            compositor.hold_frames(held_at(now));
+        }
         match *one {
             Move::Commit { surface, image } => {
                 let Some((wl_surface, sub, _)) = surfaces[surface].clone() else {
@@ -1274,6 +1291,7 @@ fn end_of(moves: &[Move], late: bool) -> Result<End, TestCaseError> {
     for (_, _, drawing) in &drawing {
         drawing.done();
     }
+    compositor.hold_frames(HeldFrames::Free);
     settle(&mut compositor, &mut client);
     // One whose parent is gone, or that has none, is not shown.
     let middle_is_shown = matches!(surfaces[1], Some((_, _, true)));
@@ -1318,14 +1336,24 @@ proptest! {
     /// they had been drawn at once.
     #[test]
     fn late_images_end_as_images_drawn_at_once(moves in moves(false)) {
-        let (late, at_once) = (end_of(&moves, true)?, end_of(&moves, false)?);
+        let (late, at_once) = (end_of(&moves, true, false)?, end_of(&moves, false, false)?);
         prop_assert_eq!(late, at_once);
+    }
+
+    /// Whatever two windows ask while the GPU draws Yuna's frames, or while one is overdue: once all
+    /// are drawn, the output shows what it would have had each been drawn at once, and every buffer
+    /// has gone back to its client.
+    #[test]
+    fn frames_held_end_as_frames_drawn_at_once(moves in moves(false)) {
+        let (late, at_once) = (end_of(&moves, false, true)?, end_of(&moves, false, false)?);
+        prop_assert!(late.pixels == at_once.pixels, "the output differs");
+        prop_assert_eq!(late.released, at_once.released);
     }
 
     /// With windows that close and open again, nothing not drawn shows either. Their order may
     /// differ, so the ends are not compared.
     #[test]
     fn windows_opened_again_show_nothing_undrawn(moves in moves(true)) {
-        end_of(&moves, true)?;
+        end_of(&moves, true, false)?;
     }
 }

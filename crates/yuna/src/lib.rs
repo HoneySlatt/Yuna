@@ -37,6 +37,7 @@ mod dialog;
 mod dmabuf;
 mod events;
 mod fences;
+mod flights;
 mod frame_record;
 mod frames;
 mod input;
@@ -87,6 +88,7 @@ pub use compositor::{
 };
 #[doc(hidden)]
 pub use compositor::{ClientKey, Waker};
+pub use flights::HeldFrames;
 pub use frame_record::{
     CommitRecord, FrameOutcome, FramePage, FrameRecord, InputDevice, InputKind, InputRecord,
     KEPT_COMMITS, KEPT_FRAMES, KEPT_INPUTS, PageLimits,

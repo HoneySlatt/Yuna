@@ -10,15 +10,15 @@ use std::time::Duration;
 
 use smithay::utils::{Physical, Rectangle};
 use yuna_colour::steps::BlendFormat;
-use yuna_render::{Canvas, DeviceInfo, Frame, RenderError, Renderer, Vulkan};
+use yuna_render::{Canvas, DeviceInfo, Frame, QueuePriority, RenderError, Renderer, Vulkan};
 use yuna_types::{DeviceId, PixelRect};
 
 use super::{Device, gpu};
 use crate::Error;
 use crate::output::OutputMode;
 
-/// How long Yuna waits for a frame to be drawn. Past it the frame fails, and the output's next ones
-/// too until it is done.
+/// How long a frame may be drawn before it is overdue (`flights.rs`), and how long the manual clock, or
+/// a caller of the library's that reads pixels, waits for one.
 pub(crate) const FRAME_BOUND: Duration = Duration::from_secs(5);
 
 /// The format an output is drawn in: 8 bits a colour, red first in memory.
@@ -42,11 +42,15 @@ pub(super) fn open(device: &Device) -> Result<Renderer, Error> {
             })?,
         Device::Gpu(asked) => find_gpu(&devices, asked.as_deref())?,
     };
-    let renderer = Renderer::open(&vulkan, device, &[FORMAT]).map_err(failed)?;
+    let renderer =
+        Renderer::open(&vulkan, device, &[FORMAT], QueuePriority::Normal).map_err(failed)?;
     if let Some(compiler) = renderer.compiler() {
         compiler.run().map_err(failed)?;
     }
     tracing::info!(device = device.name, "the renderer draws through Vulkan");
+    // Yuna asks for a normal one, for agents always (ADR-0135): the one granted, so that a frame's
+    // log can be weighed against a game's.
+    tracing::info!(priority = ?renderer.priority(), "the renderer's GPU priority");
     Ok(renderer)
 }
 
@@ -79,11 +83,13 @@ fn render_node(major: u32, minor: u32) -> PathBuf {
     Path::new("/dev/dri").join(name)
 }
 
-/// What an output is drawn into: one image, drawn again each frame, since the loop waits for each.
+/// What an output is drawn into: one image, drawn again each frame, since an output has one frame
+/// in flight at most.
 #[derive(Debug)]
 pub(crate) struct VulkanTarget {
     pub(crate) canvas: Canvas,
-    /// The output's last frame, which the image holds; none before the first, and once one failed.
+    /// The output's last frame, which the image holds; none before the first, while one is drawn,
+    /// and once one failed.
     pub(crate) frame: Option<Frame>,
     /// Whether the scene must give the next list whole, changed or not: the image does not hold the
     /// last one.
@@ -107,7 +113,15 @@ impl VulkanTarget {
         self.frame.is_some()
     }
 
-    /// Has the next frame drawn whole.
+    /// The image holds `frame`, done. One that lacked a client's pixels, or the memory to join a
+    /// group as one picture, is shown, and the next is drawn whole.
+    pub(crate) fn holds(&mut self, frame: Frame) {
+        self.frame = Some(frame);
+        self.whole_next = frame.missing > 0 || frame.layered;
+    }
+
+    /// The image holds no frame any more: the next is drawn whole, unless one in flight takes its
+    /// place first ([`VulkanTarget::holds`]).
     pub(crate) fn draw_whole(&mut self) {
         self.frame = None;
         self.whole_next = true;

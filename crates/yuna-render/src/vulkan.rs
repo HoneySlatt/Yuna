@@ -63,8 +63,8 @@ impl fmt::Debug for Vulkan {
 
 /// The instance, alive while anything made from it is.
 pub(crate) struct Instance {
-    /// Held, never read: it keeps the loader's library mapped, where the functions live.
-    _entry: ash::Entry,
+    /// It keeps the loader's library mapped, where the functions live.
+    pub(crate) entry: ash::Entry,
     pub(crate) instance: ash::Instance,
     validation: Option<Validation>,
 }
@@ -149,12 +149,12 @@ impl Vulkan {
         let instance = unsafe { entry.create_instance(&info, None) }
             .map_err(RenderError::at("start Vulkan"))?;
         let mut shared = Instance {
-            _entry: entry,
+            entry,
             instance,
             validation: None,
         };
         if validation {
-            let utils = ext::debug_utils::Instance::new(&shared._entry, &shared.instance);
+            let utils = ext::debug_utils::Instance::new(&shared.entry, &shared.instance);
             messenger_info.p_next = std::ptr::null();
             // SAFETY: the instance is alive with its extension on; the messenger's user data is
             // `messages`, kept in `Validation` until after the messenger is destroyed.

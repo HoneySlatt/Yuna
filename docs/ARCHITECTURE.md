@@ -73,7 +73,8 @@ limits are in its code's documentation, linked from here; why each decision was 
 each its owner, inbox, stop and failure): the *state thread* runs the event loop and everything
 `State` holds, and in `yuna mcp` the server, and never waits on a client, a pipe or an X server;
 each running Xwayland's X11 window manager waits on X11 on a thread of its own; in `yuna mcp`,
-encoder threads make the captures' PNGs, four at most, or the cores less one if fewer. Every thread
+encoder threads make the captures' PNGs, four at most, or the cores less one if fewer; with
+Vulkan, one thread waits for the frames the GPU draws. Every thread
 starts through `tasks::spawn`, which names it `yuna-…`
 ([ADR-0152](adr/0152-the-table-of-tasks-one-spawner-the-x11-manager-inline-at-m2-17.md)).
 
@@ -269,6 +270,7 @@ wires the crate behind a switch.
 | [`security_context.rs`](../crates/yuna/src/security_context.rs) | `wp-security-context-v1`: sandboxes' sockets, and which clients see the sensitive protocols |
 | [`sent_actions.rs`](../crates/yuna/src/sent_actions.rs) | the last keys and buttons each seat's clients were sent |
 | [`selection/`](../crates/yuna/src/selection/mod.rs) | the clipboard, the primary selection, data control and a drag's data; the selections Yuna holds itself |
+| [`flights.rs`](../crates/yuna/src/flights.rs), [`render/watch.rs`](../crates/yuna/src/render/watch.rs) | a frame from its drawing to its end, with Vulkan while the GPU draws it; the task that waits for the GPU |
 | [`capture.rs`](../crates/yuna/src/capture.rs) | captures: which frame, which pixels, the image's mapping |
 | [`screencopy.rs`](../crates/yuna/src/screencopy.rs) | `ext-image-copy-capture-v1`, on captures |
 | [`wlr_screencopy.rs`](../crates/yuna/src/wlr_screencopy.rs) | `wlr-screencopy-unstable-v1`, on captures |
@@ -349,13 +351,15 @@ step; in short:
   moved; and, while the output's motion runs, each refresh. At rest, nothing is armed.
 - **When it is due**: at once when the output is idle; otherwise the output's *lead* before the
   boundary it can reach. The lead is the longest drawing of the last half second, with a floor
-  and a margin, at most one period (`DRAWING_WINDOW`, `DRAWING_FLOOR`, `LEAD_MARGIN`).
+  and a margin, at most one period (`DRAWING_WINDOW`, `DRAWING_FLOOR`, `LEAD_MARGIN`). An output
+  whose last frame the GPU still draws waits for its end ([below](#drawn-through-vulkan)).
 - **At the refresh**:
   1. If the layout changed, the motion takes it and every output is arranged again. Windows are
      told their sizes and states. Each seat's keyboard focus changes window only here.
   2. The motion gives the frame at the time it is shown. The output is drawn if anything on it is
      damaged, and keeps what it drew, which captures cut.
-  3. Frame callbacks go out. Presentation feedback is held until the boundary the frame is shown
+  3. Frame callbacks go out: once the frame is drawn with GLES, once it is given to the GPU with
+     Vulkan. Presentation feedback is held until the boundary the frame is shown
      at, through the output's presentation deadline.
   4. While the motion runs, the next refresh is armed.
 - **A frame's identity**
@@ -430,14 +434,20 @@ M2.9. At a refresh,
 3. has the renderer draw the list into the output's one image: only the damaged parts. `copies.rs`
    copies out of the clients' pools what changed of what shows, into one texture a surface; it gives
    a dmabuf as it is, which the renderer imports and reads where it lies;
-4. waits for the drawing, 5 seconds at most (`FRAME_BOUND`), then gives the list back. A list whose
-   frame is late is kept with the dmabufs it reads, which their clients do not get back, and the
-   output draws nothing until the renderer has done with it, which it asks every
-   `LATE_FRAME_RETRY`.
+4. hands back the frame, *in flight* until the GPU is done with it.
 
-A frame that lacked a client's pixels has the next one drawn whole. After one that failed or came
-late, the image holds none: a late one is drawn again once the renderer is done with it, one that
-failed at the next change or an agent's capture. Captures
+The loop then goes on ([`flights.rs`](../crates/yuna/src/flights.rs),
+[ADR-0226](adr/0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md)). The output holds its
+frame in flight, one at most: its list, the dmabufs it reads, which their clients do not get back, and
+what its refresh found. The task `yuna-gpu` ([`render/watch.rs`](../crates/yuna/src/render/watch.rs))
+waits for it and wakes the loop, which ends it: it reads from the GPU when the drawing ended, takes the
+list back, records the frame, copies its captures, holds its feedback until its boundary, and arms the
+refresh asked meanwhile. On the manual clock, the loop waits for the frame in the call that drew it.
+
+A frame that lacked a client's pixels has the next one drawn whole. One not done after 5 seconds
+(`FRAME_BOUND`) is *overdue*: its refresh has failed, the next ones arrange and call back but draw nothing,
+and the output is drawn again once it is done. After one that failed, the image holds none until
+the next change or an agent's capture. Captures
 read the image back, as with GLES (`SessionRenderer::read_pixels`).
 
 No test draws on a GPU: `scripts/compare-devices.py`, which an agent runs when the renderer changes,

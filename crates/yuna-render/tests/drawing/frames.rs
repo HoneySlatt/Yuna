@@ -1,13 +1,15 @@
 //! A frame's life: what is copied for it, the images it takes, the memory it holds, and what it is
 //! refused for.
 
+use std::time::Duration;
+
 use yuna_colour::steps::BlendFormat;
-use yuna_render::{CANVAS_IMAGES, RenderError, Renderer};
+use yuna_render::{CANVAS_IMAGES, QueuePriority, RenderError, Renderer};
 use yuna_scene::Owner;
-use yuna_types::{BufferRect, ClientId, PixelRect, Rect};
+use yuna_types::{BufferRect, ClientId, DeviceId, PixelRect, Rect};
 
 use crate::common::{
-    Buffers, PATIENCE, RED, Stage, all, assert_valid, draw, noise, read, renderer,
+    Buffers, PATIENCE, RED, Stage, all, assert_valid, draw, noise, read, renderer, renderer_of,
 };
 
 const SIZE: (u32, u32) = (64, 48);
@@ -270,4 +272,52 @@ fn the_pipelines_are_compiled_on_the_callers_thread_before_a_frame() {
         assert_eq!(compiled.join().expect("no panic"), Ok(()));
     });
     assert!(renderer.is_ready());
+}
+
+/// A frame's times on the system's clock lie between its giving and its end as the processor sees
+/// them, and a thread that does not draw can wait for it.
+#[test]
+fn a_frame_is_timed_on_the_systems_clock_and_waited_for_from_another_thread() {
+    let (mut renderer, mut stage, _) = covered();
+    let mut canvas = renderer.canvas(SIZE, FORMAT, 1).expect("a canvas");
+    let list = stage.latch().expect("a list");
+    let now = || {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        Duration::try_from(now).expect("a time since the machine started")
+    };
+    let given = now();
+    let frame = renderer
+        .draw(&list, &mut canvas, &mut stage.buffers)
+        .expect("a frame");
+    let waiter = renderer.waiter();
+    std::thread::spawn(move || waiter.wait(&frame, PATIENCE))
+        .join()
+        .expect("the thread that waits")
+        .expect("the frame done");
+    let ended = now();
+    let times = renderer
+        .gpu_times(&canvas, &frame)
+        .expect("the times")
+        .expect("lavapipe tells the time");
+    let span = times
+        .span
+        .expect("Mesa tells its clock against the system's");
+    // What the two clocks may be apart, read one after the other on a busy machine.
+    let apart = Duration::from_millis(1);
+    assert!(given <= span.start + apart, "{given:?} {span:?}");
+    assert!(span.start <= span.end, "{span:?}");
+    assert!(span.end <= ended + apart, "{span:?} {ended:?}");
+    assert_valid();
+}
+
+/// A queue ahead of the others' is given where the driver grants it, as lavapipe does to all; where
+/// it refuses, the renderer opens all the same.
+#[test]
+fn a_renderer_opens_on_the_priority_the_driver_grants() {
+    assert_eq!(renderer(&[FORMAT]).priority(), QueuePriority::Normal);
+    let ahead = renderer_of(&[FORMAT], QueuePriority::High);
+    if ahead.device() == DeviceId::Processor {
+        assert_eq!(ahead.priority(), QueuePriority::High);
+    }
+    assert_valid();
 }

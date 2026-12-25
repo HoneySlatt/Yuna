@@ -27,6 +27,7 @@ use crate::clock::Deadline;
 use crate::colour::Record;
 use crate::command::refusal;
 use crate::compositor::OutputDescription;
+use crate::flights::Flight;
 use crate::frames::{Drawings, FailedDrawings};
 use crate::render::Target;
 use crate::state::State;
@@ -312,6 +313,8 @@ pub(crate) struct VirtualOutput {
     /// What its last frame drew, bottom to top, as the motion gave it: what a capture of that
     /// frame cuts.
     pub drawn: Vec<Drawn>,
+    /// Its place when that frame was drawn, which `drawn` is told against.
+    pub drawn_on: Rect,
     /// The windows it tells they are visible, in increasing order: as the motion said at the
     /// last arrangement, or at the refresh where its motion ended.
     pub told: Vec<WindowId>,
@@ -321,6 +324,10 @@ pub(crate) struct VirtualOutput {
     /// Why its next refresh draws, noted since its last: what the rest auditor counts a frame
     /// drawn by (`rest.rs`).
     pub draw_causes: crate::rest::PendingCauses,
+    /// Its frame the GPU draws, if any (`flights.rs`).
+    pub flight: Option<Box<Flight>>,
+    /// Since when a refresh is asked that waits for a frame to end: armed once it has.
+    pub refresh_wanted: Option<Duration>,
     /// The frame of its armed refresh, or of its last refresh while none is armed: the id taken
     /// when that refresh was first armed (`frames.rs`).
     pub frame: FrameId,
@@ -444,6 +451,8 @@ impl State {
             rect,
             target,
             drawn_frames: 0,
+            flight: None,
+            refresh_wanted: None,
             colour,
             timing,
             armed_refresh: creation,
@@ -460,6 +469,7 @@ impl State {
             drawings: Drawings::default(),
             placed: Vec::new(),
             drawn: Vec::new(),
+            drawn_on: Rect::new(0.0, 0.0, 0.0, 0.0),
             told: Vec::new(),
             in_motion: false,
             draw_causes: crate::rest::PendingCauses::default(),
@@ -562,11 +572,15 @@ impl State {
         let output = &mut self.outputs[index];
         output.mode = mode;
         if let Some(target) = target {
-            output.target = target;
+            let old = std::mem::replace(&mut output.target, target);
+            self.flight_resized(index, old);
         } else if rescaled {
             output.target.draw_whole(mode);
+            self.flight_rescaled(index);
         }
         if retimed {
+            self.flight_retimed(index);
+            let output = &mut self.outputs[index];
             // The new timing begins at the change, or at the refresh already promised a frame
             // if that is later, which is still presented as promised. Its first refresh after
             // that takes the number the old timing's next would have had, so that refreshes
@@ -718,6 +732,9 @@ impl State {
         let seat = removed.seat;
         for (_, mut feedback) in removed.held_feedback {
             feedback.discarded();
+        }
+        if let Some(flight) = removed.flight {
+            self.keep_flight_aside(*flight, removed.target);
         }
         self.display_handle
             .disable_global::<State>(removed.global.clone());

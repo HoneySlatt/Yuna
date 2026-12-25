@@ -2,10 +2,12 @@
 //! keeps of it: one copy of a surface's shared memory, whichever of its buffers holds it
 //! ([ADR-0208](../../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md)).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wayland_client::protocol::wl_shm::Format;
-use yuna::{CaptureSize, CaptureTarget, ClockMode, Compositor, Config, OutputMode, RendererKind};
+use yuna::{
+    CaptureSize, CaptureTarget, ClockMode, Compositor, Config, HeldFrames, OutputMode, RendererKind,
+};
 use yuna_types::{OutputId, PixelRect};
 
 use crate::client::{Client, pixel_file};
@@ -194,11 +196,11 @@ fn copies_of_what_nothing_shows_are_let_go() {
     assert_eq!(held(&compositor), 0, "its client left");
 }
 
-/// A frame that took longer than Yuna waits is not lost: once the renderer has done with it, Yuna
-/// draws what the output shows, though no client asks for anything, then rests; an agent's capture
-/// shows it.
+/// A frame the GPU takes too long to draw holds the picture alone: the windows are arranged and
+/// called back meanwhile. Once it is done, the output is drawn again though no client asks for
+/// anything, then rests; an agent's capture shows it.
 #[test]
-fn after_a_late_frame_the_output_is_drawn_again_by_itself() {
+fn after_an_overdue_frame_the_output_is_drawn_again_by_itself() {
     if test_renderer() == RendererKind::Gles {
         return;
     }
@@ -210,34 +212,43 @@ fn after_a_late_frame_the_output_is_drawn_again_by_itself() {
     })
     .expect("the compositor starts");
     let seat = compositor.add_seat().expect("an agent's seat");
-    // Large, so that its drawing outlasts a wait of nothing.
     let output = compositor
-        .add_output(seat, mode(3840, 2160))
+        .add_output(seat, mode(640, 480))
         .expect("the seat's output");
     let mut client = Client::connect_to(&mut compositor, seat);
     let window = client.open_window(&mut compositor);
     client.ack(window);
-    let until = Instant::now() + Duration::from_secs(60);
-    // On a loaded machine a frame may be done before Yuna asks: another is then drawn.
-    let mut colours = [RED, BLUE].into_iter().cycle();
-    let colour = loop {
-        assert!(Instant::now() < until, "no frame came late");
-        let colour = colours.next().expect("one of two");
-        compositor.set_frame_bound(Duration::ZERO);
-        let drawn = compositor.counters().frames_drawn;
-        client.attach(window, 3000, 2000, colour);
-        commit_and_draw(&mut compositor, &mut client, window);
-        if compositor.counters().frames_drawn == drawn {
-            break colour;
-        }
-    };
-    compositor.set_frame_bound(Duration::from_secs(60));
+    compositor.hold_frames(HeldFrames::Overdue);
     let drawn = compositor.counters().frames_drawn;
-    while compositor.counters().frames_drawn == drawn {
-        assert!(Instant::now() < until, "nothing draws it again");
-        run_armed_deadlines(&mut compositor);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let colour = BLUE;
+    client.attach(window, 600, 400, RED);
+    client.request_frame(window);
+    commit_and_draw(&mut compositor, &mut client, window);
+    client.roundtrip(&mut compositor);
+    assert_eq!(client.window(window).frames.len(), 1, "called back");
+
+    // A second window changes the first one's place: both are told, and the first, which goes on
+    // drawing, is called back again.
+    let configures = client.window(window).configures.len();
+    let second = client.open_window(&mut compositor);
+    client.ack(second);
+    client.attach(second, 300, 200, colour);
+    client.commit(second);
+    client.attach(window, 600, 400, colour);
+    client.request_frame(window);
+    client.commit(window);
+    client.roundtrip(&mut compositor);
+    run_armed_deadlines(&mut compositor);
+    client.roundtrip(&mut compositor);
+    assert!(client.window(window).configures.len() > configures);
+    assert_eq!(client.window(window).frames.len(), 2, "called back again");
+    assert_eq!(compositor.counters().frames_drawn, drawn);
+
+    compositor.hold_frames(HeldFrames::Free);
+    run_armed_deadlines(&mut compositor);
+    assert_eq!(compositor.counters().frames_drawn, drawn + 1);
+    client.roundtrip(&mut compositor);
+    run_armed_deadlines(&mut compositor);
     assert_rests(&mut compositor);
 
     let whole = CaptureTarget::Output {
@@ -250,7 +261,7 @@ fn after_a_late_frame_the_output_is_drawn_again_by_itself() {
     run_armed_deadlines(&mut compositor);
     let (_, captured) = compositor.take_captures().pop().expect("it is answered");
     let image = captured.expect("the image holds a frame").image();
-    let at = ((1000 * 3840 + 1000) * 3) as usize;
+    let at = ((100 * 640 + 100) * 3) as usize;
     let [blue, green, red, _] = colour.to_le_bytes();
     assert_eq!(image[at..at + 3], [red, green, blue]);
     assert_rests(&mut compositor);

@@ -27,6 +27,7 @@ use crate::output::{OutputMode, VirtualOutput};
 pub(crate) mod gles;
 mod gpu;
 pub(crate) mod vulkan;
+pub(crate) mod watch;
 mod x11_surface;
 
 use x11_surface::{x11_menu_element, x11_window_element};
