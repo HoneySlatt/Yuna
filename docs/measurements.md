@@ -41,7 +41,17 @@ On the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT, the processor's own GPU
   GPU, under load, GTK 4's image differed by a few letters in 8 runs of 36, the wait in place. In 48
   more, each buffer was read when its fence was done, then again: the 7 wrong images came each from a
   buffer already wrong at its fence, which never changed. GTK's or Mesa's fault, not Yuna's.
-- **Its cost at each commit** (one system call a plane if the image is drawn, seven and a wake if not) is not timed: left to a quiet machine.
+- **Its cost at each commit**, counted by the parity script on shared memory, the pinned
+  baseline then the milestone's code: 112,612 then 112,765 instructions a frame of Yuna's own
+  (`partial`), 145,729 then 145,843 (`full`, two commits a frame), the same allocations. The
+  milestone's first code, `3a5413b`, cost some 4,200 instructions and three allocations more a
+  commit, which CI's `parity` refused.
+- **What a dmabuf adds** (one system call a plane if the image is drawn, seven and a wake if not) is
+  not timed: left to a quiet machine.
+- **`motion`'s heap growth is not Yuna's.** It passed its bound in some runs, at 2.86 to 3.03 bytes a
+  frame: Mesa's table of fences (`_mesa_fence_sync`) grew once, by 352 bytes, in the longer run alone.
+  The same program, after the same three cycles of warm-up, grew it in one run and not in another.
+  CI refused `3a5413b` for it in its own run, and not in the next push's, which measured it again.
 
 ## M2.8d — The GPU's buffers with Vulkan (2026-12-25)
 
