@@ -1037,7 +1037,6 @@ impl Compositor {
             self.timer = None;
         }
         self.pause_and_resume_sockets()?;
-        self.serve_sandboxes();
         if let Some(xwayland) = &mut self.xwayland {
             xwayland.handle_notes(&mut self.state, &self.event_loop.handle());
         }
@@ -1051,6 +1050,8 @@ impl Compositor {
             // After the dispatch, never inside it (`colour/protocol.rs`).
             self.state.send_pending_information();
         }
+        // After the clients' requests: nothing else may wake Yuna for a sandbox just committed.
+        self.serve_sandboxes();
         let now = self.state.clock.now();
         while let Some((_, deadline)) = self.state.clock.take_due(now) {
             self.state.fire(deadline);

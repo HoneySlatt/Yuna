@@ -7,6 +7,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use wayland_client::protocol::wl_registry;
 use wayland_client::{EventQueue, delegate_noop};
@@ -258,4 +259,23 @@ fn a_sandbox_ends_with_its_seat_or_its_socket() {
     engine.client.roundtrip(&mut compositor);
     settle(&mut compositor);
     assert_rests(&mut compositor);
+}
+
+/// A sandbox is served from the round that read its `commit` on: at rest no other comes, and its
+/// program would wait for ever.
+#[test]
+fn a_sandbox_is_served_in_the_round_of_its_commit() {
+    let (mut compositor, seat, _) = two_seats();
+    let mut engine = Engine::connect(&mut compositor, seat);
+    settle(&mut compositor);
+    let socket = SandboxSocket::new();
+    engine.context(&socket.listener, &socket.close).commit();
+    engine.client.send();
+    let round = Some(Duration::from_secs(5));
+    compositor.dispatch(round).expect("the commit's round");
+
+    let clients = compositor.client_pids(seat).len();
+    let _program = UnixStream::connect_addr(&socket.address).expect("the sandbox accepts");
+    compositor.dispatch(round).expect("the program's round");
+    assert_eq!(compositor.client_pids(seat).len(), clients + 1);
 }
