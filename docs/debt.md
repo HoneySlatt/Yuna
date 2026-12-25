@@ -1213,10 +1213,6 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   the time for 0.4 to 0.6. At 61, two more: `a_panic_with_no_program_stops_yuna_at_once`, 1.8 s, and
   `a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat`, no session bus in time. Each
   passed when run again. To look at when one of them is next changed.
-- `scripts/compare-devices.py` finds GTK's image to differ about one run in six, on 2026-12-25, the
-  machine loaded: 5 to 33 pixels, a letter with a piece missing, in lavapipe's capture or in the
-  GPU's. It did the same before M2.8f, 2 runs in 12. A frame shown before its client had finished it
-  is likely, not confirmed. To run again once M2.8d2 waits for clients.
 - The bench does not mark as failed a `game` run in which its client showed no frame: one of
   Mutter's three on 2026-12-23. Until it does, a run's frames are read before its figures. Before
   the rivals are next measured, at Stage 2a's exit.
