@@ -347,6 +347,75 @@ fn a_change_of_a_group_damages_what_it_holds_and_nothing_else_does() {
     );
 }
 
+/// A surface its client says is opaque is drawn so where nothing weighs on it: its texels' alpha
+/// counts no more.
+#[test]
+fn an_entry_said_opaque_in_a_faded_group_is_damaged() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let group = stage.group(root, WINDOW);
+    let within = Rect::new(0.0, 0.0, WINDOW.w, WINDOW.h);
+    // Alone in its group, which is drawn straight before and after: nothing else damages it.
+    let surface = stage.surface(group, within, 7, (60, 40));
+    stage.batch.set_opacity(group, 0.5);
+    stage.apply();
+    let view = stage.view(100, 100, 120);
+    latch_and_return(&mut stage.scene, view, 1);
+    stage.batch.set_opaque_region(surface, &[within]);
+    stage.apply();
+    let list = latch(&mut stage.scene, view, 2);
+    assert_eq!(damage_rects(&list), [pixels(10, 10, 60, 40)]);
+    give_back(&mut stage.scene, list);
+}
+
+#[test]
+fn a_workspaces_fade_damages_the_rounded_windows_it_holds() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let workspace = stage.group(root, Rect::new(0.0, 0.0, 100.0, 100.0));
+    let window = window(&mut stage, workspace, WINDOW);
+    stage.batch.set_corner_radius(window.group, 8.0);
+    stage.batch.set_opacity(workspace, 0.5);
+    stage.apply();
+    let view = stage.view(100, 100, 120);
+    latch_and_return(&mut stage.scene, view, 1);
+    stage.batch.set_opacity(workspace, 0.6);
+    stage.apply();
+    let list = latch(&mut stage.scene, view, 2);
+    assert_eq!(damage_rects(&list), [pixels(10, 10, 60, 40)]);
+    give_back(&mut stage.scene, list);
+}
+
+/// A window with a rounded part, shown by itself and by a preview: each time it is a group of its
+/// own, which nothing that changes elsewhere damages.
+#[test]
+fn a_rounded_group_shown_twice_is_not_damaged_by_what_changes_elsewhere() {
+    let mut stage = Stage::new();
+    let root = stage.root;
+    let window = window(&mut stage, root, WINDOW);
+    let part = stage.group(window.group, INSIDE);
+    stage.fill(part, Rect::new(0.0, 0.0, 20.0, 10.0));
+    stage.batch.set_corner_radius(part, 5.0);
+    let preview = stage.id();
+    let top = ZOrder::Top;
+    stage
+        .batch
+        .create_preview(preview, Some(root), top, window.group);
+    stage.place(preview, Rect::new(100.0, 10.0, 60.0, 40.0));
+    let other = stage.fill(root, Rect::new(180.0, 80.0, 4.0, 4.0));
+    stage.apply();
+    let view = stage.view(200, 100, 120);
+    let list = latch(&mut stage.scene, view, 1);
+    assert_eq!(list.groups().len(), 2);
+    give_back(&mut stage.scene, list);
+    stage.batch.set_position(other, Point { x: 184.0, y: 80.0 });
+    stage.apply();
+    let list = latch(&mut stage.scene, view, 2);
+    let damaged = damage_rects(&list);
+    assert!(damaged.iter().all(|rect| rect.x >= 180), "{damaged:?}");
+    give_back(&mut stage.scene, list);
+}
+
 /// A group drawn otherwise than in the last list, flat or apart, is drawn again where it weighs: its
 /// pixels round otherwise.
 #[test]

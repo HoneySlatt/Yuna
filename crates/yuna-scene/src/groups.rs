@@ -4,9 +4,11 @@
 
 use std::ops::Range;
 
+use rustc_hash::FxHashMap;
 use yuna_types::{DeviceRect, PixelRect};
 
 use crate::NodeId;
+use crate::latch::OpaqueRun;
 use crate::region::{Edges, bounding_all};
 
 /// A group of a render list, below opacity 1 or rounded: its entries are together one picture, which
@@ -180,6 +182,55 @@ pub(crate) struct GroupRecord {
     /// The view's count of changes of its groups when it last changed, 1 at least: what its
     /// entries' records keep of it, so that a change of the group is a change of each.
     pub(crate) revision: u32,
+}
+
+/// The groups faded or rounded that a view's lists name. In one place, that a latch leaves alone
+/// while the view shows none: its fields then stay empty.
+#[derive(Debug, Default)]
+pub(crate) struct ViewGroups {
+    /// Those the last list named, each before those it holds, front to back, and where each is, by
+    /// its key.
+    pub(crate) last: Vec<GroupRecord>,
+    pub(crate) place_of: FxHashMap<(NodeId, NodeId), u32>,
+    /// The changes of the view's groups since it was added ([`GroupRecord::revision`]).
+    pub(crate) revisions: u32,
+    /// Those the walk under way named, as `last`; empty between two latches, as all below.
+    pub(crate) next: Vec<GroupRecord>,
+    /// What those the walk is in weigh on, outermost first.
+    pub(crate) open: Vec<Weight>,
+    /// The first of the walk's opaque runs, or all once it is done, with the pieces that hide what
+    /// lies behind every group left; empty if it named none, since none then weighs on them.
+    pub(crate) hiding_runs: Vec<OpaqueRun>,
+    /// Where they are drawn another way than in the last list, though nothing of them changed.
+    pub(crate) reweighed: Vec<Edges>,
+}
+
+impl ViewGroups {
+    /// Whether the last list named none, nor did the walk just done.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.last.is_empty() && self.next.is_empty()
+    }
+
+    /// Ends a latch: makes the walk's groups the last list's.
+    pub(crate) fn turn_over(&mut self) {
+        std::mem::swap(&mut self.last, &mut self.next);
+        self.next.clear();
+        self.hiding_runs.clear();
+        self.reweighed.clear();
+        self.place_of.clear();
+        for (index, record) in self.last.iter().enumerate() {
+            // At most JOINED_DEPTH × ENTRIES_PER_LIST groups.
+            let at = u32::try_from(index).unwrap_or(u32::MAX);
+            self.place_of.insert(record.key, at);
+        }
+    }
+}
+
+/// Adds to the runs that hide what lies behind them those of `opaque_runs` no group has weighed on,
+/// as they are.
+pub(crate) fn fill_hiding_runs(hiding_runs: &mut Vec<OpaqueRun>, opaque_runs: &[OpaqueRun]) {
+    let rest = opaque_runs.get(hiding_runs.len()..);
+    hiding_runs.extend_from_slice(rest.unwrap_or(&[]));
 }
 
 /// Takes what `weight` weighs on in `reach` away from `rect`, and pushes what is left to `out`.

@@ -403,20 +403,21 @@ latch, the list returned), in µs; the other programs used 0.09 cores on average
 ### The scene's latch with rounded windows, counted
 
 M2.8f, `crates/yuna-scene/examples/latch.rs`, instructions a repeat under callgrind, which load does
-not move: 20 repeats taken from 40. In the `rounded` scenes each window has corners of 12 units, its
-subsurface over one of them, so that all are drawn apart
+not move, counted as the parity job does: 20 repeats taken from 40, the digest left out. In the
+`rounded` scenes each window has corners of 12 units, its subsurface over one of them, so that all
+are drawn apart
 ([ADR-0217](adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
 No time was taken.
 
 | Case | 15 square | 15 rounded | 1,500 square | 1,500 rounded |
 |---|---:|---:|---:|---:|
-| Nothing changed | 177 | 177 | 177 | 177 |
-| A commit | 56,661 | 97,945 | 3,733,832 | 7,963,539 |
-| The camera | 80,215 | 172,477 | 7,229,523 | 14,391,819 |
+| Nothing changed | 124 | 124 | 124 | 124 |
+| A commit | 47,513 | 84,686 | 3,494,510 | 7,310,255 |
+| The camera | 73,466 | 161,786 | 6,989,627 | 13,596,172 |
 
-Naming groups costs the square windows, which have none to name, about 39 instructions each a latch:
-with the commit before, a commit took 55,971 instructions and 3,675,229, the camera 79,723 and
-7,191,907. That is 0.5 to 1.6 % more, and no allocation.
+Windows neither faded nor rounded pay for the look at whether they are: over the job's cases but the
+one where nothing changed, 0.3 to 1.4 % more instructions than the commit before, and no
+allocation.
 
 ### `events_look`, in a release build
 

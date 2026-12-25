@@ -41,7 +41,7 @@ use std::ops::Range;
 use rustc_hash::FxHashMap;
 use yuna_types::{BufferRect, BufferSourceRect, FrameId, Point, Rect, Size, Transform};
 
-use crate::groups::{GroupRecord, JoinedGroup};
+use crate::groups::{JoinedGroup, ViewGroups, fill_hiding_runs};
 use crate::list::{Content, Entry, RenderList, Through, ThroughRun};
 use crate::nodes::{Drawing, Group, Kind, Marks, Node, NodeStore, changed_since};
 use crate::region::{Coalescer, DamageSet, Edges, Hidden, bounding_all, subtract_all};
@@ -89,8 +89,6 @@ pub(crate) struct LatchScratch {
     opaque: Vec<Edges>,
     /// Each entry's content damage, one after the other.
     content: Vec<Edges>,
-    /// Where groups are drawn another way than in the last list, though nothing of them changed.
-    reweighed: Vec<Edges>,
     /// For each of `changed`, a box holding what it and the changed entries behind it may lose
     /// to an opaque entry in front: an opaque piece outside it hides nothing that changed.
     behind: Vec<Edges>,
@@ -114,7 +112,6 @@ impl Default for LatchScratch {
             opaque_runs: Vec::new(),
             opaque: Vec::new(),
             content: Vec::new(),
-            reweighed: Vec::new(),
             behind: Vec::new(),
             pieces: Vec::new(),
             spare: Vec::new(),
@@ -141,13 +138,11 @@ struct ChangedEntry {
 }
 
 /// An entry's opaque pieces: its index in the walk's order, front to back, and where its pieces lie
-/// among all the entries'; then those that hide what lies behind every group left since, the same
-/// ones for an entry in no named group.
+/// among all the entries'.
 #[derive(Debug, Clone)]
 pub(crate) struct OpaqueRun {
     pub(crate) entry: u32,
     pub(crate) pieces: Range<usize>,
-    pub(crate) hiding: Range<usize>,
 }
 
 /// What changed in an entry.
@@ -314,8 +309,6 @@ impl Scene {
         scratch.opaque_runs.clear();
         scratch.opaque.clear();
         scratch.content.clear();
-        scratch.reweighed.clear();
-        view.next_groups.clear();
 
         let mut walk = Walk {
             nodes,
@@ -338,12 +331,8 @@ impl Scene {
             through_records: &view.through_records,
             matched: &mut view.matched,
             next: &mut view.next_records,
-            last_groups: &view.groups,
-            group_of: &view.group_of,
-            groups: &mut view.next_groups,
-            group_revisions: &mut view.group_revisions,
-            reweighed: &mut scratch.reweighed,
-            open: groups::OpenGroups::default(),
+            groups: &mut view.groups,
+            open_revision: 0,
             through: None,
             radius_scale: scale.get(),
             full: false,
@@ -384,15 +373,22 @@ impl Scene {
         }
 
         scratch.damage.reset(pixels);
-        hide_and_gather(scratch, &mut view.next_records);
+        let grouped = !view.groups.is_empty();
+        if grouped {
+            fill_hiding_runs(&mut view.groups.hiding_runs, &scratch.opaque_runs);
+        }
+        hide_and_gather(scratch, &view.groups.hiding_runs, &mut view.next_records);
         retire_records(
             view,
             &list.data.throughs,
             &mut scratch.coalescer,
             &mut scratch.damage,
         );
-        for rect in &scratch.reweighed {
-            scratch.coalescer.push(*rect, &mut scratch.damage);
+        if grouped {
+            for rect in &view.groups.reweighed {
+                scratch.coalescer.push(*rect, &mut scratch.damage);
+            }
+            view.groups.turn_over();
         }
         scratch.coalescer.flush(&mut scratch.damage);
         view.latched_revision = Some(revision);
@@ -410,13 +406,14 @@ impl Scene {
             .entries
             .extend(view.records.iter().rev().map(|record| record.entry.clone()));
         turn_runs(&mut list.data.throughs, view.records.len());
-        let entries = view.records.len();
-        list.data
-            .groups
-            .extend(view.groups.iter().map(|record| JoinedGroup {
+        if grouped {
+            let entries = view.records.len();
+            let turned = view.groups.last.iter().map(|record| JoinedGroup {
                 entries: turn(&record.group.entries, entries),
                 ..record.group.clone()
-            }));
+            });
+            list.data.groups.extend(turned);
+        }
         // Taken, not copied: the scratch gets the list's old storage, emptied at the next latch.
         std::mem::swap(&mut list.data.opaque_runs, &mut scratch.opaque_runs);
         std::mem::swap(&mut list.data.opaque, &mut scratch.opaque);
@@ -516,7 +513,10 @@ fn prepare(
 /// some damage behind them enter the region: the others hide nothing that changed, and the
 /// region's bound is kept for those that do. Once the damage covers the view, nothing more is
 /// taken from it, and the region is no longer built.
-fn hide_and_gather(scratch: &mut LatchScratch, records: &mut [Record]) {
+///
+/// What an entry hides is in `hiding_runs`, if the view shows a group, else in the scratch's
+/// `opaque_runs`.
+fn hide_and_gather(scratch: &mut LatchScratch, hiding_runs: &[OpaqueRun], records: &mut [Record]) {
     let LatchScratch {
         changed,
         opaque_runs,
@@ -542,7 +542,12 @@ fn hide_and_gather(scratch: &mut LatchScratch, records: &mut [Record]) {
         }
         *held = reach;
     }
-    let mut runs = opaque_runs.iter().peekable();
+    let runs = if hiding_runs.is_empty() {
+        opaque_runs.as_slice()
+    } else {
+        hiding_runs
+    };
+    let mut runs = runs.iter().peekable();
     for (work, reach) in changed.iter().zip(behind.iter()) {
         // The opaque pieces of the entries in front of this one, as far as they may hide some of
         // what changed here or behind.
@@ -550,7 +555,7 @@ fn hide_and_gather(scratch: &mut LatchScratch, records: &mut [Record]) {
             if damage.is_whole() {
                 continue;
             }
-            for rect in opaque.get(run.hiding.clone()).unwrap_or(&[]) {
+            for rect in opaque.get(run.pieces.clone()).unwrap_or(&[]) {
                 if !rect.intersection(reach).is_empty() {
                     hidden.add(*rect);
                 }
@@ -622,8 +627,9 @@ fn retire_records(
     }
     // Told apart once a latch, not at each record: most views draw no snapshot and no preview.
     if throughs.is_empty() && view.through_records.is_empty() {
+        let record_of = view.record_of.as_mut_slice();
         for (index, record) in view.next_records.iter().enumerate() {
-            if let Some(at) = view.record_of.get_mut(record.entry.node.slot as usize) {
+            if let Some(at) = record_of.get_mut(record.entry.node.slot as usize) {
                 // At most ENTRIES_PER_LIST records.
                 *at = u32::try_from(index).unwrap_or(NO_RECORD);
             }
@@ -633,16 +639,6 @@ fn retire_records(
     }
     std::mem::swap(&mut view.records, &mut view.next_records);
     view.next_records.clear();
-    // Most views show no group faded nor rounded.
-    if !(view.groups.is_empty() && view.next_groups.is_empty()) {
-        std::mem::swap(&mut view.groups, &mut view.next_groups);
-        view.group_of.clear();
-        for (index, record) in view.groups.iter().enumerate() {
-            // At most JOINED_DEPTH × ENTRIES_PER_LIST groups.
-            let at = u32::try_from(index).unwrap_or(u32::MAX);
-            view.group_of.insert(record.key, at);
-        }
-    }
 }
 
 /// The rest of [`retire_records`], for a view that draws, or drew last time, through snapshots or
@@ -733,14 +729,10 @@ struct Walk<'a> {
     through_records: &'a FxHashMap<(NodeId, NodeId), u32>,
     matched: &'a mut [bool],
     next: &'a mut Vec<Record>,
-    last_groups: &'a [GroupRecord],
-    group_of: &'a FxHashMap<(NodeId, NodeId), u32>,
-    /// The groups named so far, each before those it holds.
-    groups: &'a mut Vec<GroupRecord>,
-    group_revisions: &'a mut u32,
-    reweighed: &'a mut Vec<Edges>,
-    /// The named groups the walk is in.
-    open: groups::OpenGroups,
+    groups: &'a mut ViewGroups,
+    /// The revision of the innermost named group the walk is in
+    /// ([`GroupRecord::revision`](crate::groups::GroupRecord::revision)), 0 outside every one.
+    open_revision: u32,
     /// The snapshot or preview the walk is drawing through.
     through: Option<Passage<'a>>,
     /// Device pixels per logical unit of a corner's radius, where the walk stands.
@@ -995,7 +987,7 @@ impl<'a> Walk<'a> {
             node.marks
         };
         if ROOT && self.locked && !node.marks.any(Marks::SHOWN_LOCKED) {
-            // The lock first: a root it hides is never named in the list. A mark of the filter on
+            // The lock first: a root it hides is never an entry of the list. A mark of the filter on
             // that root covers the children the lock would show, so nothing of them is drawn,
             // which is black, as a blank of the root would be; the walk still left something out.
             if FILTERED && marks.any(self.filtered) {
@@ -1156,7 +1148,7 @@ impl<'a> Walk<'a> {
         frame: &Frame,
         chosen: impl Fn(u32) -> bool,
     ) {
-        if frame.opacity < 1.0 || group.radius > 0.0 {
+        if frame.opacity < 1.0 || group.radius.to_bits() != 0 {
             let id = self.id_of::<THROUGH>(slot);
             self.visit_joined::<FILTERED, THROUGH>(id, group, place, frame, chosen);
         } else {
@@ -1349,10 +1341,9 @@ impl<'a> Walk<'a> {
             } else {
                 drawing.opaque_revision
             },
-            group: 0,
         });
-        if self.open.revision != 0 {
-            self.weigh_last(&visible);
+        if self.open_revision != 0 {
+            self.weigh_last();
         }
         let (own, old, content_changed) = match (self.previous(id), self.next.get(index)) {
             (Some((at, record)), Some(new)) => {
@@ -1360,8 +1351,8 @@ impl<'a> Walk<'a> {
                     *matched = true;
                 }
                 let since = record.generation();
-                if record.stamp != frame.stamp || !new.looks_like(record) {
-                    let old = Some((record.visible(), record.stamp == frame.stamp));
+                if record.stamp != new.stamp || !new.looks_like(record) {
+                    let old = Some((record.visible(), new.stands_as(record)));
                     (Own::Whole, old, since != generation)
                 } else if since != generation {
                     let own =
@@ -1473,10 +1464,9 @@ impl<'a> Walk<'a> {
             stamp: frame.stamp,
             description_generation: 0,
             opaque_revision: 0,
-            group: 0,
         });
-        if self.open.revision != 0 {
-            self.weigh_last(&visible);
+        if self.open_revision != 0 {
+            self.weigh_last();
         }
         let (own, old) = match (self.previous(id), self.next.get(index)) {
             (Some((at, record)), Some(new)) => {
@@ -1485,11 +1475,11 @@ impl<'a> Walk<'a> {
                 }
                 // Its content, opacity and corners never change: it looks the same while it lies
                 // in the same place and shows the same part.
-                let same = record.stamp == frame.stamp && new.looks_like(record);
+                let same = record.stamp == new.stamp && new.looks_like(record);
                 if same {
                     (Own::Nothing, None)
                 } else {
-                    let old = Some((record.visible(), record.stamp == frame.stamp));
+                    let old = Some((record.visible(), new.stands_as(record)));
                     (Own::Whole, old)
                 }
             }
@@ -1560,8 +1550,7 @@ impl<'a> Walk<'a> {
         if !opaque.is_empty() {
             self.opaque_runs.push(OpaqueRun {
                 entry,
-                pieces: opaque.clone(),
-                hiding: opaque,
+                pieces: opaque,
             });
         }
         if !matches!(own, Own::Nothing) || old.is_some() {

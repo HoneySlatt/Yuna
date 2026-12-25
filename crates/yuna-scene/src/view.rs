@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use yuna_colour::steps::{BlendTarget, FinalSteps};
 use yuna_types::{FrameId, Point, Scale, Transform};
 
-use crate::groups::GroupRecord;
+use crate::groups::ViewGroups;
 use crate::list::{Content, Entry, RenderList};
 use crate::nodes::Marks;
 use crate::region::{DamageSet, Edges};
@@ -129,7 +129,11 @@ pub(crate) enum PoolSlot {
 pub(crate) struct Record {
     pub(crate) entry: Entry,
     /// The latest stamp of the node and its ancestors up to the view's root, the root's own not
-    /// counted: when one last moved in the tree.
+    /// counted: when one last moved in the tree. In its bits from [`GROUP_SHIFT`] up, the revision
+    /// of the innermost named group that holds it ([`GroupRecord::revision`]), 0 for none. Not in a
+    /// field of its own: a longer record costs the walk 2 instructions an entry.
+    ///
+    /// [`GroupRecord::revision`]: crate::groups::GroupRecord::revision
     pub(crate) stamp: u64,
     /// The generation of its description's index, 0 without one: an index freed and taken by
     /// another description is another colour.
@@ -141,12 +145,26 @@ pub(crate) struct Record {
     ///
     /// [`Drawing::opaque_revision`]: crate::nodes::Drawing::opaque_revision
     pub(crate) opaque_revision: u32,
-    /// The revision of the innermost named group that holds it ([`GroupRecord::revision`]), 0 for
-    /// none.
-    pub(crate) group: u32,
 }
 
+/// Where the revision of an entry's group starts in its record's stamp: below it, a scene whose
+/// nodes move 10,000 times a second counts for three years, then starts again.
+pub(crate) const GROUP_SHIFT: u32 = 40;
+/// The highest revision of a group, which then starts again from 1.
+pub(crate) const GROUP_REVISIONS: u32 = (1 << (u64::BITS - GROUP_SHIFT)) - 1;
+
 impl Record {
+    /// Has it follow the changes of a named group, by the group's `revision`.
+    pub(crate) fn follow_group(&mut self, revision: u32) {
+        self.stamp ^= u64::from(revision) << GROUP_SHIFT;
+    }
+
+    /// Whether neither its node nor one above moved in the tree since `old`, its last record:
+    /// what lies in front of it now did then. A change of its group is no such move.
+    pub(crate) fn stands_as(&self, old: &Record) -> bool {
+        (self.stamp ^ old.stamp) << (u64::BITS - GROUP_SHIFT) == 0
+    }
+
     /// Its content's generation: 0 for a fill.
     pub(crate) fn generation(&self) -> u64 {
         match self.entry.content {
@@ -211,7 +229,6 @@ impl Record {
             && new.description == old_entry.description
             && self.description_generation == old.description_generation
             && self.opaque_revision == old.opaque_revision
-            && self.group == old.group
             && new.opaque == old_entry.opaque
     }
 }
@@ -230,14 +247,8 @@ pub(crate) struct View {
     pub(crate) through_records: FxHashMap<(NodeId, NodeId), u32>,
     /// The record being written by the latch, swapped with `records` at its end.
     pub(crate) next_records: Vec<Record>,
-    /// The groups the last list named, each before those it holds, front to back, and where each is,
-    /// by its key; both empty while the view shows none faded or rounded.
-    pub(crate) groups: Vec<GroupRecord>,
-    pub(crate) group_of: FxHashMap<(NodeId, NodeId), u32>,
-    /// Those of the walk under way, swapped with `groups` at its end.
-    pub(crate) next_groups: Vec<GroupRecord>,
-    /// The changes of its groups since it was added ([`GroupRecord::revision`]).
-    pub(crate) group_revisions: u32,
+    /// The groups its lists name, and the latch's work on them.
+    pub(crate) groups: ViewGroups,
     /// Which of `records` the latch met.
     pub(crate) matched: Vec<bool>,
     /// The damage of each of the last lists after the first, newest at `ring_head`.
@@ -277,10 +288,7 @@ impl View {
             record_of: Vec::new(),
             through_records: FxHashMap::default(),
             next_records: Vec::new(),
-            groups: Vec::new(),
-            group_of: FxHashMap::default(),
-            next_groups: Vec::new(),
-            group_revisions: 0,
+            groups: ViewGroups::default(),
             matched: Vec::new(),
             ring: (0..BUFFER_AGES)
                 .map(|_| DamageSet::new(pixels, DAMAGE_RECTS))

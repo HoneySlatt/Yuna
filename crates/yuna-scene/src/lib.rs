@@ -93,13 +93,16 @@
 //!   Only Yuna's own nodes may be marked ([`Refusal::NotYuna`]). Every list says whether it was
 //!   latched locked ([`RenderList::locked`]). A lock or an unlock draws every view's next list
 //!   whole, so that no buffer mixes pixels drawn locked and unlocked; a root the lock hides is
-//!   never named in a list, its filter's marks covering the children the lock shows.
+//!   never an entry, its filter's marks covering the children the lock shows, but it is named among
+//!   the list's groups if it fades or rounds them.
 //! - **The filter, after the lock** ([`Filter`]). A node marked a cursor or a drag icon
 //!   ([`Batch::set_cursor`]) is left out whole by a view whose filter leaves cursors out. A node
 //!   marked never captured ([`Batch::set_never_captured`]) is drawn by a view that blanks such
 //!   nodes as one opaque black fill at its own place, cut as any entry is, whatever its own opacity
-//!   and corners, faded and rounded with the groups that hold it, and nothing below it is walked: a
-//!   change inside it damages nothing in that view, a move or a new size of it does. A mark covers
+//!   and corners, faded and rounded with the groups that hold it (but for a group within
+//!   [`JOINED_DEPTH`] faded or rounded others, whose fade it does not take), and nothing below it is
+//!   walked: a change inside it damages nothing in that view, a move or a new size of it does. A
+//!   mark covers
 //!   what the node holds, in a view rooted below it too: a window inside a group never captured is
 //!   blanked in its own capture, and a view rooted inside the cursors' group draws nothing when its
 //!   filter leaves the cursors out. An output's filter acts on no mark, and its walk reads none.

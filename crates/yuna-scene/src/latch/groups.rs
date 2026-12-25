@@ -2,47 +2,24 @@
 //! since the last one, and whether its entries are to be drawn apart
 //! ([ADR-0217](../../../../docs/adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
 
-use crate::groups::{GroupRecord, JoinedGroup, Weight, bounding_of, corners, push_unweighed};
+use crate::groups::{
+    GroupRecord, JoinedGroup, Weight, bounding_of, corners, fill_hiding_runs, push_unweighed,
+};
 use crate::region::{Edges, subtract_all};
 use crate::transform::map_rect;
-use crate::view::COVERED;
+use crate::view::{COVERED, GROUP_REVISIONS};
 use crate::{ENTRIES_COMPARED, JOINED_DEPTH, NodeId};
 
 use super::{Frame, Walk};
-
-/// The groups named around where the walk stands, outermost first.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct OpenGroups {
-    weights: [Weight; JOINED_DEPTH],
-    depth: usize,
-    /// The innermost's revision ([`GroupRecord::revision`]), 0 outside every one.
-    pub(super) revision: u32,
-}
-
-impl Default for Weight {
-    fn default() -> Self {
-        Weight::of(Edges::default(), 0.0, 1.0)
-    }
-}
-
-impl OpenGroups {
-    /// Whether one of them weighs on a pixel of `rect`.
-    fn weigh_on(&self, rect: &Edges) -> bool {
-        self.weights[..self.depth]
-            .iter()
-            .any(|weight| weight.meets(rect))
-    }
-}
 
 /// A named group the walk is in.
 pub(super) struct Entered {
     /// Its record in the walk's.
     at: usize,
-    weight: Weight,
     /// The entries before its own.
     first: usize,
-    /// The named groups around it.
-    around: OpenGroups,
+    /// The revision of the named group around it.
+    around: u32,
     /// Whether the last list had it drawn apart; none if it changed since, which damages its
     /// entries whole.
     was_apart: Option<bool>,
@@ -61,12 +38,13 @@ impl Walk<'_> {
         frame: &Frame,
     ) -> Option<(Entered, Frame)> {
         let corner_radius = (radius * self.radius_scale) as f32;
-        if self.open.depth >= JOINED_DEPTH || (frame.opacity >= 1.0 && corner_radius <= 0.5) {
+        if self.groups.open.len() >= JOINED_DEPTH || (frame.opacity >= 1.0 && corner_radius <= 0.5)
+        {
             return None;
         }
         let (width, height) = self.image;
         let destination = map_rect(self.transform, place, width, height).cut_to_device_limit();
-        let around = self.open;
+        let around = self.open_revision;
         let key = (self.through.map_or(id, |through| through.node), id);
         let group = JoinedGroup {
             node: id,
@@ -78,7 +56,7 @@ impl Walk<'_> {
             apart: false,
         };
         let unchanged = self.last_group(key).filter(|last| {
-            last.outer == around.revision
+            last.outer == around
                 && last.group.opacity.to_bits() == group.opacity.to_bits()
                 && last.group.corner_radius.to_bits() == group.corner_radius.to_bits()
                 && last.group.destination == group.destination
@@ -87,26 +65,25 @@ impl Walk<'_> {
         let revision = match unchanged {
             Some(last) => last.revision,
             None => {
-                // Never 0, which says no group.
-                *self.group_revisions = self.group_revisions.checked_add(1).unwrap_or(1);
-                *self.group_revisions
+                // As many as a record's stamp holds, and never 0, which says no group.
+                self.groups.revisions = self.groups.revisions % GROUP_REVISIONS + 1;
+                self.groups.revisions
             }
         };
-        let weight = Weight::of(destination, corner_radius, frame.opacity);
-        self.open.weights[around.depth] = weight;
-        self.open.depth += 1;
-        self.open.revision = revision;
+        self.groups
+            .open
+            .push(Weight::of(destination, corner_radius, frame.opacity));
+        self.open_revision = revision;
         let entered = Entered {
-            at: self.groups.len(),
-            weight,
+            at: self.groups.next.len(),
             first: self.next.len(),
             around,
             was_apart,
         };
-        self.groups.push(GroupRecord {
+        self.groups.next.push(GroupRecord {
             key,
             group,
-            outer: around.revision,
+            outer: around,
             revision,
         });
         let inside = Frame {
@@ -116,17 +93,18 @@ impl Walk<'_> {
         Some((entered, inside))
     }
 
-    /// Has the last entry, whose visible region is `visible`, follow the named groups it is in: a
-    /// change of them is a change of it, and it is not opaque where one weighs on it.
-    // Apart: inlined, it cost the entries in no such group a few instructions.
+    /// Has the last entry follow the named groups it is in: a change of them is a change of it, and
+    /// it is not opaque where one weighs on it.
+    // Apart, and with nothing passed: else the entries in no such group pay about ten instructions.
     #[cold]
     #[inline(never)]
-    pub(super) fn weigh_last(&mut self, visible: &Edges) {
+    pub(super) fn weigh_last(&mut self) {
         let Some(record) = self.next.last_mut() else {
             return;
         };
-        record.group = self.open.revision;
-        if record.entry.opaque && self.open.weigh_on(visible) {
+        record.follow_group(self.open_revision);
+        let visible = record.visible();
+        if record.entry.opaque && self.groups.open.iter().any(|weight| weight.meets(&visible)) {
             record.entry.opaque = false;
             record.opaque_revision = COVERED;
         }
@@ -138,16 +116,18 @@ impl Walk<'_> {
     pub(super) fn leave(&mut self, entered: Entered) {
         let Entered {
             at,
-            weight,
             first,
             around,
             was_apart,
         } = entered;
-        self.open = around;
+        self.open_revision = around;
+        let Some(weight) = self.groups.open.pop() else {
+            return;
+        };
         let entries = first..self.next.len();
         if entries.is_empty() {
             // Nor does any group below it hold one.
-            self.groups.truncate(at);
+            self.groups.next.truncate(at);
             return;
         }
         let visible = bounding_of(self.next[entries.clone()].iter().map(|r| r.visible()));
@@ -159,7 +139,7 @@ impl Walk<'_> {
                 .within(&visible)
                 .any(|zone| self.shows_layers(first, first_run, &zone));
         self.weigh_down(first_run, weight, &visible);
-        let Some(record) = self.groups.get_mut(at) else {
+        let Some(record) = self.groups.next.get_mut(at) else {
             return;
         };
         record.group.entries = entries;
@@ -167,14 +147,14 @@ impl Walk<'_> {
         record.group.apart = apart;
         // Drawn the other way, a pixel may round to another level.
         if was_apart.is_some_and(|was| was != apart) {
-            self.reweighed.extend(weight.within(&visible));
+            self.groups.reweighed.extend(weight.within(&visible));
         }
     }
 
     /// The record of the group of `key` in the view's last list.
     fn last_group(&self, key: (NodeId, NodeId)) -> Option<&GroupRecord> {
-        let at = *self.group_of.get(&key)? as usize;
-        self.last_groups.get(at)
+        let at = *self.groups.place_of.get(&key)? as usize;
+        self.groups.last.get(at)
     }
 
     /// Whether the named group at `at` is rounded where a group below it is: a pixel is then cut
@@ -190,7 +170,7 @@ impl Walk<'_> {
             };
             corners(&place, record.group.corner_radius)
         };
-        let Some((outer, below)) = self.groups.get(at..).and_then(<[_]>::split_first) else {
+        let Some((outer, below)) = self.groups.next.get(at..).and_then(<[_]>::split_first) else {
             return false;
         };
         let outer = squares(outer);
@@ -237,8 +217,9 @@ impl Walk<'_> {
                     if self.pieces.is_empty() {
                         break;
                     }
-                    let hiding = (self.opaque_runs.get(run))
-                        .and_then(|run| self.opaque.get(run.hiding.clone()));
+                    let own = self.opaque_runs.get(run);
+                    let hiding = (self.groups.hiding_runs.get(run).or(own))
+                        .and_then(|run| self.opaque.get(run.pieces.clone()));
                     subtract_all(self.pieces, hiding.unwrap_or(&[]), self.spare);
                 }
                 if !self.pieces.is_empty() {
@@ -260,15 +241,16 @@ impl Walk<'_> {
     /// Takes away, from what the entries of the runs from `first_run` hide, the pixels of `visible`
     /// their group weighs on: past it, they no longer hide anything there.
     fn weigh_down(&mut self, first_run: usize, weight: Weight, visible: &Edges) {
-        for run in self.opaque_runs.iter_mut().skip(first_run) {
+        fill_hiding_runs(&mut self.groups.hiding_runs, self.opaque_runs);
+        for run in self.groups.hiding_runs.iter_mut().skip(first_run) {
             let start = self.opaque.len();
-            for at in run.hiding.clone() {
+            for at in run.pieces.clone() {
                 let Some(&piece) = self.opaque.get(at) else {
                     break;
                 };
                 push_unweighed(piece, weight, visible, self.opaque, self.spare);
             }
-            run.hiding = start..self.opaque.len();
+            run.pieces = start..self.opaque.len();
         }
     }
 }
