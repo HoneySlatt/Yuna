@@ -22,9 +22,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)). `--gpu` draws on the primary GPU,
   `--gpu=NODE` on another (ADR-0201).
 - **M2.7c** and **M2.8a** to **M2.8c** done on 2026-12-24 (ADR-0202 to ADR-0208), **M2.8d** on
-  2026-12-25 (ADR-0210), **M2.8d2** to **M2.8f**, **M2.12a** and **M2.14** the same day (ADR-0211,
-  0217, 0219 to 0221, 0226, 0227). Waiting for the owner: M2.8b's frame on the laptop ([owner
-  runs](owner-runs.md)); the timed parity run; copying images drawn in while shown
+  2026-12-25 (ADR-0210), **M2.8d2** to **M2.8f**, **M2.12a**, **M2.12b** and **M2.14** the same day
+  (ADR-0211, 0217, 0219 to 0221, 0226, 0227, 0229). Waiting for the owner: M2.8b's frame on the
+  laptop ([owner runs](owner-runs.md)); the timed parity run; copying images drawn in while shown
   ([debt](debt.md#the-vulkan-renderer)). Next: **M2.9**.
 - **A design session on Yuna's uses** was held on 2026-12-25, building nothing: its facts are in the
   [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories

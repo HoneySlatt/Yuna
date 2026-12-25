@@ -1240,7 +1240,8 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   `closing_a_seat_ends_its_processes_and_no_other_seats` once, 4.4 s for 4, and
   `a_slowed_program_runs_half_the_time_and_its_stops_wake_nothing` twice, stopped 0.39 and 0.64 of
   the time for 0.4 to 0.6. At 61, two more: `a_panic_with_no_program_stops_yuna_at_once`, 1.8 s, and
-  `a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat`, no session bus in time. Each
+  `a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat`, no session bus in time. Near
+  120, three stories of `x11_selections.rs`, drawn with Vulkan, waited in vain for Xwayland. Each
   passed when run again. To look at when one of them is next changed.
 - The bench does not mark as failed a `game` run in which its client showed no frame: one of
   Mutter's three on 2026-12-23. Until it does, a run's frames are read before its figures. Before
