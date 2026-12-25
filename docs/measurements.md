@@ -19,6 +19,11 @@ rest (the stories end on `assert_rests`).
   holds. Computed, and held by `copies_made_at_once_end_no_other_client`.
 - **Fuzzing** (`scripts/fuzz.sh 120`, a debug build with the address sanitizer): 1,469,266 messages
   and 194,644 connections, 120 s each, no crash once two defects it found were fixed.
+- **`motion`'s heap growth is Mesa's**, not the milestone's. CI refused `54f0953` for it, 2.86 bytes a
+  frame, in two passes of three; the other was cut at its 40 minutes. On the owner's desktop the
+  code before, `3879939`, gave the same 2.86 and `54f0953` -0.72: DHAT's sites differ by one
+  allocation of 352 bytes, `set_rehash` under `_mesa_fence_sync`. The parity script now leaves that
+  one out ([debt](debt.md)).
 - **ADR-0139's timed parity run** waits for the owner's go, as each milestone's does.
 
 ## M2.8d2 — A client's late drawing (2026-12-25)

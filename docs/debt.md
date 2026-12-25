@@ -891,11 +891,11 @@ Yuna's code were not traced.
   place of 2, the pinned baseline's `idle` among them, and the verdict was "worse". Repeated 7
   times, 42 runs of 42 read 2, on both sides. Such a verdict is measured again with `--repeat`
   before it is believed; the threshold stays. Paid at M2.9, which moves the baseline.
-- The parity script may refuse `motion`'s heap growth a frame for what is not Yuna's: Mesa's table of
-  GL fences (`_mesa_fence_sync`) grows once, by 352 bytes, in the longer run alone, at some runs and
-  not others. CI refused `3a5413b` for it once, and not when it measured it again
-  ([measurements](measurements.md)). Such a verdict is read, then CI's job run again. The owner chose
-  on 2026-12-25 to leave the check as it is. Gone at M2.9, with GLES.
+- The parity script leaves one allocation out of the heap's growth a frame: Mesa's table of GL fences,
+  which grows once, by 352 bytes, in the longer run alone at some runs and not others, and had CI
+  refuse `3a5413b`, then `54f0953` twice ([measurements](measurements.md)). The owner chose so on
+  2026-12-25. Every other byte is judged, the fences themselves among them. `FENCE_TABLE`
+  (`crates/yuna-bench/src/parity/valgrind.rs`) goes at M2.9, with GLES.
 
 ## XWayland
 
