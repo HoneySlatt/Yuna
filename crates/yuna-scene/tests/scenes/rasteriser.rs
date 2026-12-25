@@ -284,6 +284,7 @@ const SURFACES: Kinds = |kind| kind == KindOf::Surface;
 const FILLS: Kinds = |kind| kind == KindOf::Fill;
 /// What draws something of its own.
 const DRAWING: Kinds = |kind| matches!(kind, KindOf::Surface | KindOf::Fill);
+const ROUNDED: Kinds = |kind| matches!(kind, KindOf::Surface | KindOf::Fill | KindOf::Group);
 
 #[derive(Debug, Clone)]
 struct ModelNode {
@@ -347,6 +348,9 @@ struct Reach {
     ages_at_their_bound: usize,
     entries_with_a_description: usize,
     translucent_fills_drawn: usize,
+    /// Groups the first view named faded or rounded, to be drawn apart or not.
+    groups_apart: usize,
+    groups_flat: usize,
     made_inert: usize,
     tiles: usize,
     /// Children of ordered strips past one chunk of 128.
@@ -382,6 +386,8 @@ impl Reach {
         self.ages_at_their_bound += other.ages_at_their_bound;
         self.entries_with_a_description += other.entries_with_a_description;
         self.translucent_fills_drawn += other.translucent_fills_drawn;
+        self.groups_apart += other.groups_apart;
+        self.groups_flat += other.groups_flat;
         self.made_inert += other.made_inert;
         self.tiles += other.tiles;
         self.strip_children += other.strip_children;
@@ -773,7 +779,7 @@ impl Run {
                 self.batch.set_opaque_region(self.nodes[index].id, &rects);
             }
             Raw::Radius { pick, radius } => {
-                if let Some(index) = self.pick(pick, DRAWING, false) {
+                if let Some(index) = self.pick(pick, ROUNDED, false) {
                     let radius = [0.0, 1.5, 3.0, 10.0][usize::from(radius) % 4];
                     self.batch.set_corner_radius(self.nodes[index].id, radius);
                 }
@@ -1255,6 +1261,7 @@ impl Run {
     fn check(&mut self, list: &RenderList) -> Result<(), TestCaseError> {
         self.count(list);
         let whole = common::draw_whole(list, &self.contents);
+        prop_assert_eq!(common::layered_though_flat(list), None);
         for entry in list.entries() {
             if let Some(damage) = entry.damage {
                 prop_assert!(
@@ -1296,6 +1303,13 @@ impl Run {
         let reach = &mut self.reach;
         reach.lists_checked += 1;
         let entries = list.entries();
+        for group in list.groups() {
+            if group.apart {
+                reach.groups_apart += 1;
+            } else {
+                reach.groups_flat += 1;
+            }
+        }
         for run in list.throughs() {
             match run.through {
                 Through::Snapshot(_) => reach.entries_through_snapshots += run.entries.len(),
@@ -1323,6 +1337,7 @@ fn check_list(
     images: &mut Vec<Image>,
 ) -> Result<Image, TestCaseError> {
     let whole = common::draw_whole(list, contents);
+    prop_assert_eq!(common::layered_though_flat(list), None);
     for entry in list.entries() {
         if let Some(damage) = entry.damage {
             prop_assert!(

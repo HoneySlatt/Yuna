@@ -4,7 +4,8 @@
 //! [ADR-0213](../../../docs/adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md),
 //! [ADR-0206](../../../docs/adr/0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md),
 //! [ADR-0208](../../../docs/adr/0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md),
-//! [ADR-0210](../../../docs/adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md)).
+//! [ADR-0210](../../../docs/adr/0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md),
+//! [ADR-0217](../../../docs/adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
 //!
 //! This crate is level 2 of the crate map
 //! ([ADR-0159](../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)):
@@ -36,7 +37,8 @@
 //! the image's age, each entry takes the rectangles where it shows, less what the opaque pieces in
 //! front hide. The clients' pixels it needs and lacks are copied to a staging buffer, then to the
 //! buffers' textures; a dmabuf is imported once, taken from its client before the drawing and given
-//! back after. The rectangles are drawn back to front. A view with final steps is drawn into
+//! back after. The rectangles are drawn back to front. A group the list says is drawn apart is first drawn into
+//! an image of its own, which is then drawn as one entry is. A view with final steps is drawn into
 //! an intermediate image, which one more pass takes through them to the canvas.
 //!
 //! # What it promises
@@ -47,6 +49,10 @@
 //! - **What the list says is opaque hides what is behind it.** An entry's opaque pieces
 //!   ([`RenderList::opaque_pieces`](yuna_scene::RenderList::opaque_pieces)) are drawn at alpha 1,
 //!   whatever their texels', and nothing is drawn, nor copied, behind them.
+//! - **A group faded or rounded is one picture** ([`RenderList::groups`](yuna_scene::RenderList::groups)):
+//!   what one of its entries hides of another never shows. Where each pixel shows one of its entries
+//!   alone, that entry is drawn with the group's opacity and corners, and takes no image; elsewhere
+//!   its entries are drawn apart, where they show inside the damage.
 //! - **Every pixel is opaque**: what no entry covers is black.
 //! - **Blended in gamma 2.2 as it is encoded**, in 8 bits or 10, with no conversion (ADR-0213). A
 //!   buffer shown pixel for pixel keeps its exact codes when its bits, the blend's and the output's
@@ -57,7 +63,7 @@
 //! - **The final steps**, in their order: night light, a filter on decoded light, dimming; then an
 //!   ordered dither to the output's codes.
 //! - **No pipeline is made inside a frame** once [`PipelineCompiler::run`] has: they are a closed
-//!   set, 13 for each output format. lavapipe alone still turns one into machine code when it is
+//!   set, 13 for each output format and as many for the images of groups blended in 10 bits. lavapipe alone still turns one into machine code when it is
 //!   first drawn with, unless its cache on disk holds it.
 //! - **Its memory on the device is counted** ([`Renderer::memory`]), and each client's
 //!   ([`Renderer::memory_of`]).
@@ -87,7 +93,9 @@
 //!
 //! Each failure is a [`RenderError`], never a panic. A frame that failed, or lacked a client's
 //! pixels ([`Frame::missing`]), leaves nothing stale: the canvas's next frame is drawn whole. An
-//! entry without its pixels is black where it is opaque, and nothing elsewhere. After
+//! entry without its pixels is black where it is opaque, and nothing elsewhere. Where there is no
+//! memory for the image of a group drawn apart, its layers show through one another
+//! ([`Frame::layered`]). After
 //! [`RenderError::DeviceLost`] the renderer draws nothing more, and no frame still out ends: its
 //! caller gives their lists back and opens another. When the
 //! GPU hangs, what it may still read is left allocated, never freed under it, and a renderer or a
@@ -101,6 +109,12 @@
 //! - What is left to draw is no longer cut past 128 rectangles, those of the damage aside: what an
 //!   opaque piece hides is then drawn too, and covered.
 //! - A pixel of a buffer drawn smaller averages 4 texels a side at most, its middle ones.
+//! - An image for each level of groups drawn apart within one another, at most
+//!   [`JOINED_DEPTH`](yuna_scene::JOINED_DEPTH), each as large as the largest such group drawn and
+//!   never larger than the view, 4 bytes a pixel, or 8 for a view blended in 10 bits. A canvas holds
+//!   them while its lists name such a group, and lets go one when it draws a list that names none, or
+//!   whose groups need a quarter of it at most.
+//!   Each such group past the first breaks the view's pass in two.
 //! - One texture a buffer, as large as it: what bounds a client's buffers bounds its textures. A
 //!   dmabuf takes none of the renderer's memory; it is counted apart ([`GpuMemory::imported`]).
 //!   Nothing is thrown out to make room; a texture there is no memory for is a missing buffer.

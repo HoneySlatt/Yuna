@@ -244,7 +244,8 @@ impl Scene {
                 }
             }
             Op::Radius { radius, .. } => {
-                self.check_kind(index, node, &[KindTag::Surface, KindTag::Fill])?;
+                let kinds = [KindTag::Surface, KindTag::Fill, KindTag::Group];
+                self.check_kind(index, node, &kinds)?;
                 if !is_length(radius) {
                     return Err(invalid);
                 }
@@ -528,7 +529,9 @@ impl Scene {
             Op::Opacity { opacity, .. } => self.with_node(slot, |node| node.opacity = opacity),
             Op::Clip { clip, .. } => self.with_node(slot, |node| node.clip = clip),
             Op::Radius { radius, .. } => self.with_node(slot, |node| {
-                if let Some(drawing) = node.kind.drawing_mut() {
+                if let Some(group) = node.kind.group_mut() {
+                    group.radius = radius;
+                } else if let Some(drawing) = node.kind.drawing_mut() {
                     drawing.radius = radius;
                 }
             }),

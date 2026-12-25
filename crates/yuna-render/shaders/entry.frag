@@ -22,7 +22,7 @@ layout(constant_id = 1) const int JOIN = 0;
 const int REPLACE = 0;
 // Blended over it.
 const int BLEND = 1;
-// Blended over it, inside rounded corners.
+// Blended over it, inside rounded corners: its own, its group's, or both.
 const int ROUNDED = 2;
 
 layout(push_constant) uniform Entry {
@@ -40,8 +40,14 @@ layout(push_constant) uniform Entry {
     // filter, the centres of the source's outermost texels: no texel outside it is ever read.
     vec4 bounds;
     vec2 texel;
+    // Its own, times its groups'.
     float opacity;
     float radius;
+    // The rounded box of the group whose corners cut it (ADR-0217).
+    vec4 group_edges;
+    float group_radius;
+    // 1 where the entry is opaque, whatever its texels' alpha; else 0.
+    float solid;
 };
 
 layout(location = 0) out vec4 result;
@@ -98,10 +104,11 @@ vec4 content(vec2 place) {
 
 #endif
 
-// How much of the pixel lies inside the destination's rounded corners, from 0 to 1.
-float coverage(vec2 place) {
-    vec2 past = max(edges.xy + radius - place, place - (edges.zw - radius));
-    return clamp(radius + 0.5 - length(max(past, 0.0)), 0.0, 1.0);
+// How much of the pixel lies inside the rounded corners of `box`, from 0 to 1. The distances to its
+// edges come first, which are exact: the same in the output and in a picture's image.
+float coverage(vec2 place, vec4 box, float rounding) {
+    vec2 past = max(rounding - (place - box.xy), rounding - (box.zw - place));
+    return clamp(rounding + 0.5 - length(max(past, 0.0)), 0.0, 1.0);
 }
 
 void main() {
@@ -113,7 +120,8 @@ void main() {
     }
     float weight = opacity;
     if (JOIN == ROUNDED) {
-        weight *= coverage(place);
+        weight *= coverage(place, edges, radius) * coverage(place, group_edges, group_radius);
     }
+    shown.a = max(shown.a, solid);
     result = shown * weight;
 }

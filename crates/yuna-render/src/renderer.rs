@@ -3,6 +3,7 @@
 #![expect(unsafe_code, reason = "every call of Vulkan's is unsafe")]
 
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,12 +14,14 @@ use yuna_colour::steps::{AffineFilter, BlendFormat, BlendTarget, FinalSteps};
 use yuna_scene::{Content, Owner, RenderList};
 use yuna_types::{BufferId, DeviceId, FrameId, PixelRect};
 
-use crate::canvas::{Blended, Canvas, Commands, TIMES};
+use crate::canvas::{Blended, Canvas, Commands, Pictures, TIMES};
 use crate::dmabuf::Dmabuf;
 use crate::error::RenderError;
-use crate::gpu::{Gpu, HostBuffer, LAST_WAIT, Use, WHOLE_IMAGE};
-use crate::pipelines::{PipelineCompiler, Pipelines, STAGES, Set, target_format};
-use crate::plan::{Constants, Contents, Join, Plan, constants, shown, to_clip};
+use crate::gpu::{Gpu, HostBuffer, Image, LAST_WAIT, Use, WHOLE_IMAGE};
+use crate::pipelines::{PipelineCompiler, Pipelines, STAGES, Set, picture_format, target_format};
+use crate::plan::{
+    Constants, Contents, Draw, Join, Picture, Plan, Source, Step, constants, to_clip,
+};
 use crate::region::intersection;
 use crate::textures::{ClientBuffers, PIXEL, Textures};
 use crate::vulkan::{DeviceInfo, Vulkan};
@@ -54,6 +57,9 @@ pub struct Frame {
     /// texture: black where they are opaque, nothing elsewhere. An entry's opaque pieces and the
     /// rest of it are two draws. The canvas's next frame is then drawn whole.
     pub missing: usize,
+    /// Whether a group to draw apart was not, for want of memory for its image: its layers show
+    /// through one another. The canvas's next frame is then drawn whole.
+    pub layered: bool,
     /// The dmabufs imported when it was given to the GPU, those it does not read included: a driver
     /// may have it wait for what clients draw in each ([`Renderer::forget`]).
     pub imported: usize,
@@ -218,8 +224,16 @@ impl Renderer {
             .min_by_key(|(_, image)| image.used)
             .ok_or(RenderError::Busy)?;
         let drawn = self.draw_into(list, canvas, at, done, buffers);
-        // What was being drawn into holds part of a frame, or lacks a client's pixels.
-        if !matches!(drawn, Ok(Frame { missing: 0, .. })) {
+        // What was being drawn into holds part of a frame, or lacks a client's pixels or an image.
+        let whole = matches!(
+            drawn,
+            Ok(Frame {
+                missing: 0,
+                layered: false,
+                ..
+            })
+        );
+        if !whole {
             canvas.invalidate();
         }
         drawn
@@ -245,8 +259,9 @@ impl Renderer {
             textures,
         } = held.as_mut().ok_or(RenderError::DeviceLost)?;
         let blend_format = list.target().format();
-        let output_set = pipelines.set(canvas.format)?;
-        let blend_set = pipelines.set(blend_format)?;
+        let output_set = pipelines.set(target_format(canvas.format))?;
+        let blend_set = pipelines.set(target_format(blend_format))?;
+        let picture_set = pipelines.set(picture_format(blend_format))?;
         let stepped = *list.steps() != FinalSteps::NONE || blend_format != canvas.format;
         // 0, drawn whole, for an image of no known list, or of one that is not older.
         let age = |drawn: Option<u64>| {
@@ -269,8 +284,12 @@ impl Renderer {
             canvas.blended = Some(Blended::new(gpu, pipelines, canvas.size, blend_format)?);
         }
         let (size, canvas_format) = (canvas.size, canvas.format);
+        let last_used = canvas.last_used();
         let Canvas {
-            images, blended, ..
+            images,
+            blended,
+            pictures,
+            ..
         } = canvas;
         let image = images.get_mut(at).ok_or(RenderError::Busy)?;
         let blended = blended.as_mut().filter(|_| stepped);
@@ -281,11 +300,28 @@ impl Renderer {
             Some(blended) => list.damage(age(blended.drawn)),
             None => output_damage,
         };
-        plan.make(list, blend_damage);
+        plan.make(list, blend_damage, true);
+        let ready = pictures.ready(
+            gpu,
+            pipelines,
+            &plan.pictures,
+            (size, blend_format),
+            (done, last_used),
+        );
+        let layered = match ready {
+            Ok(()) => false,
+            // Its layers seen through one another, rather than an output that stays as it was for as
+            // long as the group shows.
+            Err(RenderError::OutOfMemory) => {
+                plan.make(list, blend_damage, false);
+                true
+            }
+            Err(error) => return Err(error),
+        };
         let last_rects = plan.push_region(list, output_damage);
         textures.begin(done);
-        for draw in &plan.draws {
-            if let Some(entry) = list.entries().get(draw.entry) {
+        for entry in plan.entries() {
+            if let Some(entry) = list.entries().get(entry) {
                 textures.want(list, entry, pipelines, buffers);
             }
         }
@@ -313,7 +349,6 @@ impl Renderer {
                 times: image.commands.times,
                 layout: pipelines.layout,
                 rects: rects.unwrap_or_default(),
-                size,
             };
             recorder.start();
             if let Some(staging) = staging {
@@ -321,33 +356,45 @@ impl Renderer {
             }
             textures.take_in_place(recorder.commands, submission, barriers);
             recorder.time(1);
-            let missing = match &blended {
-                Some(blended) => {
-                    let into = &blended.image;
-                    recorder.begin(into.handle, into.view, Before::Read(blended.drawn));
-                    let missing = recorder.entries(list, plan, blend_set, textures, submission);
-                    recorder.end();
-                    recorder.to_read(into.handle, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-                    let into = &image.image;
-                    recorder.begin(into.handle, into.view, Before::Copied(image.drawn));
-                    let steps = step_constants(list.steps(), canvas_format, size);
-                    recorder.draw(
-                        output_set.last,
-                        Some(blended.set),
-                        &steps,
-                        last_rects.clone(),
-                    );
-                    recorder.end();
-                    missing
-                }
-                None => {
-                    let into = &image.image;
-                    recorder.begin(into.handle, into.view, Before::Copied(image.drawn));
-                    let missing = recorder.entries(list, plan, blend_set, textures, submission);
-                    recorder.end();
-                    missing
-                }
+            let (into, before) = match &blended {
+                Some(blended) => (&blended.image, Before::Read(blended.drawn)),
+                None => (&image.image, Before::Copied(image.drawn)),
             };
+            let mut frame = Entries {
+                recorder: &recorder,
+                list,
+                plan,
+                pictures,
+                sets: (blend_set, picture_set),
+                textures: &mut *textures,
+                submission,
+                missing: 0,
+            };
+            frame.record(Target {
+                image: into,
+                size,
+                before,
+            });
+            let missing = frame.missing;
+            if let Some(blended) = &blended {
+                recorder.to_read(
+                    blended.image.handle,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                );
+                recorder.begin(&Target {
+                    image: &image.image,
+                    size,
+                    before: Before::Copied(image.drawn),
+                });
+                let steps = step_constants(list.steps(), canvas_format, size);
+                recorder.draw(
+                    output_set.last,
+                    Some(blended.set),
+                    &steps,
+                    last_rects.clone(),
+                );
+                recorder.end();
+            }
             textures.give_back(recorder.commands, barriers);
             recorder.to_read(image.image.handle, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
             recorder.time(2);
@@ -366,6 +413,7 @@ impl Renderer {
             image: at,
             locked: list.locked(),
             missing,
+            layered,
             imported: textures.imported(),
             submission,
         })
@@ -601,13 +649,25 @@ fn write_rects(buffer: &mut HostBuffer, rects: &[[u16; 4]]) {
     }
 }
 
-/// What an image was used for before it is drawn into again, and the list it holds, if known: its
-/// pixels are then kept.
+/// An image to draw into.
+struct Target<'a> {
+    image: &'a Image,
+    /// What of it is drawn into, from its corner.
+    size: (u32, u32),
+    before: Before,
+}
+
+/// What an image was used for before it is drawn into again, and what is kept of its pixels.
+#[derive(Clone, Copy)]
 enum Before {
-    /// Read by the last pass's shader.
+    /// Read by the last pass's shader, holding the list given, if known: its pixels are then kept.
     Read(Option<u64>),
-    /// Copied from, by a capture.
+    /// Copied from, by a capture, holding the list given, if known: its pixels are then kept.
     Copied(Option<u64>),
+    /// Drawn into by this frame, which goes on.
+    Drawn,
+    /// Read as a picture: what of it is drawn into, cleared first.
+    Joined(PixelRect),
 }
 
 /// Records one frame's commands.
@@ -617,7 +677,6 @@ struct Recorder<'a> {
     times: vk::QueryPool,
     layout: vk::PipelineLayout,
     rects: vk::Buffer,
-    size: (u32, u32),
 }
 
 /// What each of `Recorder`'s calls relies on: its commands are being recorded, on its device, and
@@ -658,24 +717,41 @@ impl Recorder<'_> {
         unsafe { self.gpu.device.cmd_pipeline_barrier2(self.commands, &info) };
     }
 
-    /// Starts drawing into `image`, seen through `view`, over what it holds if that is known.
-    fn begin(&self, image: vk::Image, view: vk::ImageView, before: Before) {
-        let (stage, layout, drawn) = match before {
-            Before::Read(drawn) => (
-                vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                drawn,
-            ),
-            Before::Copied(drawn) => (
-                vk::PipelineStageFlags2::COPY,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                drawn,
-            ),
+    /// Starts drawing into `target`, over what it holds if that is known.
+    fn begin(&self, target: &Target<'_>) {
+        let whole = PixelRect {
+            x: 0,
+            y: 0,
+            width: target.size.0,
+            height: target.size.1,
         };
-        let (layout, load) = match drawn {
-            Some(_) => (layout, vk::AttachmentLoadOp::LOAD),
-            // Every pixel is drawn: nothing to keep.
-            None => (vk::ImageLayout::UNDEFINED, vk::AttachmentLoadOp::DONT_CARE),
+        let read = (
+            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        );
+        let copied = (
+            vk::PipelineStageFlags2::COPY,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        );
+        let drawn = (
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        );
+        // Without a list, every pixel is drawn: nothing to keep.
+        let kept = |list: Option<u64>| match list {
+            Some(_) => vk::AttachmentLoadOp::LOAD,
+            None => vk::AttachmentLoadOp::DONT_CARE,
+        };
+        let ((stage, layout), load, area) = match target.before {
+            Before::Read(list) => (read, kept(list), whole),
+            Before::Copied(list) => (copied, kept(list), whole),
+            Before::Drawn => (drawn, vk::AttachmentLoadOp::LOAD, whole),
+            Before::Joined(area) => (read, vk::AttachmentLoadOp::CLEAR, area),
+        };
+        let layout = if load == vk::AttachmentLoadOp::LOAD {
+            layout
+        } else {
+            vk::ImageLayout::UNDEFINED
         };
         self.barrier(
             vk::ImageMemoryBarrier2::default()
@@ -688,15 +764,25 @@ impl Recorder<'_> {
                 )
                 .old_layout(layout)
                 .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .image(image),
+                .image(target.image.handle),
         );
+        // Cleared to 0, nothing drawn.
         let targets = [vk::RenderingAttachmentInfo::default()
-            .image_view(view)
+            .image_view(target.image.view)
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .load_op(load)
             .store_op(vk::AttachmentStoreOp::STORE)];
-        let (width, height) = self.size;
-        let area = vk::Rect2D::default().extent(vk::Extent2D { width, height });
+        let (width, height) = target.size;
+        // Within the image's sides, far below 31 bits.
+        let area = vk::Rect2D::default()
+            .offset(vk::Offset2D {
+                x: area.x as i32,
+                y: area.y as i32,
+            })
+            .extent(vk::Extent2D {
+                width: area.width,
+                height: area.height,
+            });
         let info = vk::RenderingInfo::default()
             .render_area(area)
             .layer_count(1)
@@ -749,53 +835,13 @@ impl Recorder<'_> {
         );
     }
 
-    /// Draws `plan`'s entries of `list`, back to front over black, and gives how many lacked their
-    /// buffer.
-    fn entries(
-        &self,
-        list: &RenderList,
-        plan: &Plan,
-        set: &Set,
-        textures: &mut Textures,
-        submission: u64,
-    ) -> usize {
-        let [x, y] = to_clip(self.size);
-        let black = constants(&[x, y]);
-        let replace = set.entry(Contents::Fill, Join::Replace);
-        self.draw(replace, None, &black, plan.black.clone());
-        let mut missing = 0;
-        for draw in plan.draws.iter().rev() {
-            let Some(entry) = list.entries().get(draw.entry) else {
-                continue;
-            };
-            let texture = match entry.content {
-                Content::Fill(_) => Some(None),
-                Content::Buffer { buffer, .. } => textures.use_set(buffer, submission).map(Some),
-            };
-            match (shown(entry, self.size), texture) {
-                (Some((contents, constants)), Some(texture)) => {
-                    let pipeline = set.entry(contents, draw.join);
-                    self.draw(pipeline, texture, &constants, draw.rects.clone());
-                }
-                // The scene counts on what lies behind its opaque pieces not to show.
-                _ => {
-                    missing += 1;
-                    if draw.join == Join::Replace {
-                        self.draw(replace, None, &black, draw.rects.clone());
-                    }
-                }
-            }
-        }
-        missing
-    }
-
     /// Draws `rects` through `pipeline`.
     fn draw(
         &self,
         pipeline: vk::Pipeline,
         texture: Option<vk::DescriptorSet>,
         constants: &Constants,
-        rects: std::ops::Range<u32>,
+        rects: Range<u32>,
     ) {
         if rects.is_empty() {
             return;
@@ -819,6 +865,131 @@ impl Recorder<'_> {
             }
             device.cmd_push_constants(self.commands, self.layout, STAGES, 0, constants);
             device.cmd_draw(self.commands, 4, rects.end - rects.start, 0, rects.start);
+        }
+    }
+}
+
+/// Records a plan's steps into its target, and the pictures they join into their images.
+struct Entries<'a> {
+    recorder: &'a Recorder<'a>,
+    list: &'a RenderList,
+    plan: &'a Plan,
+    pictures: &'a Pictures,
+    /// The pipelines of the target, and of the pictures.
+    sets: (&'a Set, &'a Set),
+    textures: &'a mut Textures,
+    submission: u64,
+    /// The draws that lacked their buffer.
+    missing: usize,
+}
+
+impl Entries<'_> {
+    /// Records the whole plan, back to front over black, into `target`.
+    fn record(&mut self, target: Target<'_>) {
+        let steps = 0..self.plan.steps.len();
+        self.steps(steps, target, self.sets.0, self.plan.black.clone());
+    }
+
+    /// Records `steps`, back to front over `black`, into `target`, of `set`'s format.
+    ///
+    /// A picture is drawn into its image before what joins it: before the target's own drawing
+    /// begins for the first, and in the midst of it for each after, since they share the image.
+    fn steps(&mut self, steps: Range<usize>, mut target: Target<'_>, set: &Set, black: Range<u32>) {
+        let plan = self.plan;
+        let pictures = |end: usize| {
+            let steps = plan.steps.get(steps.start..end).unwrap_or(&[]);
+            steps.iter().rev().find_map(|step| match step {
+                Step::Picture(picture) => Some(picture),
+                Step::Draw(_) => None,
+            })
+        };
+        let first = pictures(steps.end);
+        if let Some(picture) = first {
+            self.picture(picture);
+        }
+        self.recorder.begin(&target);
+        target.before = Before::Drawn;
+        let [x, y] = to_clip(target.size);
+        let replace = set.entry(Contents::Fill, Join::Replace);
+        let recorder = self.recorder;
+        recorder.draw(
+            replace,
+            None,
+            &constants(&[x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            black,
+        );
+        let mut end = steps.end;
+        // The content of the picture being joined, drawn already.
+        let mut content = None;
+        while end > steps.start {
+            end -= 1;
+            match plan.steps.get(end) {
+                Some(Step::Picture(picture)) => {
+                    if !first.is_some_and(|first| std::ptr::eq(first, picture)) {
+                        recorder.end();
+                        self.picture(picture);
+                        recorder.begin(&target);
+                    }
+                    content = Some(picture.content.clone());
+                }
+                Some(Step::Draw(draw)) => self.draw(draw, target.size, set),
+                None => {}
+            }
+            if let Some(skipped) = content.take_if(|content| content.end >= end) {
+                end = skipped.start;
+            }
+        }
+        recorder.end();
+    }
+
+    /// Draws `picture` into its image, and leaves it to be read.
+    fn picture(&mut self, picture: &Picture) {
+        let Some(image) = self.pictures.image(picture.depth) else {
+            return;
+        };
+        let target = Target {
+            image: &image.image,
+            size: image.size(),
+            before: Before::Joined(picture.area),
+        };
+        self.steps(picture.content.clone(), target, self.sets.1, 0..0);
+        self.recorder.to_read(
+            image.image.handle,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        );
+    }
+
+    /// Draws `draw` into a target of `size` pixels and of `set`'s format.
+    fn draw(&mut self, draw: &Draw, size: (u32, u32), set: &Set) {
+        let entry = match draw.source {
+            Source::Entry(entry) => self.list.entries().get(entry),
+            Source::Picture { .. } => None,
+        };
+        let texture = match (draw.source, entry.map(|entry| &entry.content)) {
+            (Source::Picture { depth, .. }, _) => {
+                self.pictures.image(depth).map(|image| Some(image.set))
+            }
+            (Source::Entry(_), Some(Content::Fill(_))) => Some(None),
+            (Source::Entry(_), Some(Content::Buffer { buffer, .. })) => {
+                let set = self.textures.use_set(*buffer, self.submission);
+                set.map(Some)
+            }
+            (Source::Entry(_), None) => None,
+        };
+        let recorder = self.recorder;
+        match (draw.shown(entry, size), texture) {
+            (Some((contents, constants)), Some(texture)) => {
+                let pipeline = set.entry(contents, draw.join);
+                recorder.draw(pipeline, texture, &constants, draw.rects.clone());
+            }
+            // The scene counts on what lies behind its opaque pieces not to show.
+            _ => {
+                self.missing += 1;
+                if draw.solid {
+                    let pipeline = set.entry(Contents::Fill, draw.join);
+                    recorder.draw(pipeline, None, &draw.black(size), draw.rects.clone());
+                }
+            }
         }
     }
 }

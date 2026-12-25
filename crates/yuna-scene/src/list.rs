@@ -11,6 +11,7 @@ use yuna_types::{
 };
 
 use crate::batch::{BufferSize, Colour};
+use crate::groups::JoinedGroup;
 use crate::latch::OpaqueRun;
 use crate::nodes::{HistoryStep, changed_since};
 use crate::region::Edges;
@@ -52,6 +53,8 @@ pub(crate) struct ListData {
     pub(crate) uploads: Vec<HistoryStep>,
     /// The entries drawn through snapshots and previews, a run each, in the entries' order.
     pub(crate) throughs: Vec<ThroughRun>,
+    /// The groups to join as one picture each, front to back, each before those it holds.
+    pub(crate) groups: Vec<JoinedGroup>,
     /// The entries with opaque pieces, front to back, and their pieces, one after the other, as
     /// the latch found them. Read only in a list out: a list at home holds older ones.
     pub(crate) opaque_runs: Vec<OpaqueRun>,
@@ -136,17 +139,18 @@ pub struct Entry {
     pub destination: DeviceRect,
     /// How the source is turned onto the destination: the buffer's transform, then the view's.
     pub transform: Transform,
-    /// Its opacity, its node's times every group's above it up to the view's root, the root's
-    /// included: from just above 0 to 1. A blank, what a capture draws in place of a node never
-    /// captured, is at 1 whatever lies above it, so that nothing shows through it.
+    /// Its opacity within the innermost of the list's groups that holds it
+    /// ([`RenderList::groups`]), which fade it further: from just above 0 to 1. A blank, what a
+    /// capture draws in place of a node never captured, is at 1.
     pub opacity: f32,
     /// The radius of its destination's rounded corners, in the view's pixels; through a snapshot or
     /// a preview stretched more along one axis, the lesser stretch's.
     pub corner_radius: f32,
     /// What its colours mean, in the list's table; none for sRGB.
     pub description: Option<DescriptionIndex>,
-    /// Whether it covers its whole visible region opaquely: its opacity is 1 and its opaque region
-    /// covers it, its rounded corners apart.
+    /// Whether it covers its whole visible region opaquely: its opacity is 1, its opaque region
+    /// covers it, its rounded corners apart, and no group that holds it weighs on it
+    /// ([`JoinedGroup::weighs`]).
     pub opaque: bool,
     /// The part of the view it may draw: its destination cut by its clips and the groups' boxes
     /// above it, and by the view. The renderer draws nothing outside it.
@@ -222,6 +226,7 @@ impl RenderList {
             known_ages: 0,
             uploads: Vec::new(),
             throughs: Vec::new(),
+            groups: Vec::new(),
             opaque_runs: Vec::new(),
             opaque: Vec::new(),
             descriptions: Vec::new(),
@@ -294,10 +299,32 @@ impl RenderList {
         &self.data.throughs
     }
 
+    /// The groups it draws faded or rounded, each to be joined as one picture, front to back, each
+    /// before those it holds; at most [`JOINED_DEPTH`](crate::JOINED_DEPTH) within one another. A
+    /// group that neither fades nor rounds what it holds is not named: its entries are drawn as if it
+    /// were not there.
+    pub fn groups(&self) -> &[JoinedGroup] {
+        &self.data.groups
+    }
+
+    /// The opacity of the entry at `index` of [`entries`](RenderList::entries), times that of every
+    /// group that holds it; 0 past the last.
+    pub fn opacity_over_all(&self, index: usize) -> f32 {
+        let own = self.data.entries.get(index).map_or(0.0, |e| e.opacity);
+        self.data
+            .groups
+            .iter()
+            .filter(|group| group.entries.contains(&index))
+            .fold(own, |opacity, group| opacity * group.opacity)
+    }
+
     /// Where the entry at `index` of [`entries`](RenderList::entries) hides what lies behind it:
     /// its node's opaque region in the view's pixels, rounded inward, less its rounded corners'
     /// squares, cut by its clips; none for an entry below opacity 1. The pieces may overlap. They
     /// cover the whole visible region of an entry said [`opaque`](Entry::opaque).
+    ///
+    /// They hide what lies behind within every group that does not [weigh](JoinedGroup::weighs)
+    /// there, and within the innermost that does; past that group, they hide nothing.
     ///
     /// The latch leaves out of the damage what changes behind these pieces, so the renderer must
     /// draw them so that nothing shows through, whatever the buffer's alpha there: a filter may

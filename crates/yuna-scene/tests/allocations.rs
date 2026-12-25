@@ -16,7 +16,9 @@
 //! Nor does a warm latch of the views a session adds to its output's: a capture that blanks a
 //! window never captured and leaves the cursors out, a capture that copies the output, and a view
 //! rooted at a window, while the lock comes and goes, with one frame in flight and with two. The
-//! output shows, besides its windows, a snapshot of one and a preview of the one that commits.
+//! output shows, besides its windows, a snapshot of one and a preview of the one that commits; one
+//! window with a subsurface over it is rounded and fades in and out, a group its lists name, drawn
+//! apart, and at times no longer do.
 
 #![expect(
     unsafe_code,
@@ -85,7 +87,7 @@ fn a_warm_latch_allocates_nothing_in_any_case_of_the_example() {
     let mut allocating = Vec::new();
     let mut unmeasured = Vec::new();
     for frames_in_flight in [1, 2] {
-        for scene in latch::SCENES {
+        for scene in latch::SCENES.into_iter().chain(latch::ROUNDED_SCENES) {
             for case in latch::CASES {
                 // A scene of its own for each case: `overlap` stacks every window on one place,
                 // which would hide the next case's change.
@@ -103,7 +105,9 @@ fn a_warm_latch_allocates_nothing_in_any_case_of_the_example() {
                 for turn in 0..2 {
                     let applying = allocations_of(|| bench.change(case));
                     let latching = allocations_of(|| bench.latch());
-                    let shows = !matches!(case, "unchanged" | "overlap");
+                    // Under a stack of rounded windows, the change shows at a corner.
+                    let hidden = case == "overlap" && latch::SCENES.contains(&scene);
+                    let shows = case != "unchanged" && !hidden;
                     if bench.latched() != shows {
                         unmeasured.push(format!(
                             "{frames_in_flight} in flight, {scene} {case}, turn {turn}: latched \
@@ -218,7 +222,8 @@ fn steady_large_batches_allocate_nothing_once_warm() {
 /// output's lock group and the cursors' group, Yuna's, both shown while locked. Its views: the
 /// output, a capture that blanks and leaves the cursors out, a capture that copies the output,
 /// and a view rooted at a window. In front of the windows, a snapshot of one closed since and a
-/// preview of the one that commits. Each keeps its lists out up to its frames in flight less one.
+/// preview of the one that commits. One window, with a subsurface over it seen through, fades in and
+/// out, its corners rounded part of the time. Each keeps its lists out up to its frames in flight less one.
 struct Captured {
     scene: yuna_scene::Scene,
     batch: yuna_scene::Batch,
@@ -232,6 +237,7 @@ struct Captured {
     pointer: yuna_scene::NodeId,
     never_captured: yuna_scene::NodeId,
     committing: yuna_scene::NodeId,
+    fading: yuna_scene::NodeId,
     generation: u64,
     turn: u64,
     frame: u64,
@@ -244,6 +250,9 @@ struct Latched {
     lists: [u32; 4],
     /// Entries drawn through the snapshot or the preview.
     through: usize,
+    /// Groups named, and those of them drawn apart.
+    groups: usize,
+    apart: usize,
     copies: u32,
     locked: u32,
 }
@@ -297,6 +306,19 @@ impl Captured {
             batch.set_buffer(surface, Some(buffer), 1, &[]);
             windows.push((group, surface));
         }
+        let fading = windows[14].0;
+        let subsurface = scene.new_node_id(Owner::Client(ClientId(15)));
+        batch.create_surface(subsurface, Some(fading), ZOrder::Top);
+        batch.set_size(subsurface, Size { w: 380.0, h: 60.0 });
+        let buffer = NewBuffer {
+            id: BufferId(998),
+            size: BufferSize {
+                width: 570,
+                height: 90,
+            },
+            bytes: 205_200,
+        };
+        batch.set_buffer(subsurface, Some(buffer), 1, &[]);
         let never_captured = windows[3].0;
         batch.set_never_captured(never_captured, true);
         scene.set_snapshot_budget(yuna_scene::snapshot_budget(3_840 * 2_160));
@@ -410,6 +432,7 @@ impl Captured {
             pointer,
             never_captured,
             committing: windows[5].1,
+            fading,
             generation: 1,
             turn: 0,
             frame: 0,
@@ -417,7 +440,8 @@ impl Captured {
     }
 
     /// Applies turn `turn`'s batch, uncounted: the pointer moves, a window commits, the window
-    /// never captured moves; every 24 turns the scene locks, and 12 turns later unlocks.
+    /// never captured moves, another fades by a quarter, whole every fourth turn, and is rounded
+    /// two turns in three; every 24 turns the scene locks, and 12 turns later unlocks.
     fn change(&mut self) {
         use yuna_types::{BufferRect, Point};
 
@@ -448,6 +472,14 @@ impl Captured {
                 y: 5.7,
             },
         );
+        let opacity = 1.0 - (self.turn % 4) as f32 / 4.0;
+        self.batch.set_opacity(self.fading, opacity);
+        let radius = if self.turn.is_multiple_of(3) {
+            0.0
+        } else {
+            12.0
+        };
+        self.batch.set_corner_radius(self.fading, radius);
         match self.turn % 24 {
             0 => self.batch.set_locked(true),
             12 => self.batch.set_locked(false),
@@ -477,6 +509,8 @@ impl Captured {
                 latched.lists[index] += 1;
                 latched.copies += u32::from(list.copy_of().is_some());
                 latched.locked += u32::from(list.locked());
+                latched.groups += list.groups().len();
+                latched.apart += list.groups().iter().filter(|group| group.apart).count();
                 let runs = list.throughs().iter();
                 latched.through += runs.map(|run| run.entries.len()).sum::<usize>();
                 out.push_back(list);
@@ -520,9 +554,10 @@ fn captures_a_windows_view_and_the_lock_allocate_nothing_once_warm() {
             latched.lists.iter().all(|&lists| lists > 0)
                 && latched.copies > 0
                 && latched.locked > 0
-                && latched.through > 0,
+                && latched.through > 0
+                && latched.apart > 0,
             "{frames_in_flight} in flight: every view latched a list, a capture copied, the lock \
-             showed, a snapshot and a preview were drawn: {latched:?}"
+             showed, a snapshot, a preview and a window apart were drawn: {latched:?}"
         );
         assert!(
             allocating.is_empty(),

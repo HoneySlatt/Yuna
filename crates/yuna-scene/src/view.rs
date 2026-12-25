@@ -5,6 +5,7 @@ use rustc_hash::FxHashMap;
 use yuna_colour::steps::{BlendTarget, FinalSteps};
 use yuna_types::{FrameId, Point, Scale, Transform};
 
+use crate::groups::GroupRecord;
 use crate::list::{Content, Entry, RenderList};
 use crate::nodes::Marks;
 use crate::region::{DamageSet, Edges};
@@ -135,10 +136,14 @@ pub(crate) struct Record {
     pub(crate) description_generation: u32,
     /// For an entry opaque in part, its node's count of changes of its opaque region
     /// ([`Drawing::opaque_revision`]); 0 for one opaque whole or below opacity 1, which draws
-    /// the same whatever its region.
+    /// the same whatever its region; [`COVERED`] for one opaque whole within a named group that
+    /// weighs on it, which is not said opaque.
     ///
     /// [`Drawing::opaque_revision`]: crate::nodes::Drawing::opaque_revision
     pub(crate) opaque_revision: u32,
+    /// The revision of the innermost named group that holds it ([`GroupRecord::revision`]), 0 for
+    /// none.
+    pub(crate) group: u32,
 }
 
 impl Record {
@@ -206,6 +211,7 @@ impl Record {
             && new.description == old_entry.description
             && self.description_generation == old.description_generation
             && self.opaque_revision == old.opaque_revision
+            && self.group == old.group
             && new.opaque == old_entry.opaque
     }
 }
@@ -224,6 +230,14 @@ pub(crate) struct View {
     pub(crate) through_records: FxHashMap<(NodeId, NodeId), u32>,
     /// The record being written by the latch, swapped with `records` at its end.
     pub(crate) next_records: Vec<Record>,
+    /// The groups the last list named, each before those it holds, front to back, and where each is,
+    /// by its key; both empty while the view shows none faded or rounded.
+    pub(crate) groups: Vec<GroupRecord>,
+    pub(crate) group_of: FxHashMap<(NodeId, NodeId), u32>,
+    /// Those of the walk under way, swapped with `groups` at its end.
+    pub(crate) next_groups: Vec<GroupRecord>,
+    /// The changes of its groups since it was added ([`GroupRecord::revision`]).
+    pub(crate) group_revisions: u32,
     /// Which of `records` the latch met.
     pub(crate) matched: Vec<bool>,
     /// The damage of each of the last lists after the first, newest at `ring_head`.
@@ -246,6 +260,9 @@ pub(crate) struct View {
     pub(crate) configured: u64,
 }
 
+/// [`Record::opaque_revision`] of an entry opaque whole within its group alone.
+pub(crate) const COVERED: u32 = u32::MAX;
+
 /// No record for a node slot.
 pub(crate) const NO_RECORD: u32 = u32::MAX;
 
@@ -260,6 +277,10 @@ impl View {
             record_of: Vec::new(),
             through_records: FxHashMap::default(),
             next_records: Vec::new(),
+            groups: Vec::new(),
+            group_of: FxHashMap::default(),
+            next_groups: Vec::new(),
+            group_revisions: 0,
             matched: Vec::new(),
             ring: (0..BUFFER_AGES)
                 .map(|_| DamageSet::new(pixels, DAMAGE_RECTS))

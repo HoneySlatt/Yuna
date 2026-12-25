@@ -8,7 +8,9 @@
 //! [ADR-0199](../../../docs/adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md);
 //! snapshots and previews:
 //! [ADR-0198](../../../docs/adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md),
-//! [ADR-0202](../../../docs/adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)).
+//! [ADR-0202](../../../docs/adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md);
+//! groups faded or rounded:
+//! [ADR-0217](../../../docs/adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
 //!
 //! This crate is level 1 of the crate map
 //! ([ADR-0159](../../../docs/adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)):
@@ -27,16 +29,17 @@
 //!   ([`Placement`]); solid fills; snapshots, which keep drawing a window as it was
 //!   ([`Batch::create_snapshot`]); and previews, which draw a live window again
 //!   ([`Batch::create_preview`]). Each has a position relative to its parent, a size, an
-//!   opacity and a clip; surfaces and fills also a corner radius, an opaque region and a colour
-//!   description.
+//!   opacity and a clip; groups, surfaces and fills a corner radius; surfaces and fills also an
+//!   opaque region and a colour description.
 //! - Views ([`Scene::add_view`], [`ViewConfig`]): a root, a mapping to pixels (origin, [`Scale`]
 //!   in 120ths, output [`Transform`]), frames in flight, final colour steps, a blend target, a
 //!   [`Filter`] and the view whose image it may copy. [`Scene::configure_view`] changes one in
 //!   place.
 //! - [`Scene::latch`]: a view's frame as a [`RenderList`] of [`Entry`]s, with each entry's damage
 //!   and the view's for each buffer age, where each entry hides what lies behind it
-//!   ([`RenderList::opaque_pieces`]), and which entries are drawn through a snapshot or a
-//!   preview ([`RenderList::throughs`]); [`Scene::return_list`] takes it back.
+//!   ([`RenderList::opaque_pieces`]), which entries are together one picture, faded or rounded
+//!   ([`RenderList::groups`]), and which are drawn through a snapshot or a preview
+//!   ([`RenderList::throughs`]); [`Scene::return_list`] takes it back.
 //! - [`Effects`]: what a call caused, in a buffer the caller owns: buffers released, nodes made
 //!   inert.
 //!
@@ -57,11 +60,20 @@
 //!   each surface's own damage since the record (from its upload history, mapped through source,
 //!   transform and destination, as far as a linear filter spreads it), damages the old place of
 //!   what moved or went, and takes away what opaque entries in front hide, clipped by their
-//!   rounded corners; a group below opacity 1 hides nothing. An entry is unchanged when what the
+//!   rounded corners. An entry is unchanged when what the
 //!   renderer is given of it is: a move that changes neither the pixels a node takes nor the
 //!   part of its buffer shown there is none, and a change of its opaque region alone is one, since
 //!   its opaque pieces are drawn otherwise than the rest of it. A node's damage is its own entry's
 //!   and its view's: another view never sees it.
+//! - **A group faded or rounded is one picture** (ADR-0217). A group below opacity 1, or whose
+//!   corners are rounded, fades and rounds everything it holds together: what one of its entries
+//!   hides of another never shows through. The list names it with its entries, its opacity, its
+//!   corners, and where they weigh ([`JoinedGroup::weighs`]): all it shows when it is faded, its
+//!   corners' squares when it is not. There, its opaque entries hide what lies behind them inside
+//!   the group alone; elsewhere it is as if it were not there. The list also says whether, where it
+//!   weighs, some pixel shows several of its entries ([`JoinedGroup::apart`]): the renderer then
+//!   needs an image. That depends on what is shown, never on what changed, and a change of it is in
+//!   the damage. A group at opacity 1 with square corners is not named.
 //! - **Damage by buffer age.** A list gives what to draw again into a buffer of each age up to
 //!   [`BUFFER_AGES`]; older is drawn whole, as is a view's first list.
 //! - **A view sees its root in the root's own space.** The root's own position is not counted:
@@ -85,12 +97,12 @@
 //! - **The filter, after the lock** ([`Filter`]). A node marked a cursor or a drag icon
 //!   ([`Batch::set_cursor`]) is left out whole by a view whose filter leaves cursors out. A node
 //!   marked never captured ([`Batch::set_never_captured`]) is drawn by a view that blanks such
-//!   nodes as one opaque black fill at its own place, cut as any entry is, at opacity 1, and
-//!   nothing below it is walked: a change inside it damages nothing in that view, a move or a new
-//!   size of it does. A mark covers what the node holds, in a view rooted below it too: a window
-//!   inside a group never captured is blanked in its own capture, and a view rooted inside the
-//!   cursors' group draws nothing when its filter leaves the cursors out. An output's filter acts
-//!   on no mark, and its walk reads none.
+//!   nodes as one opaque black fill at its own place, cut as any entry is, whatever its own opacity
+//!   and corners, faded and rounded with the groups that hold it, and nothing below it is walked: a
+//!   change inside it damages nothing in that view, a move or a new size of it does. A mark covers
+//!   what the node holds, in a view rooted below it too: a window inside a group never captured is
+//!   blanked in its own capture, and a view rooted inside the cursors' group draws nothing when its
+//!   filter leaves the cursors out. An output's filter acts on no mark, and its walk reads none.
 //! - **A capture copies its output's image when it would draw the same** ([`ViewConfig::copies`]).
 //!   Its list names the output's last frame ([`RenderList::copy_of`]) when the output exists,
 //!   walked at the scene's current revision (its latch gave a list or found nothing changed),
@@ -173,7 +185,8 @@
 //! ADR-0188's table, each a constant whose documentation says why its figure:
 //! [`CLIENT_NODES`], [`YUNA_NODES`], [`NODES_PER_CLIENT`], [`GROUP_DEPTH`], [`ENTRIES_PER_LIST`],
 //! [`FRAMES_IN_FLIGHT`] and [`LISTS_PER_VIEW`], [`VIEWS`], [`BUFFER_AGES`], [`DAMAGE_RECTS`],
-//! [`OPAQUE_RECTS`], [`HIDDEN_RECTS`], [`UPLOAD_HISTORY`] and [`DESCRIPTIONS`]. A bound reached is
+//! [`OPAQUE_RECTS`], [`HIDDEN_RECTS`], [`UPLOAD_HISTORY`] and [`DESCRIPTIONS`]; ADR-0217 adds
+//! [`JOINED_DEPTH`] and [`ENTRIES_COMPARED`]. A bound reached is
 //! load: the one node over it is made inert, never drawn, its buffer released at once, its later
 //! operations accepted and ignored but for those that shape the tree (its moves, its destruction,
 //! a child created under it) and its content's generation, which apply as to any node. An id
@@ -181,7 +194,9 @@
 //! undrawn, until it is destroyed with it: the scene keeps a list of them for each such id, one
 //! slot a node. A view past its bound is refused; a view with its frames in flight out does not
 //! latch; a list past its bound leaves its bottom entries out; damage past its bound merges; an
-//! opaque or hidden region past its bound keeps its largest rectangles, hiding less, never more.
+//! opaque or hidden region past its bound keeps its largest rectangles, hiding less, never more; a
+//! faded or rounded group within too many others fades its entries one by one, its corners square,
+//! and one that shows too many entries to compare is drawn apart.
 //!
 //! Snapshots have bounds of their own (ADR-0198, ADR-0202): how many there are ([`SNAPSHOTS`],
 //! [`SNAPSHOTS_PER_CLIENT`]), the nodes they froze ([`SNAPSHOT_NODES`]), and the bytes of the
@@ -210,6 +225,9 @@
 //!   filter leaves out or blanks. Every latch reads its root's ancestors once, at most
 //!   [`GROUP_DEPTH`], none for an output's root; a capture's walk reads each node's marks, an
 //!   output's none, and the lock is read at the root alone.
+//! - **For each group faded or rounded:** its entries where it weighs are compared two by two,
+//!   [`ENTRIES_COMPARED`] at most, and the pieces they hide are cut where it weighs. Any other
+//!   group costs one comparison.
 //! - **In proportion to what changed:** the second pass reads the changed entries and the opaque
 //!   pieces in front of them; the region opaque entries hide takes only the pieces that overlap
 //!   some damage behind them, and it is not built once the damage covers the view. Each view's
@@ -269,6 +287,7 @@ mod apply;
 mod batch;
 mod bounds;
 mod effects;
+mod groups;
 mod ids;
 mod latch;
 mod list;
@@ -285,12 +304,13 @@ mod view;
 
 pub use batch::{Axis, Batch, BufferSize, Colour, NewBuffer, Placement, ZOrder};
 pub use bounds::{
-    BUFFER_AGES, CLIENT_NODES, DAMAGE_RECTS, DESCRIPTIONS, ENTRIES_PER_LIST, FRAMES_IN_FLIGHT,
-    GROUP_DEPTH, HIDDEN_RECTS, LISTS_PER_VIEW, NODES_PER_CLIENT, OPAQUE_RECTS,
-    SNAPSHOT_CLIENT_SHARE, SNAPSHOT_NODES, SNAPSHOT_SCREENS, SNAPSHOTS, SNAPSHOTS_PER_CLIENT,
-    UPLOAD_HISTORY, VIEWS, YUNA_NODES, snapshot_budget,
+    BUFFER_AGES, CLIENT_NODES, DAMAGE_RECTS, DESCRIPTIONS, ENTRIES_COMPARED, ENTRIES_PER_LIST,
+    FRAMES_IN_FLIGHT, GROUP_DEPTH, HIDDEN_RECTS, JOINED_DEPTH, LISTS_PER_VIEW, NODES_PER_CLIENT,
+    OPAQUE_RECTS, SNAPSHOT_CLIENT_SHARE, SNAPSHOT_NODES, SNAPSHOT_SCREENS, SNAPSHOTS,
+    SNAPSHOTS_PER_CLIENT, UPLOAD_HISTORY, VIEWS, YUNA_NODES, snapshot_budget,
 };
 pub use effects::Effects;
+pub use groups::JoinedGroup;
 pub use ids::{DescriptionIndex, NodeId, Owner, SceneId, ViewId};
 pub use latch::Latch;
 pub use list::{Content, Damage, Entry, RenderList, Through, ThroughRun, Upload};

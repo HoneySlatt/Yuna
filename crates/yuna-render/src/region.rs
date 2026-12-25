@@ -32,6 +32,19 @@ pub(crate) fn intersection(a: PixelRect, b: PixelRect) -> Option<PixelRect> {
     })
 }
 
+/// The box of `a` and `b`, neither empty, both within a view.
+pub(crate) fn bounding(a: PixelRect, b: PixelRect) -> PixelRect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let right = (a.x + a.width).max(b.x + b.width);
+    let bottom = (a.y + a.height).max(b.y + b.height);
+    PixelRect {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+    }
+}
+
 /// Pushes to `out` what of `rect` lies outside `hole`: four rectangles at most, none overlapping.
 fn push_outside(rect: PixelRect, hole: PixelRect, out: &mut Vec<PixelRect>) {
     let Some(shared) = intersection(rect, hole) else {
@@ -107,13 +120,50 @@ impl Region {
 
     /// Takes `rect` away, unless that would cut the region into more than [`REGION_RECTS`].
     pub(crate) fn subtract(&mut self, rect: PixelRect) {
+        self.cut(rect);
+        if self.spare.len() <= REGION_RECTS.max(self.rects.len()) {
+            std::mem::swap(&mut self.rects, &mut self.spare);
+        }
+    }
+
+    /// Takes `rect` away, into however many rectangles that cuts the region.
+    pub(crate) fn subtract_exactly(&mut self, rect: PixelRect) {
+        self.cut(rect);
+        std::mem::swap(&mut self.rects, &mut self.spare);
+    }
+
+    /// Leaves in `spare` what of the region lies outside `rect`.
+    fn cut(&mut self, rect: PixelRect) {
         self.spare.clear();
         for &held in &self.rects {
             push_outside(held, rect, &mut self.spare);
         }
-        if self.spare.len() <= REGION_RECTS.max(self.rects.len()) {
-            std::mem::swap(&mut self.rects, &mut self.spare);
-        }
+    }
+
+    /// Makes it what of `other` lies in `rect`.
+    pub(crate) fn set_inside(&mut self, other: &Region, rect: PixelRect) {
+        self.rects.clear();
+        let parts = other.rects.iter();
+        self.rects
+            .extend(parts.filter_map(|&held| intersection(held, rect)));
+    }
+
+    /// Adds the rectangles of `other`, which shares no pixel with it.
+    pub(crate) fn append(&mut self, other: &Region) {
+        self.rects.extend_from_slice(&other.rects);
+    }
+
+    /// The pixels it holds.
+    pub(crate) fn area(&self) -> u64 {
+        let areas = self.rects.iter();
+        areas
+            .map(|rect| u64::from(rect.width) * u64::from(rect.height))
+            .sum()
+    }
+
+    /// The box of its rectangles, if it holds any.
+    pub(crate) fn bounds(&self) -> Option<PixelRect> {
+        self.rects.iter().copied().reduce(bounding)
     }
 }
 

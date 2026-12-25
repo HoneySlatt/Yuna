@@ -419,7 +419,8 @@ impl Batch {
         self.ops.push(Op::Size { node, size });
     }
 
-    /// Sets a node's opacity, from 0 to 1. A group's multiplies its children's.
+    /// Sets a node's opacity, from 0 to 1. A group's fades what it holds as one picture: what a child
+    /// hides of another stays hidden.
     pub fn set_opacity(&mut self, node: NodeId, opacity: f32) {
         self.ops.push(Op::Opacity { node, opacity });
     }
@@ -430,8 +431,9 @@ impl Batch {
         self.ops.push(Op::Clip { node, clip });
     }
 
-    /// Sets the radius of a surface's or a fill's rounded corners, in logical units; finite, not
-    /// negative.
+    /// Sets the radius of the rounded corners of a group's, a surface's or a fill's box, in logical
+    /// units; finite, not negative. A group's cut all it holds, as one picture: a window's go to its
+    /// group.
     pub fn set_corner_radius(&mut self, node: NodeId, radius: f64) {
         self.ops.push(Op::Radius { node, radius });
     }

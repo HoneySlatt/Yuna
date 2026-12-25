@@ -749,8 +749,14 @@ fn a_snapshot_is_stretched_to_its_size_and_fades() {
     assert_eq!(place(left), (20, 30, 66, 25));
     assert_eq!(place(right), (86, 30, 135, 25));
     assert_eq!(right.corner_radius, 2.0, "by the lesser stretch");
-    assert_eq!((left.opacity, right.opacity), (0.25, 0.25));
+    assert_eq!((left.opacity, right.opacity), (1.0, 1.0));
     assert!(!left.opaque);
+    // The snapshot's opacity, times the one its window was frozen at.
+    let [group] = list.groups() else {
+        panic!("one group, got {:?}", list.groups());
+    };
+    assert_eq!((group.node, group.opacity), (snapshot, 0.25));
+    assert_eq!((list.opacity_over_all(0), group.apart), (0.25, false));
 }
 
 #[test]

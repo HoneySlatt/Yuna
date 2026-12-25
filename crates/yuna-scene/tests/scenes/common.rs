@@ -2,13 +2,14 @@
 //! rasteriser of lists, and the property tests' count of cases.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use yuna_colour::description::{Description, sdr_description};
 use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
 use yuna_scene::{
     Axis, Batch, BufferSize, Colour, Content, Damage, DescriptionIndex, Effects, Entry, Filter,
-    Latch, NewBuffer, NodeId, Owner, Placement, Refusal, RenderList, Scene, SceneId, Through,
-    ViewConfig, ViewId, ZOrder,
+    JoinedGroup, Latch, NewBuffer, NodeId, Owner, Placement, Refusal, RenderList, Scene, SceneId,
+    Through, ViewConfig, ViewId, ZOrder,
 };
 use yuna_types::{
     BufferId, ClientId, DeviceRect, FrameId, PixelRect, Point, Rect, Scale, Size, Transform,
@@ -520,50 +521,133 @@ fn tint(list: &RenderList, entry: &Entry) -> f64 {
     })
 }
 
-/// The colour of pixel (`x`, `y`) of `list`: the background, black, with every entry laid over it
-/// back to front, each inside its visible region and its rounded corners, blended by its opacity,
+/// The colour of pixel (`x`, `y`) of `list`: the background, black, with every entry laid over it, each inside its visible region and its rounded corners, blended by its opacity,
 /// its colours scaled by its description ([`tint`]). A buffer is sampled at the pixel's centre,
-/// nearest pixel, through the entry's destination, transform and source.
+/// nearest pixel, through the entry's destination, transform and source. The entries of a group the
+/// list names are laid over one another alone, then their picture over the rest, inside the group's
+/// rounded corners, blended by its opacity.
 pub fn pixel(list: &RenderList, contents: &Contents, x: u32, y: u32) -> [f64; 3] {
-    let mut colour = [0.0; 3];
-    let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
-    for (index, entry) in list.entries().iter().enumerate() {
-        if !contains(&entry.visible, x, y) {
-            continue;
-        }
-        let destination = entry.destination;
-        let (dx, dy) = (f64::from(destination.x), f64::from(destination.y));
-        let (dw, dh) = (f64::from(destination.width), f64::from(destination.height));
-        if !inside_rounded(cx, cy, dx, dy, dw, dh, f64::from(entry.corner_radius)) {
-            continue;
-        }
-        let (source, alpha) = match entry.content {
-            Content::Fill(fill) => (
-                [
-                    f64::from(fill.red),
-                    f64::from(fill.green),
-                    f64::from(fill.blue),
-                ],
-                f64::from(fill.alpha),
-            ),
-            Content::Buffer { source, .. } => {
-                let content = contents.of(list, index);
-                let (p, q) = ((cx - dx) / dw, (cy - dy) / dh);
-                let (a, b) = turn(undo(entry.transform), p, q);
-                let u = source.x + a * source.w;
-                let v = source.y + b * source.h;
-                let bx = (u.floor().max(0.0) as u32).min(content.width - 1);
-                let by = (v.floor().max(0.0) as u32).min(content.height - 1);
-                (content.colour_at(bx, by), 1.0)
+    let all = 0..list.entries().len();
+    let [red, green, blue, _] = layers(list, contents, all, list.groups(), (x, y));
+    [red, green, blue]
+}
+
+/// The picture the entries `range` make at a pixel, premultiplied: `groups`, those that hold some of
+/// them, front to back, each before those it holds, as a list names them. Front to back too, up to
+/// the first that hides the rest.
+fn layers(
+    list: &RenderList,
+    contents: &Contents,
+    range: Range<usize>,
+    groups: &[JoinedGroup],
+    (x, y): (u32, u32),
+) -> [f64; 4] {
+    let mut held = [0.0; 4];
+    let mut end = range.end;
+    let mut next = JoinedGroup::split_first(groups);
+    while end > range.start {
+        let here = next.filter(|(group, _, _)| group.entries.end == end);
+        let laid = if let Some((group, below, rest)) = here {
+            end = group.entries.start;
+            next = JoinedGroup::split_first(rest);
+            if !contains(&group.visible, x, y)
+                || !shows_within(group.destination, group.rounding(), x, y)
+            {
+                continue;
             }
+            let picture = layers(list, contents, group.entries.clone(), below, (x, y));
+            picture.map(|channel| channel * f64::from(group.opacity))
+        } else {
+            end -= 1;
+            entry_at(list, contents, end, x, y)
         };
-        let weight = f64::from(entry.opacity) * alpha;
-        let tint = tint(list, entry);
-        for channel in 0..3 {
-            colour[channel] = source[channel] * tint * weight + colour[channel] * (1.0 - weight);
+        let left = 1.0 - held[3];
+        for (held, laid_channel) in held.iter_mut().zip(laid) {
+            *held += laid_channel * left;
+        }
+        if laid[3] >= 1.0 {
+            // Exactly, whatever the sum above rounds to.
+            held[3] = 1.0;
+            break;
         }
     }
-    colour
+    held
+}
+
+fn shows_within(place: DeviceRect, radius: f32, x: u32, y: u32) -> bool {
+    let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+    let (left, top) = (f64::from(place.x), f64::from(place.y));
+    let (width, height) = (f64::from(place.width), f64::from(place.height));
+    inside_rounded(px, py, left, top, width, height, f64::from(radius))
+}
+
+/// What the entry at `index` lays at a pixel, premultiplied.
+fn entry_at(list: &RenderList, contents: &Contents, index: usize, x: u32, y: u32) -> [f64; 4] {
+    let entry = &list.entries()[index];
+    let place = entry.destination;
+    if !contains(&entry.visible, x, y) || !shows_within(place, entry.corner_radius, x, y) {
+        return [0.0; 4];
+    }
+    let (source, alpha) = match entry.content {
+        Content::Fill(fill) => (
+            [fill.red, fill.green, fill.blue].map(f64::from),
+            f64::from(fill.alpha),
+        ),
+        Content::Buffer { source, .. } => {
+            let content = contents.of(list, index);
+            let p = (f64::from(x) + 0.5 - f64::from(place.x)) / f64::from(place.width);
+            let q = (f64::from(y) + 0.5 - f64::from(place.y)) / f64::from(place.height);
+            let (a, b) = turn(undo(entry.transform), p, q);
+            let u = source.x + a * source.w;
+            let v = source.y + b * source.h;
+            let bx = (u.floor().max(0.0) as u32).min(content.width - 1);
+            let by = (v.floor().max(0.0) as u32).min(content.height - 1);
+            (content.colour_at(bx, by), 1.0)
+        }
+    };
+    let weight = f64::from(entry.opacity) * alpha;
+    let [red, green, blue] = source.map(|channel| channel * tint(list, entry) * weight);
+    [red, green, blue, weight]
+}
+
+/// The first pixel where a group said not to be drawn apart shows two of its entries though it
+/// weighs there: drawn one by one, the one behind would show.
+pub fn layered_though_flat(list: &RenderList) -> Option<(NodeId, u32, u32)> {
+    let split =
+        (0..list.groups().len()).filter_map(|at| JoinedGroup::split_first(&list.groups()[at..]));
+    for (group, below, _) in split.filter(|(group, _, _)| !group.apart && group.entries.len() > 1) {
+        // Front to back, where each shows, where it hides, and where a group below weighs on it.
+        let entries: Vec<_> = (group.entries.clone().rev())
+            .map(|entry| {
+                let weighed = below.iter().filter(|group| group.entries.contains(&entry));
+                (
+                    list.entries()[entry].visible,
+                    list.opaque_pieces(entry).collect::<Vec<_>>(),
+                    weighed.flat_map(JoinedGroup::weighs).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        for zone in group.weighs() {
+            for y in zone.y..zone.y + zone.height {
+                for x in zone.x..zone.x + zone.width {
+                    let mut shown = 0;
+                    for (visible, pieces, weighed) in &entries {
+                        if !contains(visible, x, y) {
+                            continue;
+                        }
+                        shown += 1;
+                        if in_rects(pieces, x, y) && !in_rects(weighed, x, y) {
+                            break;
+                        }
+                    }
+                    if shown > 1 {
+                        return Some((group.node, x, y));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Whether the point lies inside the rectangle with corners rounded by `radius`.

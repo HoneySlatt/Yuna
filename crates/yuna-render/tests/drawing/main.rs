@@ -7,6 +7,7 @@ mod canvas;
 mod common;
 mod damage;
 mod frames;
+mod groups;
 mod in_place;
 mod sampling;
 mod steps;

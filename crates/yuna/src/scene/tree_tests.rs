@@ -178,8 +178,8 @@ impl Fixture {
         Some(damage)
     }
 
-    /// What a list shows of `windows` once fed: each entry's place, content, turn, opacity and
-    /// whether it is opaque, back to front.
+    /// What a list shows of `windows` once fed: each entry's place, content, turn, opacity,
+    /// its groups' included, and whether it is opaque, back to front.
     /// The view is moved and back, so that it gives a list even where nothing changed.
     fn drawn(&mut self) -> Vec<(DeviceRect, Content, Transform, f32, bool)> {
         let view = self.tree.view().expect("a view");
@@ -193,12 +193,13 @@ impl Fixture {
         let drawn = list
             .entries()
             .iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(index, entry)| {
                 (
                     entry.destination,
                     entry.content,
                     entry.transform,
-                    entry.opacity,
+                    list.opacity_over_all(index),
                     entry.opaque,
                 )
             })

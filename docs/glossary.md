@@ -227,6 +227,12 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   read the compositor and send it commands, one JSON line each way
   ([ADR-0180](adr/0180-the-ipcs-wire-json-lines-its-shapes-written-once-in-yuna-shared-with-mcp.md),
   [ADR-0184](adr/0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md)).
+- **Joined group** (the scene): a window, a workspace or any group faded or rounded, which its
+  *render list* names so that the renderer joins it to what lies behind as one picture. It *weighs*
+  where its opacity or its corners count: everywhere if it is faded, else in the squares of its
+  corners. It is *flat* when each pixel shows one of its entries alone there, and is then drawn with
+  no image; else it is drawn *apart*, into an image that is joined once
+  ([ADR-0217](adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
 - **Latch**: the instant a scene view takes the scene as it is and makes its render list; the
   view finds its damage there, by comparing the new list with its last
   ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)).

@@ -345,10 +345,10 @@ fn check_places(
     elements: &[Drawn],
     contents: &mut Contents,
 ) {
-    let mut entries = list.entries().iter();
+    let mut entries = list.entries().iter().enumerate();
     let background = entries.next();
     assert!(
-        background.is_some_and(|entry| checked.tree.is_background(entry.node)
+        background.is_some_and(|(_, entry)| checked.tree.is_background(entry.node)
             && entry.opaque
             && pixel_rect(entry.visible) == pixels_of(output)),
         "output {}'s background is not whole under its windows: {background:?}",
@@ -356,7 +356,7 @@ fn check_places(
     );
     let mut pictured = checked.tree.surfaces().zip(checked.surfaces);
     let in_scene: Vec<(Id, Shown, bool)> = entries
-        .map(|entry| {
+        .map(|(index, entry)| {
             // The list draws the picture's surfaces in the picture's order.
             let surface = pictured.by_ref().find_map(|((shown, node), surface)| {
                 (node == entry.node).then_some((shown.placement, surface))
@@ -367,7 +367,7 @@ fn check_places(
             contents.check(entry, surface);
             (
                 Id::from_wayland_resource(surface),
-                entry_shown(entry, placement),
+                entry_shown(entry, placement, list.opacity_over_all(index)),
                 entry.opaque,
             )
         })
@@ -652,8 +652,9 @@ fn far_corner(surface: &WlSurface) -> Option<Point<f64, Buffer>> {
     corner.flatten()
 }
 
-/// What an entry of the list shows, of a surface placed by `placement`.
-fn entry_shown(entry: &Entry, placement: Placement) -> Shown {
+/// What an entry of the list shows, of a surface placed by `placement`, at `opacity`, its groups'
+/// included: GLES fades each surface alone, by what all of them come to.
+fn entry_shown(entry: &Entry, placement: Placement, opacity: f32) -> Shown {
     let Content::Buffer { source, .. } = entry.content else {
         panic!("an entry of a surface draws no buffer: {entry:?}");
     };
@@ -692,7 +693,7 @@ fn entry_shown(entry: &Entry, placement: Placement) -> Shown {
         pixels,
         source: source_of(source, entry.transform, destination, pixels),
         transform: entry.transform,
-        opacity: entry.opacity,
+        opacity,
         slack,
     }
 }

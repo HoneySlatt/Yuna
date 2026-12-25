@@ -1,13 +1,14 @@
 //! What a frame draws, decided before any call of Vulkan's: for each entry of a render list, the
-//! rectangles where it shows, less what opaque entries in front hide, and the numbers its shader
-//! takes.
+//! rectangles where it shows, less what opaque entries in front hide, how the groups around it
+//! weigh on it, and the numbers its shader takes
+//! ([ADR-0217](../../../docs/adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
 
 use std::ops::Range;
 
-use yuna_scene::{Content, Damage, Entry, RenderList};
-use yuna_types::{BufferSourceRect, PixelRect};
+use yuna_scene::{Content, Damage, Entry, JOINED_DEPTH, JoinedGroup, RenderList};
+use yuna_types::{BufferSourceRect, DeviceRect, PixelRect};
 
-use crate::region::{Region, intersection};
+use crate::region::{REGION_RECTS, Region, bounding, intersection};
 
 /// What an entry's pixels show: `CONTENTS` in `shaders/entry.frag`, by value, but for a fill,
 /// which has a shader of its own.
@@ -48,8 +49,9 @@ impl Join {
     pub(crate) const ALL: [Join; 3] = [Join::Replace, Join::Blend, Join::Rounded];
 }
 
-/// The bytes of a pipeline's constants: those of `shaders/entry.frag`, the larger of the two.
-pub(crate) const CONSTANTS: usize = 96;
+/// The bytes of a pipeline's constants: those of `shaders/entry.frag`, the larger of the two. Every
+/// device has 128.
+pub(crate) const CONSTANTS: usize = 120;
 
 /// A shader's constants, as its `push_constant` block lays them out.
 pub(crate) type Constants = [u8; CONSTANTS];
@@ -71,29 +73,154 @@ fn instance(rect: &PixelRect) -> RectInstance {
     [rect.x, rect.y, rect.width, rect.height].map(|side| u16::try_from(side).unwrap_or(u16::MAX))
 }
 
-/// One entry drawn in some rectangles, one way.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A box whose corners are rounded, in the view's pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Corners {
+    /// Its left, top, right and bottom edges.
+    edges: [f64; 4],
+    /// Half a side at most.
+    radius: f64,
+}
+
+impl Corners {
+    /// Of `place` rounded by `radius` pixels; none if every pixel's centre lies inside.
+    fn of(place: DeviceRect, radius: f32) -> Option<Corners> {
+        let edges = edges_of(place);
+        let radius = f64::from(radius)
+            .min((edges[2] - edges[0]) / 2.0)
+            .min((edges[3] - edges[1]) / 2.0);
+        (radius > 0.5).then_some(Corners { edges, radius })
+    }
+
+    /// A box so large that it cuts no pixel.
+    const NONE: Corners = Corners {
+        edges: [-1e9, -1e9, 1e9, 1e9],
+        radius: 1.0,
+    };
+}
+
+/// The left, top, right and bottom edges of `place`.
+fn edges_of(place: DeviceRect) -> [f64; 4] {
+    [
+        f64::from(place.x),
+        f64::from(place.y),
+        place.right() as f64,
+        place.bottom() as f64,
+    ]
+}
+
+/// How the groups around a draw weigh on it, where it is drawn: at most one's corners cut a pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Weight {
+    opacity: f32,
+    corners: Option<Corners>,
+}
+
+impl Weight {
+    /// Outside every group faded or rounded.
+    const NONE: Weight = Weight {
+        opacity: 1.0,
+        corners: None,
+    };
+
+    fn is_none(&self) -> bool {
+        *self == Weight::NONE
+    }
+}
+
+/// Where in the image drawn into lies the view's top-left pixel: at 0 in the view's own, elsewhere
+/// in a picture's.
+type Origin = [i64; 2];
+
+/// What a draw shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The entry at this place in the list.
+    Entry(usize),
+    /// What a picture's image holds.
+    Picture {
+        /// The image's.
+        depth: usize,
+        /// Where in it the view's top-left pixel would lie.
+        origin: Origin,
+    },
+}
+
+/// Something drawn in some rectangles, one way.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Draw {
-    /// Its place in the list.
-    pub(crate) entry: usize,
+    pub(crate) source: Source,
     pub(crate) join: Join,
+    /// Whether it is opaque, whatever its texels' alpha.
+    pub(crate) solid: bool,
+    weight: Weight,
+    /// Where the view lies in the image it is drawn into.
+    origin: Origin,
     /// Its rectangles, in [`Plan::rects`]: they never overlap.
     pub(crate) rects: Range<u32>,
+}
+
+/// A group's entries drawn apart into an image, which its own draws then join to what lies behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Picture {
+    /// Its entries' steps: they end where the steps that join it begin.
+    pub(crate) content: Range<usize>,
+    /// Which image: the pictures it is within.
+    pub(crate) depth: usize,
+    /// What of the image is drawn into and read, cleared first.
+    pub(crate) area: PixelRect,
+}
+
+/// One step of a plan.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Step {
+    Draw(Draw),
+    /// The picture that the draws just before it join, its content before them.
+    Picture(Picture),
+}
+
+/// The sizes an image holds the pictures of one depth at, each whole, whatever the damage; 0 by 0 for
+/// no picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PictureSizes {
+    /// Large enough for each group the list has drawn apart there, shown or hidden.
+    pub(crate) listed: (u32, u32),
+    /// Large enough for each this frame draws.
+    pub(crate) drawn: (u32, u32),
+}
+
+/// The smallest size that holds `a` and `b`.
+pub(crate) fn larger(a: (u32, u32), b: (u32, u32)) -> (u32, u32) {
+    (a.0.max(b.0), a.1.max(b.1))
 }
 
 /// What a frame draws. Its storage is reused from frame to frame.
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
-    /// Front to back: to be drawn from the last to the first.
-    pub(crate) draws: Vec<Draw>,
-    /// Every rectangle, `draws`' and those asked for since ([`Plan::push_region`]).
+    /// Front to back: to be taken from the last to the first.
+    pub(crate) steps: Vec<Step>,
+    /// Every rectangle, the steps' and those asked for since ([`Plan::push_region`]).
     pub(crate) rects: Vec<RectInstance>,
     /// The rectangles no opaque entry covers: black, before anything else.
     pub(crate) black: Range<u32>,
-    /// What is still to cover.
-    left: Region,
-    /// The region [`Plan::push_region`] works in.
-    region: Region,
+    /// What the image of each depth is for.
+    pub(crate) pictures: [PictureSizes; JOINED_DEPTH],
+    /// Whether groups may be drawn apart.
+    apart: bool,
+    /// Regions to work in.
+    spare: Vec<Region>,
+}
+
+/// What a level of the plan draws: some entries of a list and the groups they hold, joined as
+/// `weight` says, into the image `depth` pictures deep, or the view's at 0, at `origin`.
+#[derive(Clone)]
+struct Level<'a> {
+    list: &'a RenderList,
+    entries: Range<usize>,
+    groups: &'a [JoinedGroup],
+    weight: Weight,
+    origin: Origin,
+    depth: usize,
 }
 
 impl Plan {
@@ -104,50 +231,312 @@ impl Plan {
     /// the entry is blended. The scene leaves out of the damage what changes behind these pieces,
     /// so a pixel there must show nothing of it, even where a filter mixed in texels from outside
     /// the client's opaque region.
-    pub(crate) fn make(&mut self, list: &RenderList, damage: Damage<'_>) {
-        self.draws.clear();
+    ///
+    /// A group the list names ([`RenderList::groups`]) is cut in two: where it does not weigh, its
+    /// entries are drawn as any other; where it does, either each pixel shows one of them, drawn as
+    /// the group weighs, or they are drawn apart, into a picture that is then joined so. What it
+    /// weighs on hides nothing behind it. Without `apart`, no memory for a picture's image, every
+    /// group is drawn the first way: where layers overlap, they show through one another.
+    pub(crate) fn make(&mut self, list: &RenderList, damage: Damage<'_>, apart: bool) {
+        self.steps.clear();
         self.rects.clear();
-        fill_region(&mut self.left, list, damage);
-        for (index, entry) in list.entries().iter().enumerate().rev() {
-            if self.left.is_empty() {
-                break;
-            }
-            let start = self.next_rect();
-            for piece in list.opaque_pieces(index) {
-                let Some(piece) = intersection(piece, entry.visible) else {
-                    continue;
-                };
-                push_inside(&mut self.rects, &self.left, piece);
-                self.left.subtract(piece);
-            }
-            self.push_draw(index, Join::Replace, start);
-            let start = self.next_rect();
-            push_inside(&mut self.rects, &self.left, entry.visible);
-            // A corner of half a pixel leaves every pixel's centre inside.
-            let join = if entry.corner_radius > 0.5 {
-                Join::Rounded
-            } else {
-                Join::Blend
-            };
-            self.push_draw(index, join, start);
+        self.apart = apart;
+        self.pictures = [PictureSizes::default(); JOINED_DEPTH];
+        if apart {
+            self.size_pictures(list.groups(), 0);
         }
+        let mut left = self.spare.pop().unwrap_or_default();
+        fill_region(&mut left, list, damage);
+        let all = Level {
+            list,
+            entries: 0..list.entries().len(),
+            groups: list.groups(),
+            weight: Weight::NONE,
+            origin: [0; 2],
+            depth: 0,
+        };
+        self.level(&all, &mut left);
         let start = self.next_rect();
-        self.rects.extend(self.left.rects().iter().map(instance));
+        self.rects.extend(left.rects().iter().map(instance));
         self.black = start..self.next_rect();
+        self.spare.push(left);
+    }
+
+    /// The places in the list of the entries drawn.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = usize> + use<'_> {
+        self.steps.iter().filter_map(|step| match step {
+            Step::Draw(Draw {
+                source: Source::Entry(entry),
+                ..
+            }) => Some(*entry),
+            Step::Draw(_) | Step::Picture(_) => None,
+        })
     }
 
     /// Adds the rectangles of `damage`, none overlapping another, and gives their places.
     pub(crate) fn push_region(&mut self, list: &RenderList, damage: Damage<'_>) -> Range<u32> {
         let start = self.next_rect();
-        fill_region(&mut self.region, list, damage);
-        self.rects.extend(self.region.rects().iter().map(instance));
+        let mut region = self.spare.pop().unwrap_or_default();
+        fill_region(&mut region, list, damage);
+        self.rects.extend(region.rects().iter().map(instance));
+        self.spare.push(region);
         start..self.next_rect()
     }
 
-    fn push_draw(&mut self, entry: usize, join: Join, start: u32) {
+    /// Counts each of `groups` drawn apart, at `depth` and below, in the sizes listed.
+    fn size_pictures(&mut self, mut groups: &[JoinedGroup], depth: usize) {
+        while let Some((group, held, rest)) = JoinedGroup::split_first(groups) {
+            if group.apart
+                && let Some(sizes) = self.pictures.get_mut(depth)
+            {
+                sizes.listed = larger(sizes.listed, Slots::of(group).size);
+            }
+            self.size_pictures(held, depth + usize::from(group.apart));
+            groups = rest;
+        }
+    }
+
+    /// Plans `level` in `left`, and takes from it what its entries hide.
+    fn level(&mut self, level: &Level<'_>, left: &mut Region) {
+        let mut end = level.entries.end;
+        let mut next = JoinedGroup::split_first(level.groups);
+        while end > level.entries.start && !left.is_empty() {
+            match next.filter(|(group, _, _)| group.entries.end == end) {
+                Some((group, held, rest)) => {
+                    end = group.entries.start;
+                    next = JoinedGroup::split_first(rest);
+                    self.group(level, group, held, left);
+                }
+                None => {
+                    end -= 1;
+                    self.entry(level, end, left);
+                }
+            }
+        }
+    }
+
+    /// Plans the entry at `index` in `left`, and takes from it what it hides.
+    fn entry(&mut self, level: &Level<'_>, index: usize, left: &mut Region) {
+        let Some(entry) = level.list.entries().get(index) else {
+            return;
+        };
+        let weighed = !level.weight.is_none();
+        let start = self.next_rect();
+        for piece in level.list.opaque_pieces(index) {
+            let Some(piece) = intersection(piece, entry.visible) else {
+                continue;
+            };
+            self.push_inside(left, piece, level.origin);
+            if weighed {
+                // What is drawn behind it would show through.
+                left.subtract_exactly(piece);
+            } else {
+                left.subtract(piece);
+            }
+        }
+        let source = Source::Entry(index);
+        let join = match level.weight.corners {
+            _ if !weighed => Join::Replace,
+            None => Join::Blend,
+            Some(_) => Join::Rounded,
+        };
+        self.push_draw(level, source, (join, true), start);
+        let start = self.next_rect();
+        self.push_inside(left, entry.visible, level.origin);
+        let rounded = level.weight.corners.is_some()
+            || Corners::of(entry.destination, entry.corner_radius).is_some();
+        let join = if rounded { Join::Rounded } else { Join::Blend };
+        self.push_draw(level, source, (join, false), start);
+    }
+
+    /// Plans `group`, one of `level`'s, and the groups it holds, `held`, in `left`, and takes from
+    /// it what they hide.
+    fn group(
+        &mut self,
+        level: &Level<'_>,
+        group: &JoinedGroup,
+        held: &[JoinedGroup],
+        left: &mut Region,
+    ) {
+        // What of it is to draw, then less its corners' squares.
+        let mut rest = self.spare.pop().unwrap_or_default();
+        rest.set_inside(left, group.visible);
+        if rest.is_empty() {
+            self.spare.push(rest);
+            return;
+        }
+        let faded = group.opacity < 1.0;
+        let inside = Level {
+            entries: group.entries.clone(),
+            groups: held,
+            ..level.clone()
+        };
+        let weight = Weight {
+            opacity: level.weight.opacity * group.opacity,
+            corners: level.weight.corners,
+        };
+        // Its corners never lie where another's cut too, or it would be drawn apart.
+        let at_corners = Weight {
+            corners: Corners::of(group.destination, group.corner_radius),
+            ..weight
+        };
+        let apart = group.apart && self.apart;
+        let picture = apart.then(|| self.picture(&inside, group, &rest)).flatten();
+        let mut corner = self.spare.pop().unwrap_or_default();
+        let mut corners = self.spare.pop().unwrap_or_default();
+        corners.clear();
+        let cut = Level {
+            weight: at_corners,
+            ..inside.clone()
+        };
+        for (square, slot) in Slots::of(group).corners() {
+            corner.set_inside(&rest, square);
+            if corner.is_empty() {
+                continue;
+            }
+            corners.append(&corner);
+            rest.subtract_exactly(square);
+            if apart {
+                self.push_picture(&cut, slot, &corner);
+            }
+        }
+        if !apart {
+            corner.clear();
+            corner.append(&corners);
+            self.level(&cut, &mut corner);
+        }
+        if faded {
+            let level = Level {
+                weight,
+                ..inside.clone()
+            };
+            if apart {
+                self.push_picture(&level, Slots::of(group).origin, &rest);
+            } else {
+                self.level(&level, &mut rest);
+            }
+        }
+        if let Some(picture) = picture {
+            self.steps.push(Step::Picture(picture));
+        }
+        if !faded {
+            // As if it were not there: what lies behind is hidden as anywhere else.
+            let before = rest.area();
+            self.level(&inside, &mut rest);
+            if rest.area() < before {
+                self.keep(
+                    left,
+                    group.visible,
+                    [&rest, &corners],
+                    !level.weight.is_none(),
+                );
+            }
+        }
+        self.spare.extend([rest, corner, corners]);
+    }
+
+    /// Plans what `group` shows of `left` apart, `inside` it, into the image of its depth.
+    fn picture(
+        &mut self,
+        inside: &Level<'_>,
+        group: &JoinedGroup,
+        left: &Region,
+    ) -> Option<Picture> {
+        let start = self.steps.len();
+        let slots = Slots::of(group);
+        let whole = (group.opacity < 1.0).then_some((group.visible, slots.origin));
+        let corners = whole.is_none().then(|| slots.corners());
+        let mut part = self.spare.pop().unwrap_or_default();
+        let mut area = None;
+        for (zone, origin) in whole.into_iter().chain(corners.into_iter().flatten()) {
+            part.set_inside(left, zone);
+            let Some(bounds) = part.bounds() else {
+                continue;
+            };
+            let bounds = moved(bounds, origin);
+            area = Some(area.map_or(bounds, |area| bounding(area, bounds)));
+            let level = Level {
+                weight: Weight::NONE,
+                origin,
+                depth: inside.depth + 1,
+                ..inside.clone()
+            };
+            self.level(&level, &mut part);
+        }
+        self.spare.push(part);
+        let area = area?;
+        if let Some(sizes) = self.pictures.get_mut(inside.depth) {
+            sizes.drawn = larger(sizes.drawn, slots.size);
+        }
+        Some(Picture {
+            content: start..self.steps.len(),
+            depth: inside.depth,
+            area,
+        })
+    }
+
+    /// Joins the picture `level` drew, at `origin` in its image, in `region`.
+    fn push_picture(&mut self, level: &Level<'_>, origin: Origin, region: &Region) {
+        let start = self.next_rect();
+        let rects = region.rects().iter();
+        self.rects
+            .extend(rects.map(|&rect| instance(&moved(rect, level.origin))));
+        let source = Source::Picture {
+            depth: level.depth,
+            origin,
+        };
+        let join = match level.weight.corners {
+            Some(_) => Join::Rounded,
+            None => Join::Blend,
+        };
+        self.push_draw(level, source, (join, false), start);
+    }
+
+    /// Makes `left`, in `place`, the rectangles `parts` hold, none sharing a pixel: unless that cuts
+    /// it into more than [`REGION_RECTS`], when what is hidden may be drawn too, not `exactly`.
+    fn keep(&mut self, left: &mut Region, place: PixelRect, parts: [&Region; 2], exactly: bool) {
+        let mut kept = self.spare.pop().unwrap_or_default();
+        kept.clear();
+        kept.append(left);
+        kept.subtract_exactly(place);
+        for part in parts {
+            kept.append(part);
+        }
+        if exactly || kept.rects().len() <= REGION_RECTS.max(left.rects().len()) {
+            std::mem::swap(left, &mut kept);
+        }
+        self.spare.push(kept);
+    }
+
+    /// Pushes what of `rect` lies in `region`, in an image where the view lies at `origin`.
+    fn push_inside(&mut self, region: &Region, rect: PixelRect, origin: Origin) {
+        let parts = region.rects().iter();
+        self.rects.extend(
+            parts
+                .filter_map(|&held| intersection(held, rect))
+                .map(|part| instance(&moved(part, origin))),
+        );
+    }
+
+    /// Pushes the draw of `source` at `level`, joined as said and solid or not, in the rectangles
+    /// from `start`.
+    fn push_draw(
+        &mut self,
+        level: &Level<'_>,
+        source: Source,
+        (join, solid): (Join, bool),
+        start: u32,
+    ) {
         let rects = start..self.next_rect();
         if !rects.is_empty() {
-            self.draws.push(Draw { entry, join, rects });
+            self.steps.push(Step::Draw(Draw {
+                source,
+                join,
+                solid,
+                weight: level.weight,
+                origin: level.origin,
+                rects,
+            }));
         }
     }
 
@@ -155,6 +544,78 @@ impl Plan {
     /// below 32 bits.
     fn next_rect(&self) -> u32 {
         u32::try_from(self.rects.len()).unwrap_or(u32::MAX)
+    }
+}
+
+/// `rect` of the view, in an image where the view lies at `origin`, which holds it.
+fn moved(rect: PixelRect, [x, y]: Origin) -> PixelRect {
+    let along = |at: u32, by: i64| u32::try_from(i64::from(at) + by).unwrap_or(0);
+    PixelRect {
+        x: along(rect.x, x),
+        y: along(rect.y, y),
+        ..rect
+    }
+}
+
+/// Where what a group shows apart goes in its image: all of it from the image's corner if it is
+/// faded, else its corners' squares alone, side by side.
+struct Slots {
+    /// The squares, and where the view lies in the image for each.
+    squares: [Option<(PixelRect, Origin)>; 4],
+    /// Where it lies for all the group shows, when that is in the image.
+    origin: Origin,
+    /// What of the image they take.
+    size: (u32, u32),
+}
+
+impl Slots {
+    fn of(group: &JoinedGroup) -> Slots {
+        let origin_at = |rect: PixelRect, slot: (u32, u32)| {
+            [
+                i64::from(slot.0) - i64::from(rect.x),
+                i64::from(slot.1) - i64::from(rect.y),
+            ]
+        };
+        let origin = origin_at(group.visible, (0, 0));
+        let mut squares = [None; 4];
+        let faded = group.opacity < 1.0;
+        let first = group.corners().next();
+        // Two squares side by side are both in the view: together they are no wider than it.
+        let (width, height) = group.corners().fold((0, 0), |(width, height), square| {
+            (square.width.max(width), square.height.max(height))
+        });
+        let mut size = (0, 0);
+        for (place, square) in squares.iter_mut().zip(group.corners()) {
+            let past = |at: u32, first: u32, side: u32| if at == first { 0 } else { side };
+            let slot = first.map_or((0, 0), |first| {
+                (
+                    past(square.x, first.x, width),
+                    past(square.y, first.y, height),
+                )
+            });
+            size = (
+                size.0.max(slot.0 + square.width),
+                size.1.max(slot.1 + square.height),
+            );
+            let origin = if faded {
+                origin
+            } else {
+                origin_at(square, slot)
+            };
+            *place = Some((square, origin));
+        }
+        if faded {
+            size = (group.visible.width, group.visible.height);
+        }
+        Slots {
+            squares,
+            origin,
+            size,
+        }
+    }
+
+    fn corners(&self) -> impl Iterator<Item = (PixelRect, Origin)> + use<> {
+        self.squares.into_iter().flatten()
     }
 }
 
@@ -180,32 +641,131 @@ fn fill_region(region: &mut Region, list: &RenderList, damage: Damage<'_>) {
     }
 }
 
-/// Pushes to `rects` what of `rect` lies in `region`.
-fn push_inside(rects: &mut Vec<RectInstance>, region: &Region, rect: PixelRect) {
-    rects.extend(
-        region
-            .rects()
-            .iter()
-            .filter_map(|&held| intersection(held, rect))
-            .map(|part| instance(&part)),
-    );
+/// What a pixel shows: the numbers `shaders/entry.frag` takes for it, but how it joins what is
+/// behind.
+struct Shown {
+    contents: Contents,
+    /// Its own opacity and corners.
+    opacity: f32,
+    corners: Corners,
+    /// The pixel of the view whose corner shows `texel`.
+    pixel: [f64; 2],
+    colour: [f32; 4],
+    stride: [f64; 4],
+    bounds: [f64; 4],
+    texel: [f64; 2],
 }
 
-/// What `entry` shows, and its shader's constants, drawn into a target of `size` pixels; none when
-/// the part of its buffer it names is empty or outside the buffer.
-pub(crate) fn shown(entry: &Entry, size: (u32, u32)) -> Option<(Contents, Constants)> {
-    let to_clip = to_clip(size);
+impl Shown {
+    /// An opaque black, in place of what lacks its buffer.
+    const BLACK: Shown = Shown {
+        contents: Contents::Fill,
+        opacity: 1.0,
+        corners: Corners::NONE,
+        pixel: [0.0; 2],
+        colour: [0.0, 0.0, 0.0, 1.0],
+        stride: [0.0; 4],
+        bounds: [0.0; 4],
+        texel: [0.0; 2],
+    };
+
+    /// A picture, a texel a pixel, the view lying at `origin` in its image.
+    fn picture(origin: Origin, at: Origin) -> Shown {
+        // Counted from a pixel of the image drawn into, so that no number is far from the pixels
+        // drawn.
+        let pixel = at.map(|at| (-at) as f64);
+        Shown {
+            contents: Contents::Copy,
+            pixel,
+            stride: [1.0, 0.0, 0.0, 1.0],
+            texel: [pixel[0] + origin[0] as f64, pixel[1] + origin[1] as f64],
+            ..Shown::BLACK
+        }
+    }
+}
+
+impl Draw {
+    /// How it is drawn into an image of `size` pixels, and its shader's constants; `entry` is its
+    /// own. None when the part of its buffer the entry names is empty or outside the buffer.
+    pub(crate) fn shown(
+        &self,
+        entry: Option<&Entry>,
+        size: (u32, u32),
+    ) -> Option<(Contents, Constants)> {
+        let shown = match self.source {
+            Source::Entry(_) => shown(entry?)?,
+            Source::Picture { origin, .. } => Shown::picture(origin, self.origin),
+        };
+        Some((shown.contents, self.constants(&shown, size)))
+    }
+
+    /// The constants of a black fill in its place, for an entry that lacks its buffer.
+    pub(crate) fn black(&self, size: (u32, u32)) -> Constants {
+        self.constants(&Shown::BLACK, size)
+    }
+
+    fn constants(&self, shown: &Shown, size: (u32, u32)) -> Constants {
+        let origin = self.origin.map(|at| at as f64);
+        let single = |values: [f64; 4]| values.map(|value| value as f32);
+        // From the view's pixels to the image's: whole numbers, so that what the shader counts from
+        // them does not depend on the image.
+        let edges = |corners: &Corners| {
+            let [left, top, right, bottom] = corners.edges;
+            single([
+                left + origin[0],
+                top + origin[1],
+                right + origin[0],
+                bottom + origin[1],
+            ])
+        };
+        let [to_clip_x, to_clip_y] = to_clip(size);
+        let [left, top, right, bottom] = edges(&shown.corners);
+        let around = self.weight.corners.unwrap_or(Corners::NONE);
+        let [group_left, group_top, group_right, group_bottom] = edges(&around);
+        let [red, green, blue, alpha] = shown.colour;
+        let [u_x, v_x, u_y, v_y] = single(shown.stride);
+        let [near_u, near_v, far_u, far_v] = single(shown.bounds);
+        // In the order of `shaders/entry.frag`'s block.
+        constants(&[
+            to_clip_x,
+            to_clip_y,
+            (shown.pixel[0] + origin[0]) as f32,
+            (shown.pixel[1] + origin[1]) as f32,
+            left,
+            top,
+            right,
+            bottom,
+            red,
+            green,
+            blue,
+            alpha,
+            u_x,
+            v_x,
+            u_y,
+            v_y,
+            near_u,
+            near_v,
+            far_u,
+            far_v,
+            shown.texel[0] as f32,
+            shown.texel[1] as f32,
+            shown.opacity * self.weight.opacity,
+            shown.corners.radius as f32,
+            group_left,
+            group_top,
+            group_right,
+            group_bottom,
+            around.radius as f32,
+            if self.solid { 1.0 } else { 0.0 },
+        ])
+    }
+}
+
+/// What `entry` shows; none when the part of its buffer it names is empty or outside the buffer.
+fn shown(entry: &Entry) -> Option<Shown> {
     let destination = entry.destination;
     let (width, height) = (f64::from(destination.width), f64::from(destination.height));
-    let radius = f64::from(entry.corner_radius)
-        .min(width / 2.0)
-        .min(height / 2.0);
-    let edges = [
-        f64::from(destination.x),
-        f64::from(destination.y),
-        destination.right() as f64,
-        destination.bottom() as f64,
-    ];
+    let edges = edges_of(destination);
     let pixel = [entry.visible.x, entry.visible.y].map(f64::from);
     let mut colour = [0.0; 4];
     let mut stride = [0.0; 4];
@@ -268,39 +828,16 @@ pub(crate) fn shown(entry: &Entry, size: (u32, u32)) -> Option<(Contents, Consta
             contents
         }
     };
-    let single = |values: [f64; 4]| values.map(|value| value as f32);
-    let [near_u, near_v, far_u, far_v] = single(bounds);
-    let [left, top, right, bottom] = single(edges);
-    let [u_x, v_x, u_y, v_y] = single(stride);
-    let [red, green, blue, alpha] = colour;
-    // In the order of `shaders/entry.frag`'s block.
-    let values = [
-        to_clip[0],
-        to_clip[1],
-        pixel[0] as f32,
-        pixel[1] as f32,
-        left,
-        top,
-        right,
-        bottom,
-        red,
-        green,
-        blue,
-        alpha,
-        u_x,
-        v_x,
-        u_y,
-        v_y,
-        near_u,
-        near_v,
-        far_u,
-        far_v,
-        texel[0] as f32,
-        texel[1] as f32,
-        entry.opacity,
-        radius as f32,
-    ];
-    Some((contents, constants(&values)))
+    Some(Shown {
+        contents,
+        opacity: entry.opacity,
+        corners: Corners::of(destination, entry.corner_radius).unwrap_or(Corners::NONE),
+        pixel,
+        colour,
+        stride,
+        bounds,
+        texel,
+    })
 }
 
 /// 2 over each side of `size`: what takes a pixel to Vulkan's clip space, from -1 to 1.
@@ -320,5 +857,97 @@ fn contents(source: BufferSourceRect, pixels: (f64, f64), inside: bool) -> Conte
         Contents::Area
     } else {
         Contents::Linear
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
+    use yuna_scene::{
+        Batch, Colour, Effects, Filter, Latch, NodeId, Owner, Scene, SceneId, ViewConfig, ZOrder,
+    };
+    use yuna_types::{FrameId, Point, Scale, Size, Transform};
+
+    use super::*;
+
+    /// The list of a view of 100 by 100 pixels, on it a group of 80 by 80 faded or rounded, of an
+    /// opaque fill under another half as wide, which says it is opaque or not.
+    fn list(opacity: f32, radius: f64, told: bool) -> RenderList {
+        let mut scene = Scene::new(SceneId(1));
+        let mut batch = Batch::new();
+        let mut effects = Effects::new();
+        let mut node = || scene.new_node_id(Owner::Yuna);
+        let [root, group, below, above]: [NodeId; 4] = std::array::from_fn(|_| node());
+        let all = Size { w: 80.0, h: 80.0 };
+        batch.create_group(root, None, ZOrder::Top);
+        batch.set_size(root, Size { w: 100.0, h: 100.0 });
+        batch.create_group(group, Some(root), ZOrder::Top);
+        batch.set_position(group, Point { x: 10.0, y: 10.0 });
+        batch.set_size(group, all);
+        batch.set_opacity(group, opacity);
+        batch.set_corner_radius(group, radius);
+        for (fill, size, told) in [(below, all, true), (above, Size { w: 40.0, ..all }, told)] {
+            batch.create_fill(fill, Some(group), ZOrder::Top);
+            let colour = Colour {
+                red: 1.0,
+                green: 0.0,
+                blue: 0.0,
+                alpha: 1.0,
+            };
+            batch.set_colour(fill, colour);
+            batch.set_size(fill, size);
+            if told {
+                batch.set_opaque_region(fill, &[yuna_types::Rect::new(0.0, 0.0, size.w, size.h)]);
+            }
+        }
+        scene.apply(&batch, &mut effects).expect("a scene");
+        let config = ViewConfig {
+            root,
+            origin: Point::default(),
+            scale: Scale::ONE,
+            transform: Transform::Normal,
+            width: 100,
+            height: 100,
+            frames_in_flight: 1,
+            steps: FinalSteps::NONE,
+            target: BlendTarget::sdr(BlendFormat::Unorm8),
+            filter: Filter::OUTPUT,
+            copies: None,
+        };
+        let view = scene.add_view(config).expect("a view");
+        match scene.latch(view, FrameId(1), &mut effects) {
+            Ok(Latch::List(list)) => list,
+            other => panic!("a list: {other:?}"),
+        }
+    }
+
+    /// The draws and the pictures of `list`, drawn whole.
+    fn steps(list: &RenderList, apart: bool) -> (usize, usize) {
+        let mut plan = Plan::default();
+        plan.make(list, Damage::Whole, apart);
+        let pictures = plan
+            .steps
+            .iter()
+            .filter(|step| matches!(step, Step::Picture(_)));
+        let pictures = pictures.count();
+        (plan.steps.len() - pictures, pictures)
+    }
+
+    #[test]
+    fn a_group_is_drawn_apart_only_where_there_is_memory_for_its_image() {
+        let list = list(0.5, 0.0, false);
+        // Its two fills into the image, then the image.
+        assert_eq!(steps(&list, true), (3, 1));
+        // The two fills, each at the group's opacity.
+        assert_eq!(steps(&list, false), (2, 0));
+        let mut plan = Plan::default();
+        plan.make(&list, Damage::Whole, false);
+        assert_eq!(plan.pictures, [PictureSizes::default(); JOINED_DEPTH]);
+    }
+
+    #[test]
+    fn the_four_corners_of_a_group_are_drawn_at_once() {
+        // Each fill at the corners, then elsewhere.
+        assert_eq!(steps(&list(1.0, 9.0, true), true), (4, 0));
     }
 }

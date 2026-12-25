@@ -32,6 +32,21 @@ pub const NODES_PER_CLIENT: usize = 4_096;
 /// workspaces, strips, columns, windows. It also bounds the latch's walk down the tree.
 pub const GROUP_DEPTH: usize = 128;
 
+/// The groups faded or rounded within one another that a list names at most
+/// ([`RenderList::groups`](crate::RenderList::groups)). Of one deeper, the opacity goes to each of its
+/// entries, and the corners stay square.
+///
+/// A workspace, a column, a window
+/// ([ADR-0217](../../../docs/adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)):
+/// the renderer may hold an image of the view's size for each.
+pub const JOINED_DEPTH: usize = 3;
+
+/// The entries of a faded or rounded group compared two by two at most, where it weighs, to tell
+/// whether they are to be drawn apart; with more, they are.
+///
+/// A browser's window shows a handful of surfaces; 16 bounds a latch at 120 pairs a group.
+pub const ENTRIES_COMPARED: usize = 16;
+
 /// The entries of one render list at most. Past it, the bottom entries are left out: the latch
 /// walks from the front, so the cursor and the lock, always in front, are never left out.
 ///

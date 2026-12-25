@@ -400,6 +400,24 @@ latch, the list returned), in µs; the other programs used 0.09 cores on average
 - The strip of 10,000 windows latches as the grid of 15 does, but for `overlap`, which draws 1,500
   windows on it.
 
+### The scene's latch with rounded windows, counted
+
+M2.8f, `crates/yuna-scene/examples/latch.rs`, instructions a repeat under callgrind, which load does
+not move: 20 repeats taken from 40. In the `rounded` scenes each window has corners of 12 units, its
+subsurface over one of them, so that all are drawn apart
+([ADR-0217](adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
+No time was taken.
+
+| Case | 15 square | 15 rounded | 1,500 square | 1,500 rounded |
+|---|---:|---:|---:|---:|
+| Nothing changed | 177 | 177 | 177 | 177 |
+| A commit | 56,661 | 97,945 | 3,733,832 | 7,963,539 |
+| The camera | 80,215 | 172,477 | 7,229,523 | 14,391,819 |
+
+Naming groups costs the square windows, which have none to name, about 39 instructions each a latch:
+with the commit before, a commit took 55,971 instructions and 3,675,229, the camera 79,723 and
+7,191,907. That is 0.5 to 1.6 % more, and no allocation.
+
 ### `events_look`, in a release build
 
 `crates/yuna/examples/events_look.rs`, 1,000 rounds of each case, the machine's load average 0.74

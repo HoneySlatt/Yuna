@@ -16,7 +16,10 @@
 //! both with a buffer:
 //!
 //! - `grid-15`, `grid-150`, `grid-1500`: that many windows drawn, in a grid;
-//! - `strip-10000`: 10,000 windows on one ordered strip, about 15 drawn.
+//! - `strip-10000`: 10,000 windows on one ordered strip, about 15 drawn;
+//! - `rounded-15`, `rounded-1500`: the grids, each window rounded at 12 units, its subsurface over
+//!   one of its corners, so drawn apart (ADR-0217). Run by name or timed, they are not listed: the
+//!   parity script's baseline has none.
 //!
 //! The cases, each a batch (or none) then a latch and the oldest list out returned:
 //!
@@ -76,6 +79,10 @@ const SHADOW: Size = Size { w: 6.0, h: 4.0 };
 
 /// The scenes, as the cases' names begin.
 pub const SCENES: [&str; 4] = ["grid-15", "grid-150", "grid-1500", "strip-10000"];
+/// The scenes whose windows are rounded, not listed.
+pub const ROUNDED_SCENES: [&str; 2] = ["rounded-15", "rounded-1500"];
+/// Their windows' corners, in logical units.
+const CORNER_RADIUS: f64 = 12.0;
 /// The cases, as the cases' names end.
 pub const CASES: [&str; 7] = [
     "unchanged",
@@ -136,6 +143,8 @@ pub struct Bench {
     latched: bool,
     turns: u64,
     overlapped: bool,
+    /// Whether windows open with rounded corners.
+    rounded: bool,
 }
 
 impl Bench {
@@ -144,13 +153,14 @@ impl Bench {
     /// fills the view's other list while one is out.
     pub fn new(scene: &str, frames_in_flight: u8) -> Option<Bench> {
         let (count, strip) = match scene {
-            "grid-15" => (15, false),
+            "grid-15" | "rounded-15" => (15, false),
             "grid-150" => (150, false),
-            "grid-1500" => (1_500, false),
+            "grid-1500" | "rounded-1500" => (1_500, false),
             "strip-10000" => (STRIP_WINDOWS, true),
             _ => return None,
         };
         let mut bench = Bench::empty(frames_in_flight);
+        bench.rounded = ROUNDED_SCENES.contains(&scene);
         let workspace = bench.camera;
         if strip {
             let strip = bench.scene.new_node_id(Owner::Yuna);
@@ -245,6 +255,7 @@ impl Bench {
             latched: false,
             turns: 0,
             overlapped: false,
+            rounded: false,
         }
     }
 
@@ -280,6 +291,9 @@ impl Bench {
             },
         );
         batch.set_size(group, place.size());
+        if self.rounded {
+            batch.set_corner_radius(group, CORNER_RADIUS);
+        }
         // The window's root surface, with a toolkit's shadow around its geometry (ADR-0187):
         // placed from the window's corner less its offset rounded up, as a real window's is.
         batch.create_surface(surface, Some(group), ZOrder::Top);
@@ -489,10 +503,10 @@ fn warm_latches() -> usize {
     (yuna_scene::BUFFER_AGES.max(yuna_scene::UPLOAD_HISTORY) + 1) * usize::from(FRAMES_IN_FLIGHT)
 }
 
-/// Every case's name: `<scene>/<case>`.
+/// The name of every case of `scenes`: `<scene>/<case>`.
 #[cfg(not(test))]
-fn cases() -> impl Iterator<Item = String> {
-    SCENES
+fn cases(scenes: &[&str]) -> impl Iterator<Item = String> {
+    scenes
         .iter()
         .flat_map(|scene| CASES.iter().map(move |case| format!("{scene}/{case}")))
 }
@@ -587,7 +601,7 @@ fn time(rounds: usize) {
     use std::time::Instant;
     use yuna_bench::{machine::MachineWatch, sandbox::RENDER_NODE};
 
-    let names: Vec<String> = cases().collect();
+    let names: Vec<String> = cases(&SCENES).chain(cases(&ROUNDED_SCENES)).collect();
     let mut benches: Vec<(Bench, &str)> = names
         .iter()
         .map(|name| {
@@ -691,7 +705,7 @@ fn main() -> ExitCode {
             }
         },
         [list] if list == "--list" => {
-            for case in cases() {
+            for case in cases(&SCENES) {
                 println!("{case}");
             }
             ExitCode::SUCCESS

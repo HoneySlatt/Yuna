@@ -3,6 +3,7 @@
 //! frame drawn whole, bit for bit, and both are what the list says within the filters' fractions.
 
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -29,7 +30,7 @@ struct Change {
 
 fn change() -> impl Strategy<Value = Change> {
     let numbers = [0.0..1.0f64, 0.0..1.0f64, 0.0..1.0f64, 0.0..1.0f64];
-    (0..24u8, any::<Index>(), any::<u32>(), numbers).prop_map(|(kind, node, seed, numbers)| {
+    (0..32u8, any::<Index>(), any::<u32>(), numbers).prop_map(|(kind, node, seed, numbers)| {
         Change {
             kind,
             node,
@@ -94,13 +95,22 @@ impl World {
     fn write(&mut self, change: &Change) {
         let numbers = change.numbers;
         let [first, second, ..] = numbers;
-        if change.kind < 6 || self.nodes.is_empty() {
+        if change.kind < 6 || change.kind >= 30 || self.nodes.is_empty() {
             if self.nodes.len() < NODES {
                 self.create(change);
             }
             return;
         }
-        let at = change.node.index(self.nodes.len());
+        let mut at = change.node.index(self.nodes.len());
+        if matches!(change.kind, 26..30) {
+            // A group's opacity and corners, more often than any other's.
+            let groups = (0..self.nodes.len()).filter(|&at| self.nodes[at].group);
+            let groups: Vec<usize> = groups.collect();
+            if groups.is_empty() {
+                return;
+            }
+            at = *change.node.get(&groups);
+        }
         let node = &mut self.nodes[at];
         let id = node.id;
         let batch = &mut self.stage.batch;
@@ -119,12 +129,10 @@ impl World {
                 node.size = (place(numbers).w, place(numbers).h);
                 batch.set_size(id, place(numbers).size());
             }
-            9 => batch.set_opacity(id, if first < 0.4 { 1.0 } else { second as f32 }),
-            10 => {
-                if !node.group {
-                    let radius = if first < 0.3 { 0.0 } else { second * 14.0 };
-                    batch.set_corner_radius(id, radius);
-                }
+            9 | 26 | 27 => batch.set_opacity(id, if first < 0.4 { 1.0 } else { second as f32 }),
+            10 | 28 | 29 => {
+                let radius = if first < 0.3 { 0.0 } else { second * 14.0 };
+                batch.set_corner_radius(id, radius);
             }
             11 => {
                 let inside = Rect::new(first * 9.0, second * 9.0, node.size.0, node.size.1);
@@ -140,7 +148,15 @@ impl World {
             }
             13 => {
                 batch.destroy(id);
-                self.nodes.retain(|node| node.id != id && node.parent != id);
+                // And all it holds: a node comes after its parent.
+                let mut gone = vec![id];
+                self.nodes.retain(|node| {
+                    let goes = node.id == id || gone.contains(&node.parent);
+                    if goes {
+                        gone.push(node.id);
+                    }
+                    !goes
+                });
             }
             14 => {
                 let placement = match change.seed % 3 {
@@ -211,7 +227,7 @@ impl World {
     }
 
     fn create(&mut self, change: &Change) {
-        let place = place(change.numbers);
+        let mut place = place(change.numbers);
         let [first, second, third, fourth] = change.numbers;
         let groups: Vec<NodeId> = self
             .nodes
@@ -220,9 +236,14 @@ impl World {
             .map(|node| node.id)
             .collect();
         let fill = matches!(change.kind, 0 | 1);
-        let group = change.kind == 2;
-        let parent = match change.seed as usize % (groups.len() + 2) {
-            at if !group && at < groups.len() => groups[at],
+        let group = change.kind == 2 || change.kind >= 30;
+        // In a group rather than not, and then over some of what it holds.
+        let parent = match change.seed as usize % (2 * groups.len() + 1) {
+            at if at < 2 * groups.len() => {
+                place.x = (place.x / 32.0).floor() * 4.0;
+                place.y = (place.y / 32.0).floor() * 4.0;
+                groups[at / 2]
+            }
             _ => self.stage.root,
         };
         let id = self.stage.scene.new_node_id(Owner::Yuna);
@@ -233,6 +254,12 @@ impl World {
             self.stage
                 .batch
                 .set_snaps_corner(id, change.seed.is_multiple_of(2));
+            if change.seed.is_multiple_of(3) {
+                self.stage.batch.set_opacity(id, 0.2 + 0.7 * second as f32);
+            }
+            if change.seed.is_multiple_of(5) {
+                self.stage.batch.set_corner_radius(id, third * 14.0);
+            }
             self.stage.place(id, place);
         } else if fill {
             self.stage.batch.create_fill(id, Some(parent), top);
@@ -313,7 +340,7 @@ fn steps(number: u8) -> FinalSteps {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: from_environment("PROPTEST_CASES", 48),
+        cases: from_environment("PROPTEST_CASES", 96),
         rng_seed: RngSeed::Fixed(from_environment("PROPTEST_RNG_SEED", 1)),
         max_shrink_iters: 2_000,
         failure_persistence: Some(Box::new(FileFailurePersistence::WithSource(
@@ -355,6 +382,10 @@ proptest! {
             let Some(list) = world.stage.latch() else {
                 continue;
             };
+            for group in list.groups() {
+                let seen = if group.apart { &APART } else { &FLAT };
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
             let buffers = &mut world.stage.buffers;
             // A frame lost now and then: the next is drawn from an image two lists old or more.
             if number % 4 == 1 {
@@ -377,8 +408,15 @@ proptest! {
             world.stage.give_back(list);
         }
         assert_valid();
+        // How often the runs reach what they are for.
+        let seen = [&FLAT, &APART].map(|seen| seen.load(Ordering::Relaxed));
+        eprintln!("groups drawn flat and apart: {seen:?}");
     }
 }
+
+/// The groups faded or rounded the lists named, drawn flat and apart.
+static FLAT: AtomicUsize = AtomicUsize::new(0);
+static APART: AtomicUsize = AtomicUsize::new(0);
 
 /// The number the variable `name` holds, or `default`: the same cases at each run, unless asked for
 /// more or for others.

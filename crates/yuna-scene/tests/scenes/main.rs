@@ -7,6 +7,7 @@ mod bounds;
 mod captures;
 mod common;
 mod damage;
+mod groups;
 mod inert;
 mod interning;
 mod latching;

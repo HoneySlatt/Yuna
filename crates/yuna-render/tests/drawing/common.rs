@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,12 +25,12 @@ use yuna_render::{
     Renderer, Vulkan,
 };
 use yuna_scene::{
-    Batch, BufferSize, Colour, Content, Effects, Entry, Filter, Latch, NewBuffer, NodeId, Owner,
-    RenderList, Scene, SceneId, ViewConfig, ViewId, ZOrder,
+    Batch, BufferSize, Colour, Content, Effects, Entry, Filter, JoinedGroup, Latch, NewBuffer,
+    NodeId, Owner, RenderList, Scene, SceneId, ViewConfig, ViewId, ZOrder,
 };
 use yuna_types::{
-    BufferId, BufferRect, ClientId, DeviceId, FrameId, PixelRect, Point, Rect, Scale, Size,
-    Transform,
+    BufferId, BufferRect, ClientId, DeviceId, DeviceRect, FrameId, PixelRect, Point, Rect, Scale,
+    Size, Transform,
 };
 
 /// Long enough for lavapipe on a loaded machine.
@@ -659,9 +660,11 @@ impl Image {
             let (x, y) = (at as u32 % self.width, at as u32 / self.width);
             let drawn = self.pixels[at];
             let (expected, layers) = model(list, buffers, x, y);
-            // For each layer, the half level its blending rounds, and what the bilinear filter's
-            // weights lose, cut to 8 bits on each of the two axes as hardware may.
-            let tolerance = f64::from(layers) * (0.5 + 2.0 / 256.0 * self.highest);
+            // For each layer, the level that a blend in few bits loses at most; for each scaled, what
+            // the bilinear filter's weights lose too, cut to 8 bits on each of the two axes as
+            // hardware may.
+            let filtered = f64::from(layers.scaled) * 2.0 / 256.0 * self.highest;
+            let tolerance = f64::from(layers.all) + filtered;
             let near = (0..3).all(|channel| {
                 (f64::from(drawn[channel]) - expected[channel] * self.highest).abs() <= tolerance
             });
@@ -679,46 +682,108 @@ fn contains(rect: &PixelRect, x: u32, y: u32) -> bool {
     (rect.x..rect.x + rect.width).contains(&x) && (rect.y..rect.y + rect.height).contains(&y)
 }
 
-/// What pixel (`x`, `y`) of `list` should be, red, green and blue from 0 to 1, and the entries
-/// that show there: over black, each entry back to front, filtered by its own scale.
-fn model(list: &RenderList, buffers: &Buffers, x: u32, y: u32) -> ([f64; 3], u32) {
-    let mut colour = [0.0; 3];
-    let mut layers = 0;
-    for (index, entry) in list.entries().iter().enumerate() {
-        if !contains(&entry.visible, x, y) {
-            continue;
-        }
-        layers += 1;
-        let [red, green, blue, mut alpha] = shown(entry, buffers, x, y);
-        let mut weight = f64::from(entry.opacity) * coverage(entry, x, y);
-        if list
-            .opaque_pieces(index)
-            .any(|piece| contains(&piece, x, y))
-        {
-            (alpha, weight) = (1.0, 1.0);
-        }
-        for (held, new) in colour.iter_mut().zip([red, green, blue]) {
-            *held = new * weight + *held * (1.0 - alpha * weight);
-        }
-    }
-    (colour, layers)
+/// What pixel (`x`, `y`) of `list` should be, red, green and blue from 0 to 1, and how many times
+/// something is blended there, and how many of these times a buffer is scaled: over black, each entry back to front, filtered by its own scale, the
+/// entries of a group the list names over one another first, then as one picture.
+fn model(list: &RenderList, buffers: &Buffers, x: u32, y: u32) -> ([f64; 3], Layers) {
+    let all = 0..list.entries().len();
+    let ([red, green, blue, _], layers) = layers(list, buffers, all, list.groups(), (x, y));
+    ([red, green, blue], layers)
 }
 
-/// How much of the pixel lies inside the entry's rounded corners.
-fn coverage(entry: &Entry, x: u32, y: u32) -> f64 {
-    let place = entry.destination;
+/// What is blended at a pixel.
+#[derive(Debug, Clone, Copy, Default)]
+struct Layers {
+    all: u32,
+    /// Those of a buffer drawn at another size than its own.
+    scaled: u32,
+}
+
+/// The picture the entries `range` make at a pixel, premultiplied, and its layers; `groups` are those
+/// that hold some of them.
+fn layers(
+    list: &RenderList,
+    buffers: &Buffers,
+    range: Range<usize>,
+    groups: &[JoinedGroup],
+    (x, y): (u32, u32),
+) -> ([f64; 4], Layers) {
+    let mut held = [0.0; 4];
+    let mut count = Layers::default();
+    let mut end = range.end;
+    let mut next = JoinedGroup::split_first(groups);
+    // Front to back.
+    while end > range.start {
+        let laid = if let Some((group, below, rest)) = next.filter(|(g, _, _)| g.entries.end == end)
+        {
+            end = group.entries.start;
+            next = JoinedGroup::split_first(rest);
+            if !contains(&group.visible, x, y) {
+                continue;
+            }
+            let of = group.entries.clone();
+            let (picture, layers) = layers(list, buffers, of, below, (x, y));
+            count.all += layers.all + 1;
+            count.scaled += layers.scaled;
+            let weight =
+                f64::from(group.opacity) * coverage(group.destination, group.corner_radius, (x, y));
+            picture.map(|channel| channel * weight)
+        } else {
+            end -= 1;
+            let entry = &list.entries()[end];
+            if !contains(&entry.visible, x, y) {
+                continue;
+            }
+            count.all += 1;
+            count.scaled += u32::from(is_scaled(entry));
+            let [red, green, blue, alpha] = shown(entry, buffers, x, y);
+            let mut pieces = list.opaque_pieces(end);
+            if pieces.any(|piece| contains(&piece, x, y)) {
+                [red, green, blue, 1.0]
+            } else {
+                let weight = f64::from(entry.opacity)
+                    * coverage(entry.destination, entry.corner_radius, (x, y));
+                [red, green, blue, alpha].map(|channel| channel * weight)
+            }
+        };
+        let left = 1.0 - held[3];
+        for (held, laid) in held.iter_mut().zip(laid) {
+            *held += laid * left;
+        }
+    }
+    (held, count)
+}
+
+/// How much of the pixel lies inside the corners of `place` rounded by `radius`.
+fn coverage(place: DeviceRect, radius: f32, (x, y): (u32, u32)) -> f64 {
     let (left, top) = (f64::from(place.x), f64::from(place.y));
     let (right, bottom) = (place.right() as f64, place.bottom() as f64);
-    if entry.corner_radius <= 0.5 {
+    if radius <= 0.5 {
         return 1.0;
     }
-    let radius = f64::from(entry.corner_radius)
+    let radius = f64::from(radius)
         .min((right - left) / 2.0)
         .min((bottom - top) / 2.0);
     let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
     let past = |low: f64, high: f64, at: f64| (low + radius - at).max(at - high + radius).max(0.0);
     let far = past(left, right, x).hypot(past(top, bottom, y));
     (radius + 0.5 - far).clamp(0.0, 1.0)
+}
+
+/// Whether a filter mixes the texels of `entry`'s buffer: one shown at another size, or not from a
+/// whole texel.
+fn is_scaled(entry: &Entry) -> bool {
+    let Content::Buffer { source, .. } = entry.content else {
+        return false;
+    };
+    let place = entry.destination;
+    let (width, height) = (f64::from(place.width), f64::from(place.height));
+    let shown = if entry.transform.swaps_axes() {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    (source.w, source.h) != shown || source.x.fract() != 0.0 || source.y.fract() != 0.0
 }
 
 /// What the entry shows at a pixel, premultiplied, before its opacity.

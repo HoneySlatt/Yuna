@@ -1,6 +1,8 @@
 # 0199. Captures and the lock in the scene: marks, a filter, a copy and the root's own space
 
-- Status: Accepted
+- Status: Accepted; superseded in part by
+  [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)
+  (a blank inside a faded or rounded group)
 - Date: 2026-12-14
 
 ## Context

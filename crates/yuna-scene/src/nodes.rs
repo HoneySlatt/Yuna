@@ -95,6 +95,8 @@ pub(crate) struct Group {
     /// Its children's slots, back to front; in an ordered group, by position along its axis.
     pub(crate) children: Children,
     pub(crate) axis: Option<Axis>,
+    /// The radius of its box's rounded corners, in logical units.
+    pub(crate) radius: f64,
     /// The slot of its child marked as a window's root surface ([`Placement::Root`]), whose
     /// corner its children are placed from; kept by every change of its children or of a
     /// child's placement, so that the latch reads it without looking for it.

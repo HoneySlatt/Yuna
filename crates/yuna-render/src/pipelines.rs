@@ -27,6 +27,16 @@ pub(crate) fn target_format(format: BlendFormat) -> Option<vk::Format> {
     }
 }
 
+/// Vulkan's name of the format of the pictures joined into a target of `format`: 10 bits a colour
+/// leave 2 to alpha, too few for what a picture lets through, so its pictures are in 16-bit floats.
+pub(crate) fn picture_format(format: BlendFormat) -> Option<vk::Format> {
+    match format {
+        BlendFormat::Unorm8 => Some(vk::Format::R8G8B8A8_UNORM),
+        BlendFormat::Unorm10 => Some(vk::Format::R16G16B16A16_SFLOAT),
+        BlendFormat::Float16 => None,
+    }
+}
+
 /// The pipelines, and what they share: compiled once, by whoever asks first.
 pub(crate) struct Pipelines {
     gpu: Arc<Gpu>,
@@ -40,7 +50,7 @@ pub(crate) struct Pipelines {
 
 /// One target format's pipelines.
 pub(crate) struct Set {
-    format: BlendFormat,
+    format: vk::Format,
     /// By [`Contents`], then [`Join`].
     entries: [[vk::Pipeline; Join::ALL.len()]; Contents::ALL.len()],
     pub(crate) last: vk::Pipeline,
@@ -110,7 +120,7 @@ impl Pipelines {
         let info = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(&set_layouts)
             .push_constant_ranges(&ranges);
-        // SAFETY: as above; 96 bytes of constants are within the 128 every device has.
+        // SAFETY: as above; the constants are within the 128 bytes every device has.
         pipelines.layout = unsafe { device.create_pipeline_layout(&info, None) }
             .map_err(RenderError::at("lay out the pipelines"))?;
         Ok(pipelines)
@@ -129,10 +139,10 @@ impl Pipelines {
     }
 
     /// The pipelines of targets of `format`; compiled now if none did before.
-    pub(crate) fn set(&self, format: BlendFormat) -> Result<&Set, RenderError> {
+    pub(crate) fn set(&self, format: Option<vk::Format>) -> Result<&Set, RenderError> {
         self.compiled()?
             .iter()
-            .find(|set| set.format == format)
+            .find(|set| Some(set.format) == format)
             .ok_or(RenderError::Unsupported("a format it was not opened for"))
     }
 
@@ -142,7 +152,17 @@ impl Pipelines {
         let buffer = self.shader(BUFFER_FRAG)?;
         let last = self.shader(FINAL_FRAG)?;
         let mut sets = Vec::new();
+        // Those drawn into, and their pictures', each once.
+        let mut formats: Vec<vk::Format> = Vec::new();
         for &format in &self.formats {
+            for format in [target_format(format), picture_format(format)] {
+                let format = format.ok_or(RenderError::Unsupported("16-bit floats"))?;
+                if !formats.contains(&format) {
+                    formats.push(format);
+                }
+            }
+        }
+        for format in formats {
             let shaders = Shaders {
                 vertex: vertex.handle,
                 fill: fill.handle,
@@ -162,8 +182,8 @@ impl Pipelines {
         Ok(sets)
     }
 
-    fn compile_set(&self, format: BlendFormat, shaders: &Shaders) -> Result<Set, RenderError> {
-        let target = [target_format(format).ok_or(RenderError::Unsupported("16-bit floats"))?];
+    fn compile_set(&self, format: vk::Format, shaders: &Shaders) -> Result<Set, RenderError> {
+        let target = [format];
         // Each entry pipeline is one pair of the shader's two constants; the last pass has none.
         let variants: Vec<(Contents, Join)> = Contents::ALL
             .iter()

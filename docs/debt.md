@@ -1210,7 +1210,13 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   average 45 to 70, two others of that file missed theirs:
   `closing_a_seat_ends_its_processes_and_no_other_seats` once, 4.4 s for 4, and
   `a_slowed_program_runs_half_the_time_and_its_stops_wake_nothing` twice, stopped 0.39 and 0.64 of
-  the time for 0.4 to 0.6. Each passed when run again. To look at when one of them is next changed.
+  the time for 0.4 to 0.6. At 61, two more: `a_panic_with_no_program_stops_yuna_at_once`, 1.8 s, and
+  `a_seats_bus_starts_on_demand_is_its_own_and_ends_with_its_seat`, no session bus in time. Each
+  passed when run again. To look at when one of them is next changed.
+- `scripts/compare-devices.py` finds GTK's image to differ about one run in six, on 2026-12-25, the
+  machine loaded: 5 to 33 pixels, a letter with a piece missing, in lavapipe's capture or in the
+  GPU's. It did the same before M2.8f, 2 runs in 12. A frame shown before its client had finished it
+  is likely, not confirmed. To run again once M2.8d2 waits for clients.
 - The bench does not mark as failed a `game` run in which its client showed no frame: one of
   Mutter's three on 2026-12-23. Until it does, a run's frames are read before its figures. Before
   the rivals are next measured, at Stage 2a's exit.
@@ -1391,10 +1397,26 @@ and Yuna drawing with it
 - A snapshot would freeze the name of a surface's shared memory, whose pixels go on changing under it
   (ADR-0208): the feed must then name the surface's content afresh. Nothing takes snapshots yet. Paid
   at Stage 6, with the effects.
-- A subsurface shows the parent it hides while a window fades, and two surfaces rounded at one corner
-  let the wallpaper through: the scene multiplies each one's opacity instead of joining the window's
-  picture (`crates/yuna-scene/src/latch.rs`), as GLES does. Paid at M2.8f
-  ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md)).
+- With GLES, a subsurface shows the parent it hides while a special workspace fades: it fades each
+  surface alone, where Vulkan joins the window's picture
+  ([ADR-0217](adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
+  Paid at M2.9 (Vulkan the default), which removes it.
+- A special workspace fades window by window: a window or a popup over another lets it through while
+  it fades. One group of the scene around the workspace's windows would make it one picture; it needs
+  nothing more of the renderer. Paid at Stage 6 (effects and polish), with the animations.
+- Many windows faded or rounded at once cost more than they need. Each drawn apart past the first
+  breaks the output's pass in two, as when a special workspace of several such windows fades: on a
+  GPU that draws by tiles, each break is a load and a store of the output. From about 25 rounded
+  windows, the wallpaper is drawn behind some of them: a region is cut into 128 rectangles at most.
+  And the latch of 1,500 rounded windows takes twice the instructions of 1,500 square ones
+  ([measurements](measurements.md)), which would pass its 417 µs with a moving camera. None is timed.
+  Paid at Stage 6 (effects and polish), the first to round windows.
+- A view of one window, a capture's to come, would show the window's own fade and black corners: the
+  root's opacity counts ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md)),
+  and its radius with it. Whether a captured window shows either is to be decided at M2.10 (captures
+  and the GPU's loss).
+- No test makes an image for a group fail: the plan without one is tested, the frame that falls back
+  on it is not. Paid at M2.10, with the frames that fail on demand.
 - A window drawn below a quarter of its size averages the middle 4 texels of each pixel's footprint
   on an axis and skips the others: thin lines may vanish. Paid at Stage 6 (effects and polish), whose
   overview is the first to draw windows that small.

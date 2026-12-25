@@ -22,8 +22,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)). At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
 - **M2.7c** and **M2.8a** to **M2.8c** done on 2026-12-24 (ADR-0202 to ADR-0208), **M2.8d** on
-  2026-12-25 (ADR-0210), **M2.8d2** on 2026-12-25 (ADR-0211). Waiting for the owner: M2.8b's frame
-  timed on the laptop ([owner runs](owner-runs.md)). Next: **M2.8e**.
+  2026-12-25 (ADR-0210), **M2.8d2** (ADR-0211) and **M2.8f** (ADR-0217) on 2026-12-25. Waiting for
+  the owner: M2.8b's frame timed on the laptop ([owner runs](owner-runs.md)). Next: **M2.8e**.
 - **A design session on Yuna's uses** was held on 2026-12-25, building nothing: its facts are in the
   [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories
   (ADR-0212); colour
@@ -110,11 +110,10 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
   *Done when* M2.8a2's runs under load are made again on lavapipe, drawing off the loop weighed on
   their figures.
-- **M2.8f What colour asks of the core**
-  ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md)):
-  a group faded or rounded marked in the render list and drawn as one picture; the blend target's
-  curve and the luminance of 1.0; the code's references to ADR-0134 moved. *Done when* a
-  half-opaque window over its subsurface shows nothing it hides.
+- **M2.8f What colour asks of the core.** Done: a group faded or rounded drawn as one picture; the
+  blend target's curve and the luminance of 1.0
+  ([ADR-0217](adr/0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)).
+  *Done when* a half-opaque window over its subsurface shows nothing it hides.
 - **M2.9 Vulkan the default.** GLES, EGL and their globals removed. *Done when* the processor
   tier meets its budget, Yuna's own code allocates nothing a frame, and the start budget holds.
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and

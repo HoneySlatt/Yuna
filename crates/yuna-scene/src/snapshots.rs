@@ -108,6 +108,7 @@ impl Snapshot {
 fn frozen(node: &Node) -> Node {
     let kind = match &node.kind {
         Kind::Group(group) => Kind::Group(Group {
+            radius: group.radius,
             children: Children::default(),
             axis: group.axis,
             root: None,
