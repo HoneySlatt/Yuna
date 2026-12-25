@@ -194,6 +194,11 @@ pub(crate) struct State {
     /// The surfaces whose state Smithay has applied so far in the transaction it is applying, in its
     /// order; empty between transactions ([`State::transaction_applied`]).
     pub applied: Vec<WlSurface>,
+    /// Those of them in the tree being read: empty between two, kept for its allocation.
+    applied_in_tree: Vec<WlSurface>,
+    /// Those of them whose tree is still to be read: empty between two transactions, and in nearly
+    /// all, which apply one surface; kept for its allocation.
+    applied_unread: HashSet<ObjectId>,
     /// Whether the commit being handled attached or removed a buffer: something new to draw.
     pub committed_content: bool,
     /// The number of the client whose commit is being handled, while it is: a frame it arms
@@ -317,6 +322,8 @@ impl State {
             captured: Vec::new(),
             next_capture_ticket: 1,
             applied: Vec::new(),
+            applied_in_tree: Vec::new(),
+            applied_unread: HashSet::new(),
             committed_content: false,
             committing_client: None,
             next_frame_id: 1,
@@ -486,18 +493,6 @@ impl CompositorHandler for State {
     /// perhaps within another surface's request: what its surfaces need done is done once it is
     /// whole ([`CompositorHandler::transaction_applied`]).
     fn commit(&mut self, surface: &WlSurface) {
-        self.counters.commits += 1;
-        // One lookup of its client: its seat counts the commit, and the rest auditor too.
-        let client = surface.client();
-        let data = client
-            .as_ref()
-            .and_then(|client| client.get_data::<ClientState>());
-        if let Some(data) = data {
-            if let Some(seat) = self.seat_mut(data.seat) {
-                seat.commits += 1;
-            }
-            self.rest.client_committed(data.rest_number);
-        }
         self.applied.push(surface.clone());
     }
 
@@ -507,11 +502,31 @@ impl CompositorHandler for State {
     /// parent, between their commit and now.
     fn transaction_applied(&mut self) {
         let mut applied = std::mem::take(&mut self.applied);
-        let mut unread: HashSet<ObjectId> = applied.iter().map(Resource::id).collect();
-        for surface in applied.iter().rev() {
-            if unread.contains(&surface.id()) {
-                self.tree_applied(surface, &mut unread);
+        if let Some((last, others)) = applied.split_last() {
+            // One lookup of the client, whose surfaces they all are: its seat counts their commits,
+            // and the rest auditor too.
+            let client = last.client();
+            let data = client
+                .as_ref()
+                .and_then(|client| client.get_data::<ClientState>());
+            let committer = data.map(|data| (data.seat, data.rest_number));
+            let commits = applied.len() as u64;
+            self.counters.commits += commits;
+            if let Some((seat, number)) = committer {
+                if let Some(seat) = self.seat_mut(seat) {
+                    seat.commits += commits;
+                }
+                self.rest.client_committed(number, commits);
             }
+            let mut unread = std::mem::take(&mut self.applied_unread);
+            unread.extend(others.iter().map(Resource::id));
+            self.tree_applied(last, committer, &mut unread);
+            for surface in others.iter().rev() {
+                if unread.remove(&surface.id()) {
+                    self.tree_applied(surface, committer, &mut unread);
+                }
+            }
+            self.applied_unread = unread;
         }
         applied.clear();
         self.applied = applied;
@@ -561,29 +576,27 @@ impl State {
     }
 
     /// A transaction changed the tree of `committed`, the last of its surfaces there that it
-    /// applied. `unread` holds the surfaces applied whose tree was not read yet: those of this tree
-    /// are taken off.
-    fn tree_applied(&mut self, committed: &WlSurface, unread: &mut HashSet<ObjectId>) {
-        let client = committed.client();
-        let data = client
-            .as_ref()
-            .and_then(|client| client.get_data::<ClientState>());
-        let (seat, number) = (
-            data.map(|data| data.seat),
-            data.map(|data| data.rest_number),
-        );
+    /// applied. `committer` is its client: its seat, and its number in the rest auditor.
+    /// `unread` holds the other surfaces applied whose tree was not read yet: those of this tree are
+    /// taken off.
+    fn tree_applied(
+        &mut self,
+        committed: &WlSurface,
+        committer: Option<(SeatId, u64)>,
+        unread: &mut HashSet<ObjectId>,
+    ) {
         let (top, root) = applied_top(committed);
         // Read before the buffer handler takes them: a buffer attached or removed anywhere in the
         // tree is something new to draw. Damage alone is not: Smithay keeps it until a buffer
         // comes, and draws nothing new for it.
         let mut content = false;
-        let mut surfaces = Vec::new();
+        let mut surfaces = std::mem::take(&mut self.applied_in_tree);
         with_surface_tree_downward(
             &top,
             (),
             |_, _, _| TraversalAction::DoChildren(()),
             |surface, states, _| {
-                if unread.remove(&surface.id()) {
+                if surface == committed || (!unread.is_empty() && unread.remove(&surface.id())) {
                     surfaces.push(surface.clone());
                 }
                 let mut attributes = states.cached_state.get::<SurfaceAttributes>();
@@ -601,10 +614,10 @@ impl State {
         // It takes the buffers of the whole tree under a surface that waits for no parent, and does
         // nothing for another.
         on_commit_buffer_handler::<State>(&top);
-        self.committing_client = number;
+        self.committing_client = committer.map(|(_, number)| number);
         self.committed_content = content;
         self.buffers_changed |= content;
-        if let (Some(seat), Some(number)) = (seat, number) {
+        if let Some((seat, number)) = committer {
             // A popup's commit is its window's, as its window's trees hold it.
             let toplevel = crate::popups::popup_toplevel(&root).unwrap_or_else(|| root.clone());
             let window = self.toplevels.get(&toplevel.id()).and_then(|t| t.window);
@@ -620,10 +633,10 @@ impl State {
             // of Yuna's own applies its state of the same commit. The X11 shell's notice of a first
             // serial pairs the surface with its X11 window here, so that its window takes this very
             // commit.
-            let commit = crate::waits::applied_commit(surface);
+            let commit = || crate::waits::applied_commit(surface);
             self.colour.surface_applied(&surface.id(), commit);
             if get_role(surface) == Some(crate::xwayland::SURFACE_ROLE)
-                && let Some(applied) = self.x11.shell_surfaces.applied(surface, commit)
+                && let Some(applied) = self.x11.shell_surfaces.applied(surface, commit())
             {
                 self.x11_surface_serial(applied.server, surface.clone(), applied.serial);
             }
@@ -636,6 +649,8 @@ impl State {
             // An override-redirect window's: a menu or a tooltip.
             self.x11_menu_committed(&root);
         }
+        surfaces.clear();
+        self.applied_in_tree = surfaces;
         self.committing_client = None;
     }
 }
@@ -644,6 +659,13 @@ impl State {
 /// of `surface`: the nearest that is no synchronised subsurface, which waits for no parent. And the
 /// tree's root.
 fn applied_top(surface: &WlSurface) -> (WlSurface, WlSurface) {
+    // Nearly every commit's: a window's own surface, then a subsurface that waits for no parent.
+    if get_parent(surface).is_none() {
+        return (surface.clone(), surface.clone());
+    }
+    if !is_sync_subsurface(surface) {
+        return (surface.clone(), tree_root(surface));
+    }
     let mut chain = vec![surface.clone()];
     while let Some(parent) = chain.last().and_then(get_parent) {
         chain.push(parent);

@@ -68,7 +68,9 @@ pub(crate) type ShownUnfinished = Box<dyn FnMut(u32) -> bool>;
 
 /// The commits of a surface, counted with its state in Smithay's cache: pending, the last one
 /// asked; current, the last one applied. Smithay counts one more each time it takes the pending
-/// state, at the surface's own commit or, for a synchronised subsurface, at its parent's.
+/// state, at the surface's own commit or, for a synchronised subsurface, at its parent's. It counts
+/// from the first time a number is asked: only their order matters, and most surfaces are never
+/// asked.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Commits {
     number: u64,
@@ -271,18 +273,27 @@ impl State {
     /// applies what they held just before it, or once this round's requests are handled if it is a
     /// synchronised subsurface's, which applies nothing by itself.
     pub(crate) fn commit_asked(&mut self, surface: &WlSurface) {
+        let (buffer, removed) = with_states(surface, |states| {
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            match &attributes.pending().buffer {
+                Some(BufferAssignment::NewBuffer(buffer)) => (Some(buffer.clone()), false),
+                Some(BufferAssignment::Removed) => (None, true),
+                None => (None, false),
+            }
+        });
+        let drawing = buffer
+            .as_ref()
+            .map_or_else(Vec::new, |buffer| self.waits.pending_fences(buffer));
+        // Nearly every commit's end: nothing waits, and this one need not.
+        if drawing.is_empty() && self.waits.waited() == 0 {
+            return;
+        }
         let Some(client) = surface.client() else {
             return;
         };
-        let (buffer, removed, waiting) = with_states(surface, |states| {
+        let waiting = with_states(surface, |states| {
             let mut commits = states.cached_state.get::<Commits>();
-            let waiting = commits.pending().number - commits.current().number;
-            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-            match &attributes.pending().buffer {
-                Some(BufferAssignment::NewBuffer(buffer)) => (Some(buffer.clone()), false, waiting),
-                Some(BufferAssignment::Removed) => (None, true, waiting),
-                None => (None, false, waiting),
-            }
+            commits.pending().number - commits.current().number
         });
         let id = client.id();
         let synchronised = is_sync_subsurface(surface);
@@ -320,9 +331,9 @@ impl State {
         if !synchronised && !self.make_room(surface, &client, waiting) {
             return;
         }
-        let Some(buffer) = buffer else {
+        if drawing.is_empty() {
             return;
-        };
+        }
         let waited = self.waits.count(&id);
         if waited >= FAR_TOO_MANY {
             log_waits_let_go(&client, waited);
@@ -335,7 +346,7 @@ impl State {
                 let commit = next_commit(&parent);
                 (parent, commit)
             });
-        for fence in self.waits.pending_fences(&buffer) {
+        for fence in drawing {
             let Some(fence) = self.waits.fences.wait(fence) else {
                 continue;
             };

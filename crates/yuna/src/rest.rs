@@ -1075,14 +1075,14 @@ impl RestAudit {
         }
     }
 
-    /// Client `number` committed a surface.
-    pub(crate) fn client_committed(&mut self, number: u64) {
+    /// Client `number` had `commits` of its surfaces' commits applied.
+    pub(crate) fn client_committed(&mut self, number: u64, commits: u64) {
         let Some(client) = self.counts.clients.get_mut(&number) else {
             return;
         };
-        client.tally.commits += 1;
+        client.tally.commits += commits;
         if let Some(second) = &mut self.second {
-            second.clients.entry(number).or_default().commits += 1;
+            second.clients.entry(number).or_default().commits += commits;
         }
     }
 
@@ -1309,15 +1309,15 @@ mod tests {
         audit.add_seat(seat);
         audit.client_connected(1, seat, ClientProcess::unread(None), false, None);
         for _ in 0..5 {
-            audit.client_committed(1);
+            audit.client_committed(1, 1);
         }
         let earlier = audit.counts().clone();
         for _ in 0..3 {
-            audit.client_committed(1);
+            audit.client_committed(1, 1);
         }
         audit.client_left(1);
         audit.client_connected(2, seat, ClientProcess::unread(None), false, None);
-        audit.client_committed(2);
+        audit.client_committed(2, 1);
         audit.client_left(2);
         let window = audit.counts().since(&earlier);
         assert!(window.clients.is_empty());
@@ -1382,9 +1382,9 @@ mod tests {
         audit.log_each_second();
         audit.client_connected(1, seat, ClientProcess::unread(None), false, None);
         audit.clock_woke(Wake::of_seat(Source::ClockRefresh, seat));
-        audit.client_committed(1);
+        audit.client_committed(1, 1);
         audit.client_left(1);
-        audit.client_committed(1);
+        audit.client_committed(1, 1);
         audit.end_second();
         let second = audit.take_ended_second().expect("a second ended");
         assert!(second.clients.is_empty());

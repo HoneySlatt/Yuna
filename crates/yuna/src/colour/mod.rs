@@ -92,11 +92,15 @@ impl ColourState {
         }
     }
 
-    /// The boundary: Smithay applied `surface`'s state through its commit `commit`, whose
-    /// description applies with it.
-    pub(crate) fn surface_applied(&mut self, surface: &ObjectId, commit: UpdateNumber) {
+    /// The boundary: Smithay applied `surface`'s state through its commit `commit`, asked only for a
+    /// surface with a record, whose description applies with it.
+    pub(crate) fn surface_applied(
+        &mut self,
+        surface: &ObjectId,
+        commit: impl FnOnce() -> UpdateNumber,
+    ) {
         if let Some(record) = self.surfaces.get_mut(surface) {
-            record.description.apply_through(commit);
+            record.description.apply_through(commit());
         }
     }
 
