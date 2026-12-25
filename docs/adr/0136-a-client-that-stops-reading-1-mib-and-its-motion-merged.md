@@ -1,6 +1,8 @@
 # 0136. A client that stops reading: 1 MiB of buffer, its pointer motion merged, never ended by motion
 
-- Status: Accepted
+- Status: Accepted; superseded in part by
+  [0223](0223-the-seats-rules-a-pure-crate-and-one-input-chain.md) (what is kept for a
+  congested client)
 - Date: 2026-11-19
 
 ## Context

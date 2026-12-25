@@ -45,27 +45,22 @@ reverted. New code meets [ADR-0082](adr/0082-the-requirements-of-stage-2s-core-i
 from its first commit. Each Smithay behaviour [debt](debt.md) lists becomes a test in the
 milestone that replaces its module. A new dependency is put to the owner at its milestone's start.
 
-- **M2.1 Baselines.** A parity script (ADR-0142, ADR-0143): at each push in CI, figures the load
-  does not move; once per milestone, timed runs interleaved, with a build against itself and an
-  injected slowdown as controls; traces; captures; the tests the debt says are missing.
-- **M2.2 The interface.** `yuna-types`; the `Compositor` interface free of Smithay's types;
-  `yuna-ipc`'s command type in place of `change_layout`; direct dependencies in place of
-  Smithay's re-exports; the tests' helpers made one; `bool::toggle` and the one `DropGuard`
-  (ADR-0140). Then, in its own commit with its story, 1 MiB per client and a bound on the clients
-  a seat connects ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)).
-  *Done when* no test or example names a Smithay type and M2.1's figures hold.
+- **M2.1 Baselines.** Done: a parity script (ADR-0142, ADR-0143): at each push in CI, figures the
+  load does not move; once per milestone, timed runs interleaved, against controls; traces;
+  captures.
+- **M2.2 The interface.** Done: `yuna-types`; the `Compositor` interface free of Smithay's types;
+  1 MiB per client and a bound on the clients a seat connects
+  ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)).
 - **M2.3 WLCS.** `yuna-wlcs`, in CI. *Done when* CI fails if a passing test fails.
 - **M2.4a to M2.4d** done: the map's checks and the contracts (ADR-0151); the table of tasks
   (ADR-0152); one event stream and the pidfd (ADR-0153, ADR-0156, ADR-0157); a frame's identity
   (ADR-0155).
-- **M2.5 The boundary.** Its contract first, an ADR, put to the owner: roles, each module's
-  double-buffered state applied at commit, checks before a commit, notices after, a read-only
-  view and typed requests; the queue's crate placed in the map. Implemented over Smithay's cached
-  state; colour management and the X11 shell moved onto it. The layout's index and a faster
-  hasher, measured. *Done when* both modules keep no state in Smithay's surface data.
-- **M2.6 The queue and the store, alone.** A pure crate: blockers as descriptors, transactions
-  with their timeout, the bounds of what ADR-0131 leaves unbounded; property tests. *Done when*
-  the column of three and the late fence pass as scenarios on the model (ADR-0161 to ADR-0167).
+- **M2.5 The boundary.** Done: its contract
+  ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)),
+  over Smithay's cached state; colour management and the X11 shell moved onto it.
+- **M2.6 The queue and the store, alone.** Done: a pure crate: blockers as descriptors, transactions
+  with their timeout, the bounds of what ADR-0131 leaves unbounded; property tests (ADR-0161 to
+  ADR-0167).
 - **M2.6b Minimising and a floating agent's seat.** ADR-0168: minimised, a state of the layout
   model, sent nothing, back in its place; X11 too. ADR-0169: `--floating`. Done, both stories
   tested.
@@ -130,12 +125,21 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   Its crate, stand-ins and cases come first, in uwui's repository (its Y1); then Yuna's side, here,
   with an ADR for what changes in ADR-0080, 0106 and 0135. *Done when* Yuna's side passes the
   contract's cases, alone and with uwui's.
-- **M2.12 Seats and input.** One seat per Yuna, `seat create` starting a sibling Yuna, its front's
-  ADR put to the owner first
-  ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)); one input chain;
-  a keyboard state per device; keymaps compiled off the state thread; drags and their grabs,
-  X11's included; a congested client's motion merged, its departure named in MCP; fuzz targets.
-  *Done when* the frozen game's scenario passes and ten agents' Yunas meet their budgets.
+- **M2.12 Seats and input**, designed on 2026-12-25 (ADR-0222 to ADR-0225): six milestones, after
+  M2.14, on the owner's go; a and b may run together, the others follow.
+  - **M2.12a The front.** `yuna mcp`, a small process that starts a Yuna for each seat. *Done when*
+    a killed Yuna leaves the others, a killed front leaves no process, and ten agents' Yunas meet
+    their budgets.
+  - **M2.12b The net.** WLCS's `main`, patched; today's behaviours as tests; the first fuzz target.
+    *Done when* today's seat, on Smithay, passes them.
+  - **M2.12c One seat per Yuna.** Several seats leave the core. *Done when* each test removed is
+    listed.
+  - **M2.12d The rules, beside.** `yuna-seat` and `yuna-input`, compared with Smithay's seat. *Done
+    when* no test finds a difference outside a written list.
+  - **M2.12e The seat wired.** Pointer, keyboard, grabs and virtual devices, at once. *Done when* a
+    game frozen 10 s under an 8,000 Hz pointer keeps its connection, in a drag too.
+  - **M2.12f The seat's rest.** A drag's icon, the late `XdndFinished`, the debt left. *Done when*
+    each debt naming M2.12 is paid, or moved on the owner's go.
 - **M2.13 xdg-shell and popups.** Yuna's own, on the boundary; reactive popups; menus across
   outputs. *Done when* Smithay's popup behaviours the debt lists are tests that pass.
 - **M2.14 Selections and text.** Data devices, data control filtered per client, the X11 bridge,

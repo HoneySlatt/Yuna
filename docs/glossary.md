@@ -81,8 +81,8 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Committed size**: the window geometry a client last committed; the layout draws the window at
   it, and places scrolling columns by it ([ADR-0111](adr/0111-the-layout-models-shape-plain-ids-a-branch-per-seat-asked-and-committed-sizes.md)).
 - **Congested client**: a client whose last flush returned `WouldBlock`, until a flush completes;
-  from Stage 2a's M2.12, Yuna keeps one pending pointer motion for it instead of queuing each
-  ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)).
+  from Stage 2a's M2.12e, Yuna keeps the pointer's state it is owed instead of queuing each motion
+  ([ADR-0223](adr/0223-the-seats-rules-a-pure-crate-and-one-input-chain.md)).
 - **Constraint** (Stage 2a): what a *content update* waits on before it may apply: a fence, a
   syncobj point, a FIFO barrier, a commit-timing target, a *transaction*; a token the core gives
   `yuna-surfaces`
@@ -179,6 +179,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
 - **Frame record**: a seat's three rings of its last inputs, commits and frames, each record
   numbered and written in place over the oldest; a frame covers the inputs and commits since its
   output's frame before ([`frame_record.rs`](../crates/yuna/src/frame_record.rs)).
+- **Front** (MCP, from Stage 2a's M2.12a): `yuna mcp` as the process that speaks to the agent's
+  client, with no compositor in it; it starts a Yuna for each seat and hands it that seat's calls
+  ([ADR-0222](adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)).
 - **Full width**: a column that spans the working area, gaps aside; in dwindle, a window
   maximised over the working area. Umbriel calls it "maximize".
 - **Fullscreen state**: what Yuna tells the shell is fullscreen: a game, a film, plain fullscreen

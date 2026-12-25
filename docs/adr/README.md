@@ -137,10 +137,10 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0114](0114-gpl-3-0-or-later-public-the-logo-apart.md) | GPL-3.0-or-later, public; the logo apart | Accepted; supersedes 0009 and 0036 |
 | [0115](0115-priorities-uwui-first-the-owners-activity-measures-that-check-their-load.md) | Priorities: uwui first, the owner's activity, measures that check their load | Accepted; supersedes 0003 and 0060 |
 | [0116](0116-agents-seats-each-agent-in-its-own-yuna.md) | Agents' seats: each agent in its own Yuna, apart from the owner's seat | Superseded by 0138; supersedes 0015, 0058, 0060, 0078 and 0089 |
-| [0117](0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md) | An agent's seat through MCP: its tools, input, keyboard, text and closing | Accepted; supersedes 0043 and 0095; superseded in part by 0174 |
+| [0117](0117-an-agents-seat-through-mcp-tools-input-keyboard-text-and-closing.md) | An agent's seat through MCP: its tools, input, keyboard, text and closing | Accepted; supersedes 0043 and 0095; superseded in part by 0174 and 0222 |
 | [0118](0118-frames-presentation-times-and-the-clock.md) | Frames, presentation times and the clock | Accepted; supersedes 0023, 0031, 0054 and 0058; superseded in part by 0172 |
 | [0119](0119-emulated-vrr-as-amdgpu-and-the-owners-monitor-do.md) | Emulated VRR, as amdgpu and the owner's monitor do | Accepted; supersedes 0046, 0051 and 0054 |
-| [0120](0120-the-mcp-server-a-private-yuna-on-stdio.md) | The MCP server: a private Yuna on stdio, its own MCP layer | Accepted; supersedes 0033, 0049 and 0054 |
+| [0120](0120-the-mcp-server-a-private-yuna-on-stdio.md) | The MCP server: a private Yuna on stdio, its own MCP layer | Accepted; supersedes 0033, 0049 and 0054; superseded in part by 0222 |
 | [0121](0121-captures-what-is-seen-at-the-logical-size.md) | Captures: what is seen, at the logical size, for agents and clients | Accepted; supersedes 0034, 0038, 0054 and 0089; supersedes in part 0062 |
 | [0122](0122-real-applications-in-ci-and-rest-checked-on-the-program.md) | Real applications in CI, and rest checked on the program | Accepted; supersedes 0025, 0029, 0043 and 0050; supersedes in part 0104 |
 | [0123](0123-the-headless-backend-virtual-outputs-llvmpipe-and-dmabufs.md) | The headless backend: virtual outputs, llvmpipe by default, the dmabufs it can read | Accepted; supersedes 0022, 0029 and 0098 |
@@ -156,7 +156,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0133](0133-yunas-scene-retained-its-damage-found-at-each-latch.md) | Yuna's scene: retained, changed by batches, its damage found at each latch | Accepted; superseded in part by 0198 |
 | [0134](0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md) | Blending: gamma 2.2 everywhere, its precision set by the content | Superseded by 0213; supersedes in part 0128 |
 | [0135](0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md) | Priority against a game: the mechanism now, turned on at Stage 2b on a measure | Accepted; supersedes in part 0082 |
-| [0136](0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md) | A client that stops reading: 1 MiB of buffer, its pointer motion merged, never ended by motion | Accepted |
+| [0136](0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md) | A client that stops reading: 1 MiB of buffer, its pointer motion merged, never ended by motion | Accepted; superseded in part by 0223 |
 | [0137](0137-planes-yunas-own-allocator-scanout-and-the-cursor-plane-at-2b.md) | Planes: Yuna's own allocator; direct scanout and the cursor plane at Stage 2b | Accepted; supersedes in part 0082 |
 | [0138](0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md) | Agents' seats: each agent in its own Yuna, one seat per Yuna from Stage 2's core | Accepted; supersedes 0116 |
 | [0139](0139-stage-2-in-three-gated-parts-2as-path-revised.md) | Stage 2 in three gated parts; 2a's path off Smithay revised | Accepted; supersedes 0081; supersedes in part 0112 |
@@ -169,7 +169,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0146](0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md) | The compositor's interface: `yuna-types`, and `yuna-ipc`'s commands for a caller | Accepted; superseded in part by 0157 and 0185 |
 | [0147](0147-a-seat-connects-256-clients-at-most.md) | A seat connects 256 clients at most | Accepted |
 | [0148](0148-parity-builds-each-side-in-one-codegen-unit.md) | Parity builds each side in one codegen unit | Accepted |
-| [0149](0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md) | WLCS: nixpkgs' 1.8.1, a shim on the interface, every test's outcome expected | Accepted |
+| [0149](0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md) | WLCS: nixpkgs' 1.8.1, a shim on the interface, every test's outcome expected | Accepted; superseded in part by 0225 |
 | [0150](0150-the-crate-map-yuna-wlcs-owns-wlcss-interface.md) | The crate map: `yuna-wlcs` owns WLCS's interface | Superseded by 0151; supersedes 0145 |
 | [0151](0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md) | The crate map, checked by rustc and a script; `yuna` transitional until M2.19 | Accepted; supersedes 0150; supersedes in part 0082; superseded in part by 0159 |
 | [0152](0152-the-table-of-tasks-one-spawner-the-x11-manager-inline-at-m2-17.md) | The table of tasks: one spawner, one class, the X11 manager inline at M2.17 | Accepted |
@@ -179,7 +179,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0156](0156-a-clients-pidfd-at-accept-its-life-read-by-poll.md) | A client's pidfd at accept, its life read by `poll` | Accepted; supersedes 0154 |
 | [0157](0157-yuna-types-takes-the-logical-geometry-and-a-windows-shell.md) | `yuna-types` takes the logical geometry and a window's shell | Accepted; supersedes in part 0146; superseded in part by 0187 |
 | [0158](0158-the-frames-tools-contract-numbers-per-output-a-page-bounded-in-records-no-wait.md) | The `frames` tool's contract: numbers per output, a page bounded in records, no wait | Accepted |
-| [0159](0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | The boundary: each module's surface state, applied as Smithay applies it | Accepted; supersedes in part 0082 and 0151; superseded in part by 0162 |
+| [0159](0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md) | The boundary: each module's surface state, applied as Smithay applies it | Accepted; supersedes in part 0082 and 0151; superseded in part by 0162 and 0223 |
 | [0160](0160-the-layouts-maps-hashed-by-rustc-hash.md) | The layout's maps hashed by rustc-hash | Accepted |
 | [0161](0161-the-queue-of-commits-wayland-1-26s-content-update-graph.md) | The queue of commits: wayland 1.26's content-update graph | Accepted |
 | [0162](0162-yuna-surfaces-stores-the-cores-record-the-modules-keep-their-copies.md) | `yuna-surfaces` stores the core's record; the modules keep their copies | Accepted; supersedes in part 0159 |
@@ -204,7 +204,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0181](0181-the-ipcs-contract-in-0-x-examples-checked-both-ways-a-protocol-revision.md) | The IPC's contract in 0.x: examples checked both ways, a protocol revision | Accepted |
 | [0182](0182-the-ipcs-events-the-seats-log-read-by-a-cursor-the-state-first.md) | The IPC's events: the seat's log read by a cursor, the state first | Accepted |
 | [0183](0183-the-ipcs-reads-and-commands-minimise-a-floating-size-outputs.md) | The IPC's reads and commands: minimise, a floating window's size, outputs, `yuna msg` | Accepted; supersedes in part 0131 |
-| [0184](0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md) | The IPC's socket: one per seat, the user's alone, its bounds MCP's | Accepted |
+| [0184](0184-the-ipcs-socket-one-per-seat-the-users-alone-its-bounds-mcps.md) | The IPC's socket: one per seat, the user's alone, its bounds MCP's | Accepted; superseded in part by 0222 |
 | [0185](0185-the-dispatch-answers-what-a-command-made.md) | The dispatch answers what a command made | Accepted; supersedes in part 0146 |
 | [0186](0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md) | `yuna-colour` made at M2.7a: image descriptions and the final steps' shape | Accepted |
 | [0187](0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md) | Coordinate spaces: a window's corner snapped once, the scale in 120ths | Accepted; supersedes in part 0157 |
@@ -236,3 +236,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0214](0214-yuna-never-alters-the-picture-to-protect-a-panel.md) | Yuna never alters the picture to protect a panel | Accepted; supersedes 0130 |
 | [0215](0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md) | A floating X11 window opens where it asks, and stays above if it asks | Accepted; supersedes in part 0110 |
 | [0216](0216-a-window-never-captured-is-hidden-from-what-asks-yuna.md) | A window never captured is hidden from what asks Yuna | Accepted; supersedes in part 0061 |
+| [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md) | `yuna mcp`: a small front that starts a Yuna for each seat | Accepted; supersedes in part 0117, 0120 and 0184 |
+| [0223](0223-the-seats-rules-a-pure-crate-and-one-input-chain.md) | The seat's rules: a pure crate, and one input chain | Accepted; supersedes in part 0136 and 0159 |
+| [0224](0224-keyboards-that-share-a-keymap-share-a-state-compiled-on-the-state-thread.md) | Keyboards that share a keymap share a state, compiled on the state thread | Accepted |
+| [0225](0225-wlcs-its-main-branch-pinned-and-patched.md) | WLCS: its main branch, pinned and patched | Accepted; supersedes in part 0149 |

@@ -5,7 +5,9 @@
   owner of the state) and [0151](0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md)
   (the map, whole); superseded in part by
   [0162](0162-yuna-surfaces-stores-the-cores-record-the-modules-keep-their-copies.md) (the
-  boundary's calls, and where `DoubleBuffered` goes)
+  boundary's calls, and where `DoubleBuffered` goes) and
+  [0223](0223-the-seats-rules-a-pure-crate-and-one-input-chain.md) (the crate map:
+  `yuna-seat` added, what `yuna-input` owns)
 - Date: 2026-12-12
 
 ## Context

@@ -5,7 +5,9 @@
   seat) and
   [0095](0095-an-agents-seat-through-mcp-its-tools-input-keyboard-layouts-and-closing.md);
   superseded in part by [0174](0174-agents-programs-in-a-namespace-per-seat-its-init-yuna-init.md)
-  (which processes a closing seat ends)
+  (which processes a closing seat ends) and
+  [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)
+  (one seat at a time on a manual clock, `clock` without a seat)
 - Date: 2026-11-18
 
 ## Context

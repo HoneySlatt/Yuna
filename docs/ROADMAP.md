@@ -203,7 +203,6 @@ audit.
 | How a film's rate is known | Stage 5 |
 | The session's Yuna's priority turned on or not | Stage 2b, on its measure ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)) |
 | The boundary's contract over the surfaces | Stage 2a's boundary milestone ([ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)) |
-| `yuna mcp` as a front for one Yuna per seat | Stage 2a's seats and input milestone ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)) |
 | The curves of tone and gamut mapping; the owner's monitor's SDR mode taken as the reference | Stage 5 ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md)) |
 | Public release | the owner's go |
 

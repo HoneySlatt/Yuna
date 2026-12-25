@@ -194,8 +194,9 @@ Xwayland at its tags 24.1.15 and 26.0.99.904 (both 2026-11-10); the pinned nixpk
 
 - WLCS, Mir's conformance suite, runs in Smithay's CI on anvil. niri tests its layout with property
   tests and snapshots on a test clock. KWin's integration tests run on a virtual backend with
-  llvmpipe. Weston alone compares renders with reference images. No compositor is fuzzed, as far as
-  the sources show.
+  llvmpipe. Weston alone compares renders with reference images. wl-fuzzer
+  targets sway and labwc; no other compositor was found fuzzed
+  ([below](#input-in-the-rivals-and-wlcs-read-on-2026-12-25)).
 - libei/EIS in KWin, Mutter, Hyprland and Smithay; `ext-image-copy-capture-v1` in wlroots, Hyprland,
   Smithay, niri and COSMIC; `security-context-v1` in wlroots, Hyprland, Smithay, niri, COSMIC and
   KWin.
@@ -331,6 +332,52 @@ lines. This supersedes the *Clients* line above where they differ.
   model through *Code Mode*, a tool that runs code calling them; `"codemode": false` in a server's
   configuration lists them as tools of their own, and `permissions` rules (`action`, `resource`,
   `effect`) deny or allow tools by name, `<server>_<tool>`.
+
+### One MCP connection, several workers
+
+Read on 2026-12-25 for
+[ADR-0222](adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md): the specification
+at `88fe441`, Claude Code's documentation, Codex `rust-v0.180.0`, OpenCode `v2.6.7`, Playwright's
+`main` at `d1e04e6`, Chrome DevTools MCP 1.17.0, supergateway at `f4b7d14`. No client was run.
+
+- **The specification, 2026-07-28.** A client may interleave unrelated requests; state kept between
+  requests must be named by an explicit identifier
+  ([basic](https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/88fe441100626c7a07778661ce13ae4491e116c9/docs/specification/2026-07-28/basic/index.mdx)).
+  A call against an unknown or expired handle should return a tool error that says so, "so the model
+  can recover by creating a new one"
+  ([tools](https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/88fe441100626c7a07778661ce13ae4491e116c9/docs/specification/2026-07-28/server/tools.mdx)).
+  Once a request is cancelled, a server on stdio sends nothing more for it
+  ([stdio](https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/88fe441100626c7a07778661ce13ae4491e116c9/docs/specification/2026-07-28/basic/transports/stdio.mdx)).
+  No message was found by which a server tells that something died between calls.
+- **Calls at the same time.** Claude Code runs in parallel the tools marked `readOnlyHint` and the
+  others in turn; its subagents share their parent's connection
+  ([MCP](https://code.claude.com/docs/en/mcp.md), [agent
+  loop](https://code.claude.com/docs/en/agent-sdk/agent-loop.md)). Codex does so for a server set to
+  allow it, or for tools marked `readOnlyHint`
+  ([source](https://raw.githubusercontent.com/openai/codex/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/core/src/tools/handlers/mcp.rs)).
+  No lock by call was seen in OpenCode.
+- **A server that dies.** Claude Code asks its user to reconnect it, and starts it again at the next
+  call in `claude -p` alone; OpenCode starts it again at the next call
+  ([source](https://raw.githubusercontent.com/anomalyco/opencode/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/core/src/mcp/index.ts));
+  Codex answers that the server is not connected
+  ([source](https://raw.githubusercontent.com/openai/codex/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/codex-mcp/src/connection_manager.rs)).
+- **Servers that hold a browser.** Playwright's starts it at the first tool call, and again at the
+  next call after a crash, with no notice found
+  ([source](https://raw.githubusercontent.com/microsoft/playwright/d1e04e6a123802949452704adbae8126e7f86165/packages/playwright-core/src/tools/utils/mcp/server.ts)).
+  Chrome DevTools' does the same and says so: "the browser was restarted or reconnected since the
+  last call. Page ids have changed."
+  ([source](https://raw.githubusercontent.com/ChromeDevTools/chrome-devtools-mcp/chrome-devtools-mcp-v1.17.0/src/McpResponse.ts)),
+  after a report that old ids then named other pages
+  ([#2339](https://github.com/ChromeDevTools/chrome-devtools-mcp/issues/2339)).
+- **A process for each session.** supergateway starts one; when it exits, its pending calls fail and
+  its session is forgotten, later calls getting "Session not found"
+  ([source](https://raw.githubusercontent.com/supercorp-ai/supergateway/f4b7d14b62bdceac011672cc2a33bc226b5b0000/src/gateways/statefulSessions.ts)).
+  No server was found that keeps a process for each handle given as an argument.
+- **Ending a child surely.** `PR_SET_PDEATHSIG` fires when the parent's *thread* that made the child
+  ends, and not if the parent was gone before the call
+  ([prctl](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html)). When a pid
+  namespace's init ends, the kernel kills all that is in it
+  ([pid_namespaces](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)).
 
 ## An own base and Vulkan
 
@@ -945,6 +992,52 @@ in wayland-backend 0.3.17, wayland-server 0.31.14 and wayland-sys 0.31.11 (crate
   `src/wayland/xdgshell.cpp:46`); Mutter offers to end it after 5 s
   (`src/core/prefs.c:102`). None merges a client's pointer motion; Mutter merges motion for its
   own interface (`clutter/clutter/clutter-stage.c:813`).
+
+## Input in the rivals, and WLCS, read on 2026-12-25
+
+Read for [ADR-0223](adr/0223-the-seats-rules-a-pure-crate-and-one-input-chain.md),
+[ADR-0224](adr/0224-keyboards-that-share-a-keymap-share-a-state-compiled-on-the-state-thread.md) and
+[ADR-0225](adr/0225-wlcs-its-main-branch-pinned-and-patched.md), in the sources of wlroots 0.20.3,
+sway 1.12, KWin 6.8.4, Mutter 51.2, Hyprland 0.57.2, niri 26.04 (Smithay `ff5fa7df`), jay 1.15.1,
+libwayland 1.26.0 and WLCS's `main` at `1f68639` (2026-12-15). Nothing was run: what a user sees is
+inferred from the code.
+
+| | Its keyboard's state | Shift on one keyboard, a letter on another |
+|---|---|---|
+| KWin, Mutter | one a seat (`src/keyboard_input.cpp:95`; `src/backends/native/meta-seat-impl.c:639`) | a capital |
+| sway | one a group of keyboards with the same keymap and repeat, by default; a virtual keyboard joins none (`sway/input/keyboard.c:897`) | a capital in a group, else not |
+| Hyprland | one a keyboard, the modifiers merged when sent (`src/managers/input/InputManager.cpp:1798`) | a capital |
+| niri | one a seat; a virtual keyboard has its own (Smithay, `virtual_keyboard_handle.rs:108`) | a capital |
+| jay | one for each keymap in use (`src/ifs/wl_seat.rs:742`) | a capital with the same keymap |
+
+- **Changes of mind.** sway stopped grouping virtual keyboards in April 2020, after one overrode
+  every layout ([#5134](https://github.com/swaywm/sway/issues/5134)). Upstream Smithay, on
+  2026-10-07, no longer lets virtual keyboards bypass the compositor's handling of keys; niri took
+  that on 2026-10-13.
+- **When the state changes**, jay leaves and enters the surface again if keys are held, then sends
+  the keymap and the modifiers (`src/ifs/wl_seat/wl_keyboard.rs`).
+- **The order of input** is fixed code in Mutter (`src/core/events.c:127-334`), sway
+  (`sway/input/keyboard.c:433`), Hyprland (`InputManager.cpp:1701-1770`) and niri
+  (`src/input/mod.rs:366-520`). KWin sorts filter objects by a fixed list (`src/input.h:366`): the
+  lock before the screen's edges, then drags, the global shortcuts, moves and resizes, popups, the
+  input method, the client.
+- **A client that stops reading.** None merges or drops motion because a socket is full. jay ends a
+  client past 10 pending buffers (`src/utils/buffd/buf_out.rs:48`) or a flush of 5 s
+  (`src/client/tasks.rs:133`).
+- **Keymaps.** Mutter alone was seen to compile one off its main thread, which then compiles it
+  again (`src/backends/native/meta-seat-impl.c:3913`, `meta-seat-native.c:197`). jay alone bounds a
+  client's keymap, at 1 MiB; wlroots, Smithay and Hyprland do not.
+- **Drags.** Escape cancels one in KWin and Mutter, not in wlroots. KWin and Mutter carry drags both
+  ways with X11; wlroots from Wayland to X11 only (`xwayland/selection/incoming.c:504`).
+- **WLCS.** 1.8.1 (2025-08-14) is the latest release, and nixpkgs' version. `main`, 331 commits
+  ahead, adds a hook for the module's keyboard and tests of the keyboard, drags, shared memory and
+  configures. Its surface builder still attaches a buffer before the first configure
+  ([`surface_builder.cpp:85-99`](https://github.com/canonical/wlcs/blob/1f6863933c60de45c299422d56a51d8cfd5d11e0/src/surface_builder.cpp)),
+  where `create_xdg_shell_stable_surface` waits for it.
+- **Fuzzing.** [wl-fuzzer](https://github.com/Xyene/wl-fuzzer), guided by coverage, targets sway and
+  labwc and takes any compositor; many merge requests of wlroots carry its programs since
+  2026-12-08. libxkbcommon fuzzes keymaps and Compose files. None was found for libwayland, Weston,
+  Mutter, KWin, Mir, Smithay, niri, Hyprland, jay or cosmic-comp, by a light search.
 
 ## The queue of commits: the rivals and the protocol
 

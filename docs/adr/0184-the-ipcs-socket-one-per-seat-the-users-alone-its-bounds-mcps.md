@@ -1,6 +1,8 @@
 # 0184. The IPC's socket: one per seat, the user's alone, its bounds MCP's
 
-- Status: Accepted
+- Status: Accepted; superseded in part by
+  [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md) (the socket of
+  `yuna mcp`'s seats, expected at M2.12)
 - Date: 2026-12-13
 
 ## Context

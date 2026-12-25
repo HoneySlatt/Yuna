@@ -3,7 +3,9 @@
 - Status: Accepted; supersedes [0033](0033-the-mcp-server.md),
   [0049](0049-vrr-and-hdr-outputs-through-mcp.md) and
   [0054](0054-motion-sampled-at-presentation-drawn-apart-from-told.md) (windows' drawn rectangles
-  through MCP)
+  through MCP); superseded in part by
+  [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md) (`yuna mcp` as
+  one Yuna: its clock, its load, its crashes)
 - Date: 2026-11-18
 
 ## Context

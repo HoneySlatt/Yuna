@@ -1153,7 +1153,8 @@ program that does not answer owes;
   messages, a line each; `wait-window` subscribes to the windows' events and answers once a
   window of an application id or a process is in the state, its pages or opens, within its
   timeout when given, which bounds the whole wait, each read given what is left of it.
-- **Not yet**: a socket for `yuna mcp`'s seats, at M2.12.
+- **Not offered**: a socket for `yuna mcp`'s seats
+  ([ADR-0222](adr/0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md)).
 
 ## The program
 
