@@ -313,8 +313,9 @@ on the KMS mock pass. The owner then sets 2c's scope from 2a's and 2b's figures.
   pointer constraints and relative pointer, `fifo-v1` and `commit-timing-v1`, a hidden game paced
   at its configured rate, and with it no frame callback for other hidden windows
   ([ADR-0172](adr/0172-hidden-windows-get-no-frame-callbacks-hidden-games-keep-their-pace.md)).
-- The owner's uses ([ADR-0061](adr/0061-yunas-uses.md)): tablets, pointer warp, `xdg-foreign`, Wine's and plugins'
-  windows placed; `keyboard-shortcuts-inhibit`; windows never captured; a test output in a
+- The owner's uses ([ADR-0061](adr/0061-yunas-uses.md)): tablets, pointer warp, `xdg-foreign`;
+  floating X11 windows opened where they ask and kept above, Wine's, plugins' and trading programs'
+  ([ADR-0215](adr/0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md)); `keyboard-shortcuts-inhibit`; windows never captured; a test output in a
   window; picture in picture; windows back in place after a reboot, on by default.
 - Hot corners; tabbed columns; focus following the mouse and floating windows' sizes remembered,
   as settings ([ADR-0062](adr/0062-the-compositors-comfort-and-look.md)).

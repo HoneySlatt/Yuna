@@ -130,7 +130,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0107](0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md) | What Yuna does itself, and what it leaves to the shell | Accepted; supersedes 0004, 0057 and 0065; supersedes in part 0064 |
 | [0108](0108-the-lock-begun-by-yuna-a-dead-or-frozen-locker-relieved.md) | The lock: begun by Yuna, a dead or frozen locker relieved, logind's `Unlock` | Accepted; supersedes 0057, 0086 and 0088; supersedes in part 0064 |
 | [0109](0109-animations-and-effects-what-moves-reduced-motion-and-games.md) | Animations and effects: what moves, reduced motion, games and headless | Accepted; supersedes 0010, 0055, 0058, 0059 and 0099; supersedes in part 0061 and 0062 |
-| [0110](0110-the-layouts-and-their-behaviours.md) | The layouts and their behaviours: niri and Hyprland as references, games first | Accepted; supersedes 0005, 0019 and 0026; supersedes in part 0061, 0062 and 0064 |
+| [0110](0110-the-layouts-and-their-behaviours.md) | The layouts and their behaviours: niri and Hyprland as references, games first | Accepted; supersedes 0005, 0019 and 0026; supersedes in part 0061, 0062 and 0064; superseded in part by 0215 |
 | [0111](0111-the-layout-models-shape-plain-ids-a-branch-per-seat-asked-and-committed-sizes.md) | The layout model's shape: plain ids, a branch per seat, sizes asked and committed | Accepted; supersedes 0005, 0020 and 0026; supersedes in part 0052 |
 | [0112](0112-smithay-pinned-patched-in-a-public-fork-left-at-stage-2.md) | Smithay: pinned, patched in Yuna's public fork, left at Stage 2 | Accepted; supersedes 0011, 0017, 0021, 0036, 0039, 0042 and 0045; superseded in part by 0139 |
 | [0113](0113-our-own-code-niri-jay-and-smithay-as-references.md) | Our own code; niri, jay and Smithay as references | Accepted; supersedes 0013 and 0039 |
@@ -233,3 +233,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0212](0212-one-repository-for-yuna-a-part-for-each-role-a-repository-for-what-lives-without-it.md) | One repository for Yuna, a part for each role; a repository for what lives without it | Accepted |
 | [0213](0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md) | Colours joined as applications author them, computed in light, the panel once at the end | Accepted; supersedes 0134; supersedes in part 0206 |
 | [0214](0214-yuna-never-alters-the-picture-to-protect-a-panel.md) | Yuna never alters the picture to protect a panel | Accepted; supersedes 0130 |
+| [0215](0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md) | A floating X11 window opens where it asks, and stays above if it asks | Accepted; supersedes in part 0110 |

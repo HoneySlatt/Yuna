@@ -5,7 +5,9 @@
   behaviours); supersedes in part [0061](0061-yunas-uses.md) (point 3's focus guard),
   [0062](0062-the-compositors-comfort-and-look.md) (point 2, tabbed columns) and
   [0064](0064-what-the-best-desktops-taught-yuna.md) (points 1 and 3, focus marked and several
-  fullscreen windows)
+  fullscreen windows); superseded in part by
+  [0215](0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md) (where a floating
+  X11 window opens)
 - Date: 2026-11-19
 
 ## Context
