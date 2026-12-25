@@ -595,7 +595,7 @@ impl State {
     /// The last step, once its clients are freed: removes its outputs, its place in the layout
     /// and its `wl_seat` global, which is disabled now and destroyed later, as a removed
     /// output's is. Smithay keeps a record of every seat it made, with no way to drop one: a
-    /// removed seat's record stays, without its keyboard, its pointer and its selections.
+    /// removed seat's record stays, without its keyboard and its pointer.
     pub(crate) fn finish_removing_seat(&mut self, id: SeatId) -> Result<(), Error> {
         let outputs = self.layout.outputs(id).unwrap_or_default();
         for output in outputs {
@@ -609,7 +609,7 @@ impl State {
         let Some(index) = self.seats.iter().position(|seat| seat.id == id) else {
             return Ok(());
         };
-        // While Yuna still knows the seat: Smithay keeps its record, and the selections on it.
+        // While Yuna still knows the seat.
         self.forget_seat_selections(id);
         let mut removed = self.seats.remove(index);
         if let Some(global) = removed.seat.global() {

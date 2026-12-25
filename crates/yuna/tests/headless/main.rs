@@ -30,6 +30,7 @@ mod contents;
 mod core_costs;
 mod dialogs;
 mod dmabuf;
+mod drags;
 mod event_stream;
 mod input_bounds;
 mod input_client;

@@ -512,3 +512,93 @@ fn the_selections_empty_when_the_focused_client_leaves() {
     );
     settle_and_rest(&mut compositor);
 }
+
+/// A device made once its client has the focus is offered the selections there now: a program
+/// that makes its device late, a clipboard library loaded at the first paste, pastes at once.
+#[test]
+fn a_device_made_after_the_focus_is_offered_the_clipboard() {
+    let mut compositor = manual_compositor();
+    let mut client = SelectionClient::connect(&mut compositor);
+    let start = compositor.now();
+    open_with_focus(&mut compositor, &mut client, RED, boundary(start, 1));
+    client.set_clipboard(&[TEXT], client.enter_serial());
+    client.roundtrip(&mut compositor);
+    let before = client.state.events.len();
+    client.add_data_devices(1);
+    client.roundtrip(&mut compositor);
+    assert_eq!(client.state.events[before..], [Clipboard(Some(1))]);
+    assert_eq!(client.state.offers[1].mime_types, [TEXT]);
+    settle_and_rest(&mut compositor);
+}
+
+/// The same source set again, and an empty clipboard emptied, change nothing: no client is told
+/// anything, and the source is not cancelled.
+#[test]
+fn a_selection_that_does_not_change_is_not_told_again() {
+    let mut compositor = manual_compositor();
+    let mut client = SelectionClient::connect(&mut compositor);
+    let mut manager = SelectionClient::connect_data_control(&mut compositor);
+    let start = compositor.now();
+    open_with_focus(&mut compositor, &mut client, RED, boundary(start, 1));
+    let serial = client.enter_serial();
+
+    client.clear_clipboard(serial);
+    client.roundtrip(&mut compositor);
+    manager.roundtrip(&mut compositor);
+    assert_eq!(client.state.events, [Clipboard(None), Primary(None)]);
+    assert_eq!(
+        manager.state.events,
+        [ControlClipboard(None), ControlPrimary(None)]
+    );
+
+    let source = client.set_clipboard(&[TEXT], serial);
+    client.set_clipboard_source(source, serial);
+    client.roundtrip(&mut compositor);
+    manager.roundtrip(&mut compositor);
+    assert!(!client.source(source).cancelled);
+    assert_eq!(client.state.events[2..], [Clipboard(Some(0))]);
+    assert_eq!(manager.state.events[2..], [ControlClipboard(Some(0))]);
+    settle_and_rest(&mut compositor);
+}
+
+/// A source keeps 256 MIME types, and 64 KiB of their names, at most: the first ones, the rest
+/// left out, so that one program's copy never fills another's buffer. Both programs go on.
+#[test]
+fn the_mime_types_of_a_source_are_bounded() {
+    let mut compositor = manual_compositor();
+    let mut client = SelectionClient::connect(&mut compositor);
+    let start = compositor.now();
+    open_with_focus(&mut compositor, &mut client, RED, boundary(start, 1));
+    let serial = client.enter_serial();
+
+    let names: Vec<String> = (0..1000).map(|n| format!("a/{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    client.set_clipboard(&names, serial);
+    client.roundtrip(&mut compositor);
+    assert_eq!(client.state.offers[0].mime_types, names[..256]);
+
+    // 3,000 bytes each: 21 hold in 64 KiB.
+    let long: Vec<String> = (0..30).map(|n| format!("{n:03000}")).collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    client.set_clipboard(&long, serial);
+    client.roundtrip(&mut compositor);
+    assert_eq!(client.state.offers[1].mime_types, long[..21]);
+    settle_and_rest(&mut compositor);
+}
+
+/// A client's devices past 32 on a seat are inert: a copy tells 32 of them, however many it
+/// makes, and the client goes on.
+#[test]
+fn a_clients_devices_are_bounded() {
+    let mut compositor = manual_compositor();
+    let mut client = SelectionClient::connect(&mut compositor);
+    client.add_data_devices(100);
+    let start = compositor.now();
+    open_with_focus(&mut compositor, &mut client, RED, boundary(start, 1));
+    let before = client.state.events.len();
+    client.set_clipboard(&[TEXT], client.enter_serial());
+    client.roundtrip(&mut compositor);
+    // One of the 32 is its primary selection's.
+    assert_eq!(client.state.events.len() - before, 31);
+    settle_and_rest(&mut compositor);
+}

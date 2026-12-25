@@ -205,6 +205,8 @@ pub struct SelectionClient {
 #[derive(Default)]
 pub struct SelectionState {
     seat: Option<wl_seat::WlSeat>,
+    /// The highest version it binds `wl_data_device_manager` at, 3 when none is given.
+    data_device_version: Option<u32>,
     data_device_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
     primary_manager:
         Option<zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1>,
@@ -238,7 +240,13 @@ impl SelectionClient {
 
     /// [`SelectionClient::connect`], as a client of `seat`.
     pub fn connect_to(compositor: &mut Compositor, seat: SeatId) -> SelectionClient {
-        let mut selection_client = SelectionClient::bind(compositor, seat);
+        SelectionClient::connect_at(compositor, seat, 3)
+    }
+
+    /// [`SelectionClient::connect_to`], its data device at `version` of the protocol, as an old
+    /// program's.
+    pub fn connect_at(compositor: &mut Compositor, seat: SeatId, version: u32) -> SelectionClient {
+        let mut selection_client = SelectionClient::bind(compositor, seat, Some(version));
         let qh = selection_client.queue.handle();
         let state = &mut selection_client.state;
         let seat = state.seat.clone().expect("wl_seat");
@@ -263,7 +271,7 @@ impl SelectionClient {
 
     /// A client with an `ext_data_control_device_v1` alone, as a clipboard manager has.
     pub fn connect_data_control(compositor: &mut Compositor) -> SelectionClient {
-        let mut selection_client = SelectionClient::bind(compositor, OWNER_SEAT);
+        let mut selection_client = SelectionClient::bind(compositor, OWNER_SEAT, None);
         let qh = selection_client.queue.handle();
         let state = &mut selection_client.state;
         let seat = state.seat.clone().expect("wl_seat");
@@ -278,8 +286,25 @@ impl SelectionClient {
         selection_client
     }
 
-    /// Connects a client of `seat` and binds the seat and the selections' managers on its queue.
-    fn bind(compositor: &mut Compositor, seat: SeatId) -> SelectionClient {
+    /// Makes `count` more data devices, whose events count with the first's.
+    pub fn add_data_devices(&mut self, count: usize) {
+        let qh = self.queue.handle();
+        let seat = self.state.seat.as_ref().expect("wl_seat");
+        let manager = self.state.data_device_manager.as_ref();
+        for _ in 0..count {
+            manager
+                .expect("wl_data_device_manager")
+                .get_data_device(seat, &qh, ());
+        }
+    }
+
+    /// Connects a client of `seat` and binds the seat and the selections' managers on its queue,
+    /// `wl_data_device_manager` at `data_device_version` when given.
+    fn bind(
+        compositor: &mut Compositor,
+        seat: SeatId,
+        data_device_version: Option<u32>,
+    ) -> SelectionClient {
         let client = Client::connect_to(compositor, seat);
         let queue = client.connection().new_event_queue();
         client
@@ -289,7 +314,10 @@ impl SelectionClient {
         let mut selection_client = SelectionClient {
             client,
             queue,
-            state: SelectionState::default(),
+            state: SelectionState {
+                data_device_version,
+                ..SelectionState::default()
+            },
         };
         selection_client.roundtrip(compositor);
         selection_client
@@ -350,6 +378,27 @@ impl SelectionClient {
             .expect("wl_data_device")
             .set_selection(Some(&source), serial);
         self.add_source(SourceProxy::Clipboard(source))
+    }
+
+    /// Sets the clipboard again to source `source`, naming `serial`.
+    pub fn set_clipboard_source(&mut self, source: usize, serial: u32) {
+        let SourceProxy::Clipboard(source) = &self.state.sources[source].proxy else {
+            panic!("not a clipboard's source");
+        };
+        self.state
+            .data_device
+            .as_ref()
+            .expect("wl_data_device")
+            .set_selection(Some(source), serial);
+    }
+
+    /// Empties the clipboard, naming `serial`.
+    pub fn clear_clipboard(&mut self, serial: u32) {
+        self.state
+            .data_device
+            .as_ref()
+            .expect("wl_data_device")
+            .set_selection(None, serial);
     }
 
     /// Sets the primary selection to a new source offering `mime_types`, naming `serial`.
@@ -598,7 +647,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for SelectionState {
         match interface.as_str() {
             "wl_seat" => state.seat = Some(registry.bind(name, version.min(9), qh, ())),
             "wl_data_device_manager" => {
-                state.data_device_manager = Some(registry.bind(name, version.min(3), qh, ()));
+                state.data_device_manager = Some(registry.bind(
+                    name,
+                    version.min(state.data_device_version.unwrap_or(3)),
+                    qh,
+                    (),
+                ));
             }
             "zwp_primary_selection_device_manager_v1" => {
                 state.primary_manager = Some(registry.bind(name, 1, qh, ()));

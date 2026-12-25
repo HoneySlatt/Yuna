@@ -1,6 +1,6 @@
 //! The clipboard and the primary selection between a seat's X11 programs and its Wayland
 //! programs, on Yuna's side: what each seat's X11 window manager posts of X11's selections
-//! becomes the seat's Wayland selections, which Yuna holds itself (`selection.rs`), and what
+//! becomes the seat's Wayland selections, which Yuna holds itself (`selection/`), and what
 //! Wayland's side sets, a client or an agent, becomes the manager's commands. `bridge.rs` holds
 //! the X11 side, and tells the whole flow and its bounds.
 //!
@@ -16,7 +16,7 @@ use yuna_types::SeatId;
 
 use super::bridge::{MAX_X11_TRANSFERS, Selection};
 use super::manager::{Command, ManagerEvent};
-use crate::selection::{HeldSelection, X11Offer};
+use crate::selection::{SelectionOwner, X11Offer};
 use crate::state::State;
 
 impl super::X11Windows {
@@ -82,7 +82,7 @@ impl State {
 
     /// Empties `seat`'s `selection` if Yuna holds it for an X11 owner of Xwayland `server`.
     fn drop_x11_selection(&mut self, seat: SeatId, selection: Selection, server: u64) {
-        if let Some(HeldSelection::X11 { offer, .. }) = self.held_selection(seat, selection)
+        if let Some(SelectionOwner::X11 { offer, .. }) = self.selection_owner(seat, selection)
             && offer.server == server
         {
             self.clear_selection_from_x11(seat, selection);
@@ -97,7 +97,7 @@ impl State {
             return;
         };
         for selection in Selection::BOTH {
-            let Some(set) = self.selections.set_on_wayland(seat, selection).cloned() else {
+            let Some(set) = self.selections.set_on_wayland(seat, selection) else {
                 continue;
             };
             let Some(mime_types) = set.mime_types else {
@@ -163,7 +163,7 @@ impl State {
     /// round in its commands: what a client or an agent set, or none.
     pub(super) fn x11_selection_commands(&mut self) {
         for (seat, selection) in std::mem::take(&mut self.x11.wayland_changed) {
-            let Some(set) = self.selections.set_on_wayland(seat, selection).cloned() else {
+            let Some(set) = self.selections.set_on_wayland(seat, selection) else {
                 continue;
             };
             let servers: Vec<u64> = self

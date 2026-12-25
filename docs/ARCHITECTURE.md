@@ -265,7 +265,7 @@ wires the crate behind a switch.
 | [`keymap.rs`](../crates/yuna/src/keymap.rs) | an agent's seat's keymap, and which keys type each keysym |
 | [`text_input.rs`](../crates/yuna/src/text_input.rs) | `text-input-v3`, Yuna as the input method of agents' seats |
 | [`virtual_input.rs`](../crates/yuna/src/virtual_input.rs) | the virtual keyboard and pointer of agents' seats' clients |
-| [`selection.rs`](../crates/yuna/src/selection.rs) | the clipboard, the primary selection and data control; the selections Yuna holds itself |
+| [`selection/`](../crates/yuna/src/selection/mod.rs) | the clipboard, the primary selection, data control and a drag's data; the selections Yuna holds itself |
 | [`capture.rs`](../crates/yuna/src/capture.rs) | captures: which frame, which pixels, the image's mapping |
 | [`screencopy.rs`](../crates/yuna/src/screencopy.rs) | `ext-image-copy-capture-v1`, on captures |
 | [`wlr_screencopy.rs`](../crates/yuna/src/wlr_screencopy.rs) | `wlr-screencopy-unstable-v1`, on captures |
@@ -741,9 +741,13 @@ bus.
 ### Selections
 
 Each seat has its own clipboard and primary selection, which follow its keyboard focus, so a
-selection never crosses seats. Between Wayland clients, Smithay's handlers carry them and Yuna
-never touches the data ([`selection.rs`](../crates/yuna/src/selection.rs)). Yuna holds a seat's
-selection itself for two kinds of owner: an X11 program of the seat, and an agent through MCP.
+selection never crosses seats. [`selection/`](../crates/yuna/src/selection/mod.rs) keeps who owns
+each, and gives its protocols one part each: the requests and offers of `wl_data_device`,
+`primary-selection` and `ext-data-control` (`protocol.rs`), a drag's data (`drag.rs`), and Yuna's
+own writes (`writes.rs`). Between Wayland clients, Yuna passes the reader's pipe to the source and
+never touches the data. Yuna holds a seat's selection itself for two kinds of owner: an X11
+program of the seat, and an agent through MCP. A client's devices, and a source's MIME types, are
+bounded (`MAX_DEVICES_PER_CLIENT`, `MAX_MIME_TYPES_PER_SOURCE`).
 
 - **Between X11 and Wayland**, both ways
   ([ADR-0091](adr/0091-the-clipboard-between-x11-and-wayland-who-reads-and-its-bounds.md)). The
@@ -764,8 +768,9 @@ selection itself for two kinds of owner: an X11 program of the seat, and an agen
 
 #### Drag and drop
 
-A drag starts from a button an agent's pointer holds: Smithay accepts it only with the serial of
-the pointer's grab. It offers its source to the surfaces of its seat that the pointer crosses,
+A drag starts from a button an agent's pointer holds: it is accepted only with the serial of the
+pointer's grab. The grab is Smithay's, behind a thin adapter in `input.rs`; what the drag offers,
+and what its target answers, is Yuna's (`selection/drag.rs`). It offers its source to the surfaces of its seat that the pointer crosses,
 and drops where the button is released. A drag from another seat's client is refused. The
 owner's seat has no pointer headless, so its clients start no drag. The drag's icon is not drawn
 ([debt](debt.md)). `input.rs` gives the rules.
@@ -778,7 +783,7 @@ Three parts share the work, so that each rule is tested alone:
   session*, decides. It is plain Rust, with no Smithay, Wayland or X11 type, and tells each
   drag's flow.
 - [`xwayland/drags.rs`](../crates/yuna/src/xwayland/drags.rs) carries out its decisions, with
-  Smithay's data device and the manager's commands.
+  the drag's data (`selection/drag.rs`) and the manager's commands.
 - [`xwayland/xdnd.rs`](../crates/yuna/src/xwayland/xdnd.rs), on the manager's thread, speaks
   XDND. It answers each X11 peer at once from what Yuna last told it. An X11 source finds a
   Wayland target through a proxy window over the root, shown while the drag is over a Wayland

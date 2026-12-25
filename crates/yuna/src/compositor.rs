@@ -1820,7 +1820,7 @@ impl Compositor {
     }
 
     /// Ends a round: frees the clients the display ended, goes on with Yuna's writes of agents'
-    /// selections (`selection.rs`), puts back on what is under it each pointer whose drag's
+    /// selections (`selection/writes.rs`), puts back on what is under it each pointer whose drag's
     /// grab ended (`xwayland/drags.rs`), then frees what closed windows, destroyed popups and
     /// surfaces left behind, then sends the events written to every client. A client that
     /// cannot take them is ended by the display, and freed at the next round's end; the others

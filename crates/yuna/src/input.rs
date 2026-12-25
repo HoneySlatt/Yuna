@@ -37,25 +37,26 @@
 
 use std::any::Any;
 use std::collections::HashSet;
-use std::sync::PoisonError;
+use std::os::fd::OwnedFd;
+use std::sync::{Arc, PoisonError};
 
 use smithay::backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState};
 use smithay::desktop::PopupManager;
 use smithay::desktop::WindowSurfaceType;
 use smithay::desktop::utils::under_from_surface_tree;
 use smithay::input::Seat;
-use smithay::input::dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source};
+use smithay::input::dnd::{
+    DnDGrab, DndAction, DndFocus, DndGrabHandler, DndTarget, OfferData, Source, SourceMetadata,
+};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, KeyboardSource, KeymapFile};
 use smithay::input::pointer::{
     AxisFrame, ButtonEvent, CursorImageStatus, Focus, MotionEvent, PointerHandle,
 };
-use smithay::utils::{Logical, Point, SERIAL_COUNTER, Serial};
-use smithay::wayland::compositor::get_role;
-use smithay::wayland::selection::data_device::WaylandDndGrabHandler;
+use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER, Serial};
+use smithay::wayland::compositor::{get_role, give_role};
 use smithay::wayland::shell::xdg::XDG_POPUP_ROLE;
-use wayland_server::Resource;
-use wayland_server::protocol::wl_data_source::WlDataSource;
 use wayland_server::protocol::wl_surface::WlSurface;
+use wayland_server::{DisplayHandle, Resource};
 use xkbcommon::xkb::{self, Keycode, Keysym};
 use yuna_motion::Change;
 use yuna_types::{OutputId, SeatId, WindowId};
@@ -67,9 +68,10 @@ use crate::keymap::{Chord, KeyPlanner, KeyboardState};
 use crate::output::VirtualOutput;
 use crate::popups::popup_toplevel;
 use crate::render;
-use crate::seats::{seat_id, seat_of_surface};
+use crate::seats::seat_id;
+use crate::selection::{DragOffer, DragSource};
 use crate::state::{OWNER_SEAT, State, tree_root};
-use crate::xwayland::X11Toplevel;
+use crate::xwayland::{WaylandDragSource, X11Toplevel};
 
 /// The most characters one `type_text` types: a paragraph, so that one call cannot keep Yuna
 /// busy for long.
@@ -1140,48 +1142,164 @@ fn tap_in_order(
     result
 }
 
-/// The client of a drag's source: a `wl_data_source`, or, for a drag within one client, its
-/// origin surface.
-fn source_seat<S: Source>(source: &S) -> Option<SeatId> {
-    let source: &dyn Any = source;
-    if let Some(data_source) = source.downcast_ref::<WlDataSource>() {
-        return data_source
-            .client()
-            .map(|client| crate::seats::seat_of_client(&client));
+/// The role a drag's icon takes.
+const DRAG_ICON_ROLE: &str = "dnd_icon";
+
+/// A drag's icon has another role already: a protocol error.
+#[derive(Debug)]
+pub(crate) struct IconHasRole;
+
+impl State {
+    /// A client of `seat` starts a drag of `source`, from a button it holds: refused, and left
+    /// alone, unless `serial` is that of the pointer's grab, which a press starts. The drag takes
+    /// the pointer until the button is released, and offers its source to the surfaces it crosses,
+    /// all of its seat's; over an X11 window it speaks XDND instead, its source wrapped so that
+    /// Smithay's cancel at a release there waits for X11's answer (`xwayland/drags.rs`). Touch
+    /// has no drag: Yuna has no touch. The drag's icon is not drawn: Yuna draws no cursor yet.
+    pub(crate) fn start_drag(
+        &mut self,
+        seat: SeatId,
+        source: DragSource,
+        icon: Option<&WlSurface>,
+        serial: u32,
+    ) -> Result<(), IconHasRole> {
+        let serial = Serial::from(serial);
+        let Some(data) = self.seat(seat) else {
+            return Ok(());
+        };
+        let pointer = data.pointer.clone().filter(|p| p.has_grab(serial));
+        let start = pointer.as_ref().and_then(PointerHandle::grab_start_data);
+        let (Some(pointer), Some(start)) = (pointer, start) else {
+            tracing::debug!("a drag is refused: its serial holds no button");
+            return Ok(());
+        };
+        let smithay_seat = data.seat.clone();
+        if let Some(icon) = icon
+            && give_role(icon, DRAG_ICON_ROLE).is_err()
+        {
+            return Err(IconHasRole);
+        }
+        let source = self.wayland_drag_started(seat, source);
+        let grab = DnDGrab::new_pointer(&self.display_handle, start, source, smithay_seat);
+        pointer.set_grab(self, grab, serial, Focus::Keep);
+        Ok(())
     }
-    source.downcast_ref::<WlSurface>().map(seat_of_surface)
 }
 
-/// A drag a client starts from a button it holds: Smithay checks that the request carries the
-/// serial of the pointer's grab, which a press starts. The drag takes the pointer until the
-/// button is released, and offers its source to the surfaces it crosses, all of its seat's; over
-/// an X11 window it speaks XDND instead, its source wrapped so that Smithay's cancel at a release
-/// there waits for X11's answer (`xwayland/drags.rs`). Refused, its source cancelled, from a
-/// client of another seat than the pointer's: one that bound another agent's `wl_seat` and
-/// guessed its serial. Touch has no drag: Yuna has no touch. The drag's icon is not drawn: Yuna
-/// draws no cursor yet.
-impl WaylandDndGrabHandler for State {
-    fn dnd_requested<S: Source>(
-        &mut self,
-        source: S,
-        _icon: Option<WlSurface>,
-        seat: Seat<State>,
-        serial: Serial,
-        type_: GrabType,
+/// A Wayland client's drag source, for Smithay's drag grab. The grab asks it whether it offers
+/// anything, and tells it how the drag ended; what a target answers never passes through it, for
+/// the offers are Yuna's own (`selection/drag.rs`).
+impl Source for WaylandDragSource {
+    fn is_client_local(&self, _target: &dyn Any) -> bool {
+        matches!(self.source(), DragSource::Local(_))
+    }
+
+    /// Its MIME types, none for a drag within one client: the grab enters no target while there
+    /// are types to come. Its actions are the offers' business.
+    fn metadata(&self) -> Option<SourceMetadata> {
+        if matches!(self.source(), DragSource::Local(_)) {
+            return None;
+        }
+        let mut metadata = SourceMetadata::default();
+        self.source()
+            .each_mime_type(|mime_type| metadata.mime_types.push(mime_type.to_owned()));
+        Some(metadata)
+    }
+
+    fn choose_action(&self, _action: DndAction) {}
+
+    fn send(&self, mime_type: &str, fd: OwnedFd) {
+        self.source().send(mime_type.to_owned(), fd);
+    }
+
+    fn drop_performed(&self) {
+        self.source().dropped();
+    }
+
+    fn cancel(&self) {
+        WaylandDragSource::cancel(self);
+    }
+
+    fn finished(&self) {
+        self.source().finished();
+    }
+}
+
+impl IsAlive for WaylandDragSource {
+    fn alive(&self) -> bool {
+        self.source().is_alive()
+    }
+}
+
+/// The offer a drag's target was given, for Smithay's drag grab.
+impl OfferData for DragOffer {
+    fn disable(&self) {
+        self.withdraw();
+    }
+
+    fn drop(&self) {
+        self.mark_dropped();
+    }
+
+    fn validated(&self) -> bool {
+        self.is_accepted()
+    }
+}
+
+/// The surfaces a Wayland client's drag crosses, for Smithay's drag grab: each call goes to the
+/// drag's data (`selection/drag.rs`).
+impl DndFocus<State> for WlSurface {
+    type OfferData<S: Source> = DragOffer;
+
+    fn enter<S: Source>(
+        &self,
+        state: &mut State,
+        _display: &DisplayHandle,
+        source: Arc<S>,
+        seat: &Seat<State>,
+        location: Point<f64, Logical>,
+        serial: &Serial,
+    ) -> Option<DragOffer> {
+        // Every grab's source is a `WaylandDragSource` (`State::start_drag`).
+        let source: &dyn Any = &*source;
+        let source = source.downcast_ref::<WaylandDragSource>()?.source();
+        let point = (location.x, location.y);
+        state.drag_enters(seat_id(seat)?, source, self, point, (*serial).into())
+    }
+
+    fn motion<S: Source>(
+        &self,
+        state: &mut State,
+        offer: Option<&mut DragOffer>,
+        seat: &Seat<State>,
+        location: Point<f64, Logical>,
+        time: InputTime,
     ) {
-        let pointer = seat.get_pointer();
-        let start = pointer.as_ref().and_then(PointerHandle::grab_start_data);
-        let id = seat_id(&seat).filter(|&id| source_seat(&source) == Some(id));
-        match (type_, pointer, start, id) {
-            (GrabType::Pointer, Some(pointer), Some(start), Some(id)) => {
-                let source = self.wayland_drag_started(id, source);
-                let grab = DnDGrab::new_pointer(&self.display_handle, start, source, seat);
-                pointer.set_grab(self, grab, serial, Focus::Keep);
-            }
-            _ => {
-                tracing::debug!("a drag is refused");
-                source.cancel();
-            }
+        if let Some(seat) = seat_id(seat) {
+            let point = (location.x, location.y);
+            state.drag_moves(seat, offer, self, point, time.millis());
+        }
+    }
+
+    fn leave<S: Source>(
+        &self,
+        state: &mut State,
+        _offer: Option<&mut DragOffer>,
+        seat: &Seat<State>,
+    ) {
+        if let Some(seat) = seat_id(seat) {
+            state.drag_leaves(seat, self);
+        }
+    }
+
+    fn drop<S: Source>(
+        &self,
+        state: &mut State,
+        offer: Option<&mut DragOffer>,
+        seat: &Seat<State>,
+    ) {
+        if let Some(seat) = seat_id(seat) {
+            state.drag_drops(seat, offer.as_deref(), self);
         }
     }
 }

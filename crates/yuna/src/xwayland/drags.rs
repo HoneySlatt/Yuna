@@ -1,18 +1,17 @@
 //! Drag and drop between a seat's X11 programs and its Wayland programs, on Yuna's side: the thin
-//! glue between each seat's drags, whose decisions are `drag_session.rs`'s, Smithay's data device
-//! and the seat's X11 manager, which speaks XDND (`xdnd.rs`): three parts, so that each rule is
+//! glue between each seat's drags, whose decisions are `drag_session.rs`'s, the data of a drag on
+//! Wayland (`selection/drag.rs`) and the seat's X11 manager, which speaks XDND (`xdnd.rs`): three parts, so that each rule is
 //! tested alone. The flow of a drag, each way, is `drag_session.rs`'s.
 //!
 //! What it feeds the decisions: what a drag is over at each motion of the pointer
 //! ([`State::drag_moved`], from `input.rs`), the pointer's release, the manager's events, and
-//! the Wayland side's answers. What it carries out: Smithay's public data device on a Wayland
-//! target (`DndFocus` for a surface: enter, motion, leave, drop), the manager's commands, events
-//! to a Wayland source. It never waits, and keeps nothing once a drag ends.
+//! the Wayland side's answers. What it carries out: the drag's data on a Wayland target (enter,
+//! motion, leave, drop), the manager's commands, events to a Wayland source. It never waits, and keeps nothing once a drag ends.
 //!
 //! **An X11 program's drag** offers its Wayland targets an [`X11DragSource`]: the MIME types its
 //! `XdndEnter` gave, and the action its positions propose, with Copy, which XDND lets any target
-//! fall back on. What a target answers or reads Smithay notes in it while it dispatches the
-//! clients; at the round's end, the answers go to the decisions, and each read to the manager
+//! fall back on. What a target answers or reads is noted in it as the clients are
+//! dispatched; at the round's end, the answers go to the decisions, and each read to the manager
 //! with its pipe, among the [`MAX_X11_TRANSFERS`] each way that the clipboard's transfers count
 //! too.
 //!
@@ -26,18 +25,12 @@
 //! ([`State::refocus_after_drag_grabs`]), out of Smithay's grab, which left it on the grab's
 //! last focus: none over an X11 window.
 
-use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fmt;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use smithay::input::Seat;
-use smithay::input::dnd::{DndAction, DndFocus, OfferData, Source, SourceMetadata};
-use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER};
-use smithay::wayland::selection::data_device::WlOfferData;
-use wayland_server::Resource;
-use wayland_server::protocol::wl_data_source::{self, WlDataSource};
+use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use wayland_server::protocol::wl_data_device_manager::DndAction;
 use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_types::SeatId;
 
@@ -46,7 +39,7 @@ use super::drag_session::{DragAction, DragKey, Effect, Pick, Pressed, SeatDrags}
 use super::manager::{Command, ManagerEvent};
 use crate::clock::Deadline;
 use crate::input::Hit;
-use crate::selection::{for_x11, reader_pipe};
+use crate::selection::{DragOffer, DragSource, MimeTypesForX11, reader_pipe};
 use crate::state::State;
 
 /// Locks `mutex`, which only Yuna's thread holds: a panic while it was held is fatal to Yuna
@@ -55,32 +48,33 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What a drag's action is in Smithay's terms.
+/// What a drag's action is in `wl_data_device`'s terms.
 fn dnd_action(action: DragAction) -> DndAction {
     match action {
-        DragAction::None => DndAction::None,
+        DragAction::None => DndAction::empty(),
         DragAction::Copy => DndAction::Copy,
         DragAction::Move => DndAction::Move,
         DragAction::Ask => DndAction::Ask,
     }
 }
 
+/// The action `action` names; the first of [`DragAction`]'s order it holds, were it to hold
+/// several.
 fn drag_action(action: DndAction) -> DragAction {
-    match action {
-        DndAction::None => DragAction::None,
-        DndAction::Copy => DragAction::Copy,
-        DndAction::Move => DragAction::Move,
-        DndAction::Ask => DragAction::Ask,
-    }
+    offered_actions(action).next().unwrap_or(DragAction::None)
+}
+
+/// The actions `offered` holds, in the order Yuna proposes them to X11.
+fn offered_actions(offered: DndAction) -> impl Iterator<Item = DragAction> {
+    [DragAction::Copy, DragAction::Move, DragAction::Ask]
+        .into_iter()
+        .filter(move |&action| offered.contains(dnd_action(action)))
 }
 
 /// The action a Wayland source's drag proposes to X11: Copy if it offers it, else Move, else
 /// Ask; Copy for a source that offers none, as Wayland reads one older than actions.
-fn proposed_action(offered: &[DndAction]) -> DragAction {
-    [DndAction::Copy, DndAction::Move, DndAction::Ask]
-        .into_iter()
-        .find(|action| offered.contains(action))
-        .map_or(DragAction::Copy, drag_action)
+fn proposed_action(offered: DndAction) -> DragAction {
+    offered_actions(offered).next().unwrap_or(DragAction::Copy)
 }
 
 /// The action a Wayland source is told its drag takes on X11, its X11 target's being `target`:
@@ -98,16 +92,16 @@ fn offered_action(offered: &[DragAction], proposed: DragAction, target: DragActi
     }
 }
 
-/// An X11 program's drag, as Smithay's data device offers it to a Wayland target.
-#[derive(Debug, Default)]
+/// An X11 program's drag, as a Wayland target is offered it.
+#[derive(Debug)]
 pub(crate) struct X11DragSource {
     state: Mutex<X11DragState>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct X11DragState {
     mime_types: Vec<String>,
-    actions: Vec<DndAction>,
+    actions: DndAction,
     /// The type the target last accepted, among those offered.
     accepted: Option<String>,
     /// The action the target last chose.
@@ -131,9 +125,18 @@ struct TargetNews {
 
 impl X11DragSource {
     fn new() -> X11DragSource {
-        let source = X11DragSource::default();
-        source.propose(DragAction::Copy);
-        source
+        X11DragSource {
+            state: Mutex::new(X11DragState {
+                mime_types: Vec::new(),
+                actions: DndAction::Copy,
+                accepted: None,
+                action: DndAction::empty(),
+                reads: Vec::new(),
+                finished: false,
+                cancelled: false,
+                ended: false,
+            }),
+        }
     }
 
     /// Its source's types, as its `XdndEnter` gave them.
@@ -143,21 +146,18 @@ impl X11DragSource {
 
     /// Its source's action changed: offered with Copy, which XDND lets any target fall back on.
     fn propose(&self, action: DragAction) {
-        let mut state = lock(&self.state);
-        state.actions = vec![dnd_action(action)];
-        if action != DragAction::Copy {
-            state.actions.push(DndAction::Copy);
-        }
+        lock(&self.state).actions = dnd_action(action) | DndAction::Copy;
     }
 
     /// A new target is entered: it has answered nothing yet.
     fn forget_answer(&self) {
         let mut state = lock(&self.state);
         state.accepted = None;
-        state.action = DndAction::None;
+        state.action = DndAction::empty();
     }
 
-    /// What the target said since the last call; `validated` when Smithay's offer is.
+    /// What the target said since the last call; `validated` when its offer is
+    /// accepted ([`DragOffer::is_accepted`]).
     fn news(&self, validated: bool) -> TargetNews {
         let mut state = lock(&self.state);
         let accepted = validated && state.accepted.is_some();
@@ -174,7 +174,7 @@ impl X11DragSource {
         }
     }
 
-    /// Whether the target accepted a type, once Smithay's offer is `validated`: the drop goes.
+    /// Whether the target accepted a type, once its offer is `validated`: the drop goes.
     fn accepts(&self, validated: bool) -> bool {
         validated && lock(&self.state).accepted.is_some()
     }
@@ -186,61 +186,60 @@ impl X11DragSource {
         state.ended = true;
         state.reads.clear();
     }
-}
 
-impl IsAlive for X11DragSource {
-    fn alive(&self) -> bool {
+    pub(crate) fn is_alive(&self) -> bool {
         !lock(&self.state).ended
     }
-}
 
-impl Source for X11DragSource {
-    fn metadata(&self) -> Option<SourceMetadata> {
+    /// Calls `each` with every MIME type offered, in order.
+    pub(crate) fn each_mime_type(&self, each: impl FnMut(&str)) {
         let state = lock(&self.state);
-        let mut metadata = SourceMetadata {
-            mime_types: state.mime_types.clone(),
-            ..SourceMetadata::default()
-        };
-        for &action in &state.actions {
-            metadata.dnd_actions.push(action);
-        }
-        Some(metadata)
+        state.mime_types.iter().map(String::as_str).for_each(each);
     }
 
-    fn accepted(&self, mime_type: Option<String>) {
+    pub(crate) fn offers(&self, mime_type: &str) -> bool {
+        lock(&self.state).mime_types.iter().any(|m| m == mime_type)
+    }
+
+    pub(crate) fn actions(&self) -> DndAction {
+        lock(&self.state).actions
+    }
+
+    /// The target accepts `mime_type`, if it is offered, or nothing.
+    pub(crate) fn accepted(&self, mime_type: Option<String>) {
         let mut state = lock(&self.state);
         let offered = mime_type.filter(|mime_type| state.mime_types.contains(mime_type));
         state.accepted = offered;
     }
 
-    fn choose_action(&self, action: DndAction) {
+    pub(crate) fn action_chosen(&self, action: DndAction) {
         lock(&self.state).action = action;
     }
 
     /// A read waits for the round's end; past [`MAX_X11_TRANSFERS`] waiting, or once the drag
     /// ended, its pipe closes at once, and its reader sees it end.
-    fn send(&self, mime_type: &str, fd: OwnedFd) {
+    pub(crate) fn send(&self, mime_type: String, pipe: OwnedFd) {
         let mut state = lock(&self.state);
         if !state.ended && state.reads.len() < MAX_X11_TRANSFERS {
-            state.reads.push((mime_type.to_owned(), fd));
+            state.reads.push((mime_type, pipe));
         }
     }
 
-    fn drop_performed(&self) {}
-
-    fn cancel(&self) {
+    pub(crate) fn cancelled(&self) {
         lock(&self.state).cancelled = true;
     }
 
-    fn finished(&self) {
+    pub(crate) fn finished(&self) {
         lock(&self.state).finished = true;
     }
 }
 
 /// A Wayland client's drag source, as Smithay's drag grab holds it: everything goes to the
 /// client's own, but a cancel asked while the grab lives, which waits for the grab's end.
+/// `input.rs` makes it Smithay's `Source`, beside that grab.
+#[derive(Debug)]
 pub(crate) struct WaylandDragSource {
-    inner: Arc<dyn Source>,
+    source: DragSource,
     grab: Arc<Mutex<GrabState>>,
 }
 
@@ -251,58 +250,21 @@ struct GrabState {
     cancel_asked: bool,
 }
 
-impl fmt::Debug for WaylandDragSource {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("WaylandDragSource")
-            .field("grab", &self.grab)
-            .finish_non_exhaustive()
-    }
-}
-
-impl IsAlive for WaylandDragSource {
-    fn alive(&self) -> bool {
-        self.inner.alive()
-    }
-}
-
-impl Source for WaylandDragSource {
-    fn is_client_local(&self, target: &dyn Any) -> bool {
-        self.inner.is_client_local(target)
+impl WaylandDragSource {
+    /// The client's own source.
+    pub(crate) fn source(&self) -> &DragSource {
+        &self.source
     }
 
-    fn metadata(&self) -> Option<SourceMetadata> {
-        self.inner.metadata()
-    }
-
-    fn accepted(&self, mime_type: Option<String>) {
-        self.inner.accepted(mime_type);
-    }
-
-    fn choose_action(&self, action: DndAction) {
-        self.inner.choose_action(action);
-    }
-
-    fn send(&self, mime_type: &str, fd: OwnedFd) {
-        self.inner.send(mime_type, fd);
-    }
-
-    fn drop_performed(&self) {
-        self.inner.drop_performed();
-    }
-
-    fn cancel(&self) {
+    /// The grab cancels the drag.
+    pub(crate) fn cancel(&self) {
         let mut grab = lock(&self.grab);
         if grab.live {
             grab.cancel_asked = true;
         } else {
             drop(grab);
-            self.inner.cancel();
+            self.source.cancelled();
         }
-    }
-
-    fn finished(&self) {
-        self.inner.finished();
     }
 }
 
@@ -327,20 +289,11 @@ pub(crate) struct Drags {
 }
 
 /// Smithay's drag grab of a Wayland drag, while it runs.
+#[derive(Debug)]
 struct Grab {
     drag: u64,
-    source: Arc<dyn Source>,
+    source: DragSource,
     state: Arc<Mutex<GrabState>>,
-}
-
-impl fmt::Debug for Grab {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Grab")
-            .field("drag", &self.drag)
-            .field("state", &self.state)
-            .finish_non_exhaustive()
-    }
 }
 
 /// Where a seat's pointer was at its last motion during a drag, and the origin of the Wayland
@@ -359,29 +312,20 @@ struct Pending {
     over: Option<(u32, (i16, i16))>,
 }
 
-/// What Smithay's data device is called with for an X11 drag's Wayland target: the seat, the
-/// drag's source, and its offer, taken out meanwhile.
-struct TargetCall {
-    seat: Seat<State>,
-    source: Arc<X11DragSource>,
-    offer: Option<WlOfferData<X11DragSource>>,
-}
-
 /// What the glue holds for an X11 program's drag.
 #[derive(Debug)]
 struct FromX11 {
     seat: SeatId,
     source: Arc<X11DragSource>,
-    /// Smithay's offer to the Wayland target entered.
-    offer: Option<WlOfferData<X11DragSource>>,
+    /// The offer given to the Wayland target entered.
+    offer: Option<DragOffer>,
 }
 
 /// What the glue holds for a Wayland client's drag.
+#[derive(Debug)]
 struct FromWayland {
     seat: SeatId,
-    inner: Arc<dyn Source>,
-    /// The client's source, for the X11 target's answers: none for a drag within one client.
-    data_source: Option<WlDataSource>,
+    source: DragSource,
     grab: Arc<Mutex<GrabState>>,
     /// Its MIME types as X11 is offered them, and the first it offers, which an X11 target's
     /// acceptance names.
@@ -394,16 +338,6 @@ struct FromWayland {
     started_on: Option<u64>,
     /// The latest point to tell.
     pending: Option<Pending>,
-}
-
-impl fmt::Debug for FromWayland {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FromWayland")
-            .field("started_on", &self.started_on)
-            .field("pending", &self.pending)
-            .finish_non_exhaustive()
-    }
 }
 
 impl State {
@@ -490,25 +424,19 @@ impl State {
 
     /// A Wayland client of `seat` starts a drag with `source`, which Smithay's grab is given
     /// wrapped.
-    pub(crate) fn wayland_drag_started<S: Source>(
+    pub(crate) fn wayland_drag_started(
         &mut self,
         seat: SeatId,
-        source: S,
+        source: DragSource,
     ) -> WaylandDragSource {
-        let data_source = (&source as &dyn Any)
-            .downcast_ref::<WlDataSource>()
-            .cloned();
-        let metadata = source.metadata();
-        let data = metadata.is_some();
-        let (mime_types, offered, action) = metadata.map_or_else(
-            || (Vec::new(), Vec::new(), DragAction::Copy),
-            |metadata| {
-                let action = proposed_action(&metadata.dnd_actions);
-                let offered = metadata.dnd_actions.iter().copied().map(drag_action);
-                (metadata.mime_types, offered.collect(), action)
-            },
-        );
-        let inner: Arc<dyn Source> = Arc::new(source);
+        let has_data = matches!(source, DragSource::Client(_));
+        let mut first_mime_type = None;
+        let mut for_x11 = MimeTypesForX11::default();
+        source.each_mime_type(|mime_type| {
+            first_mime_type.get_or_insert_with(|| mime_type.to_owned());
+            for_x11.add(mime_type);
+        });
+        let actions = source.actions();
         let grab = Arc::new(Mutex::new(GrabState {
             live: true,
             cancel_asked: false,
@@ -520,25 +448,24 @@ impl State {
             drag,
             FromWayland {
                 seat,
-                inner: inner.clone(),
-                data_source,
+                source: source.clone(),
                 grab: grab.clone(),
-                first_mime_type: mime_types.first().cloned(),
-                mime_types: for_x11(mime_types),
-                offered,
-                action,
+                first_mime_type,
+                mime_types: for_x11.0,
+                offered: offered_actions(actions).collect(),
+                action: proposed_action(actions),
                 started_on: None,
                 pending: None,
             },
         );
         drags.grabs.entry(seat).or_default().push_back(Grab {
             drag,
-            source: inner.clone(),
+            source: source.clone(),
             state: grab.clone(),
         });
-        let effects = self.seat_drags(seat).wayland_started(drag, data);
+        let effects = self.seat_drags(seat).wayland_started(drag, has_data);
         self.apply_drag_effects(seat, effects);
-        WaylandDragSource { inner, grab }
+        WaylandDragSource { source, grab }
     }
 
     /// Smithay's oldest drag grab of `seat` ends, released or cancelled: the cancel it asked
@@ -564,7 +491,7 @@ impl State {
         let drags = self.seat_drags(seat);
         if !drags.holds_wayland(grab.drag) {
             if cancel_asked {
-                grab.source.cancel();
+                grab.source.cancelled();
             }
             return;
         }
@@ -614,7 +541,7 @@ impl State {
             ManagerEvent::X11DragDropped(drag) => {
                 let key = DragKey::FromX11 { server, drag };
                 let validated = self.x11.drags.from_x11.get(&key).is_some_and(|glue| {
-                    let validated = glue.offer.as_ref().is_some_and(OfferData::validated);
+                    let validated = glue.offer.as_ref().is_some_and(DragOffer::is_accepted);
                     glue.source.accepts(validated)
                 });
                 self.seat_drags(seat).x11_dropped(server, drag, validated)
@@ -699,16 +626,11 @@ impl State {
     /// target; none when the drag or its source is gone, or it lacks the type.
     fn read_wayland_drag(&self, drag: u64, mime_type: &str) -> Option<OwnedFd> {
         let glue = self.x11.drags.from_wayland.get(&drag)?;
-        let offered = glue.inner.alive()
-            && glue
-                .inner
-                .metadata()
-                .is_some_and(|metadata| metadata.mime_types.iter().any(|m| m == mime_type));
-        if !offered {
+        if !glue.source.is_alive() || !glue.source.offers(mime_type) {
             return None;
         }
         let (read, write) = reader_pipe()?;
-        glue.inner.send(mime_type, write);
+        glue.source.send(mime_type.to_owned(), write);
         Some(read)
     }
 
@@ -726,7 +648,7 @@ impl State {
             let Some(glue) = self.x11.drags.from_x11.get(&key) else {
                 continue;
             };
-            let validated = glue.offer.as_ref().is_some_and(OfferData::validated);
+            let validated = glue.offer.as_ref().is_some_and(DragOffer::is_accepted);
             let news = glue.source.news(validated);
             for (mime_type, pipe) in news.reads {
                 self.x11_send_drag(key, mime_type, pipe);
@@ -748,7 +670,7 @@ impl State {
             .drags
             .from_wayland
             .iter()
-            .filter(|(_, glue)| !glue.inner.alive())
+            .filter(|(_, glue)| !glue.source.is_alive())
             .map(|(&drag, glue)| (drag, glue.seat))
             .collect();
         for (drag, seat) in gone {
@@ -904,15 +826,15 @@ impl State {
             } => self.tell_wayland_source(drag, accepted, action),
             Effect::Cancel { drag } => {
                 if let Some(glue) = self.x11.drags.from_wayland.get(&drag) {
-                    glue.inner.cancel();
+                    glue.source.cancelled();
                 }
             }
             Effect::Performed { drag, action } => {
                 if let Some(glue) = self.x11.drags.from_wayland.get(&drag) {
                     let action = offered_action(&glue.offered, glue.action, action);
-                    tell_action(glue.data_source.as_ref(), action);
-                    glue.inner.drop_performed();
-                    glue.inner.finished();
+                    glue.source.action_chosen(dnd_action(action));
+                    glue.source.dropped();
+                    glue.source.finished();
                 }
             }
             Effect::Ended(key) => self.forget_drag(key),
@@ -926,17 +848,14 @@ impl State {
         let Some(glue) = self.x11.drags.from_wayland.get(&drag) else {
             return;
         };
-        let Some(data_source) = glue.data_source.as_ref().filter(|source| source.alive()) else {
-            return;
-        };
         let mime_type = glue.first_mime_type.clone().filter(|_| accepted);
-        data_source.target(mime_type);
+        glue.source.accepted(mime_type);
         let action = if accepted {
             offered_action(&glue.offered, glue.action, action)
         } else {
             DragAction::None
         };
-        tell_action(Some(data_source), action);
+        glue.source.action_chosen(dnd_action(action));
     }
 
     /// The glue forgets drag `key`, ended: an X11 drag's offer refuses reads from now on, and a
@@ -956,94 +875,69 @@ impl State {
         }
     }
 
-    /// What Smithay's data device is called with for X11 drag `key`'s target on `seat`.
-    fn drag_target_call(&mut self, seat: SeatId, key: DragKey) -> Option<TargetCall> {
-        let seat = self.seat(seat)?.seat.clone();
-        let glue = self.x11.drags.from_x11.get_mut(&key)?;
-        Some(TargetCall {
-            seat,
-            source: glue.source.clone(),
-            offer: glue.offer.take(),
-        })
-    }
-
     /// Where the drag is in the surface `target`: the pointer's last place less the origin of the
     /// surface under it then.
-    fn drag_point_in(&self, seat: SeatId) -> Point<f64, Logical> {
-        match self.x11.drags.pointers.get(&seat) {
+    fn drag_point_in(&self, seat: SeatId) -> (f64, f64) {
+        let point = match self.x11.drags.pointers.get(&seat) {
             Some(&PointerAt {
                 location,
                 origin: Some(origin),
             }) => location - origin,
             Some(&PointerAt { location, .. }) => location,
             None => Point::default(),
-        }
+        };
+        (point.x, point.y)
     }
 
     fn enter_drag_target(&mut self, seat: SeatId, key: DragKey, target: &WlSurface) {
-        let Some(call) = self.drag_target_call(seat, key) else {
+        let Some(source) = self.x11.drags.from_x11.get(&key).map(|g| g.source.clone()) else {
             return;
         };
-        call.source.forget_answer();
-        let display = self.display_handle.clone();
+        source.forget_answer();
         let point = self.drag_point_in(seat);
         let serial = SERIAL_COUNTER.next_serial();
-        let offer = <WlSurface as DndFocus<State>>::enter(
-            target,
-            self,
-            &display,
-            call.source,
-            &call.seat,
-            point,
-            &serial,
-        );
+        let offer = self.drag_enters(seat, &DragSource::X11(source), target, point, serial.into());
         if let Some(glue) = self.x11.drags.from_x11.get_mut(&key) {
             glue.offer = offer;
         }
     }
 
     fn move_over_drag_target(&mut self, seat: SeatId, key: DragKey, target: &WlSurface) {
-        let Some(mut call) = self.drag_target_call(seat, key) else {
-            return;
-        };
+        let mut offer = self.take_drag_offer(key);
         let point = self.drag_point_in(seat);
         let time = self.input_time();
-        <WlSurface as DndFocus<State>>::motion(
-            target,
-            self,
-            call.offer.as_mut(),
-            &call.seat,
-            point,
-            time,
-        );
+        self.drag_moves(seat, offer.as_mut(), target, point, time.millis());
         if let Some(glue) = self.x11.drags.from_x11.get_mut(&key) {
-            glue.offer = call.offer;
+            glue.offer = offer;
         }
     }
 
-    /// Leaves `target`, its offer disabled, as Smithay's grab leaves a surface.
+    /// The offer X11 drag `key` gave the target entered, if any, taken out.
+    fn take_drag_offer(&mut self, key: DragKey) -> Option<DragOffer> {
+        self.x11.drags.from_x11.get_mut(&key)?.offer.take()
+    }
+
+    /// Leaves `target`, its offer withdrawn, as Smithay's grab leaves a surface.
     fn leave_drag_target(&mut self, seat: SeatId, key: DragKey, target: &WlSurface) {
-        let Some(mut call) = self.drag_target_call(seat, key) else {
-            return;
-        };
-        <WlSurface as DndFocus<State>>::leave(target, self, call.offer.as_mut(), &call.seat);
-        if let Some(offer) = call.offer {
-            offer.disable();
+        let offer = self.take_drag_offer(key);
+        self.drag_leaves(seat, target);
+        if let Some(offer) = offer {
+            offer.withdraw();
         }
-        call.source.forget_answer();
+        if let Some(glue) = self.x11.drags.from_x11.get(&key) {
+            glue.source.forget_answer();
+        }
     }
 
     /// Drops on `target`, its offer marked dropped, then leaves it, as Smithay's grab does at a
     /// validated release: the target reads, then finishes.
     fn drop_on_drag_target(&mut self, seat: SeatId, key: DragKey, target: &WlSurface) {
-        let Some(mut call) = self.drag_target_call(seat, key) else {
-            return;
-        };
-        <WlSurface as DndFocus<State>>::drop(target, self, call.offer.as_mut(), &call.seat);
-        if let Some(offer) = &call.offer {
-            offer.drop();
+        let offer = self.take_drag_offer(key);
+        self.drag_drops(seat, offer.as_ref(), target);
+        if let Some(offer) = &offer {
+            offer.mark_dropped();
         }
-        <WlSurface as DndFocus<State>>::leave(target, self, call.offer.as_mut(), &call.seat);
+        self.drag_leaves(seat, target);
     }
 
     /// Sends `seat`'s pointer's motion again where it is, and a frame: the X11 source of a drag
@@ -1117,16 +1011,6 @@ impl State {
     }
 }
 
-/// Tells `data_source`, if any and alive, the action its drag will take, from version 3.
-fn tell_action(data_source: Option<&WlDataSource>, action: DragAction) {
-    if let Some(source) = data_source
-        && source.alive()
-        && source.version() >= wl_data_source::EVT_ACTION_SINCE
-    {
-        source.action(dnd_action(action).into());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1135,15 +1019,15 @@ mod tests {
     #[test]
     fn a_wayland_drag_proposes_copy_first() {
         assert_eq!(
-            proposed_action(&[DndAction::Move, DndAction::Copy]),
+            proposed_action(DndAction::Move | DndAction::Copy),
             DragAction::Copy
         );
         assert_eq!(
-            proposed_action(&[DndAction::Ask, DndAction::Move]),
+            proposed_action(DndAction::Ask | DndAction::Move),
             DragAction::Move
         );
-        assert_eq!(proposed_action(&[DndAction::Ask]), DragAction::Ask);
-        assert_eq!(proposed_action(&[]), DragAction::Copy);
+        assert_eq!(proposed_action(DndAction::Ask), DragAction::Ask);
+        assert_eq!(proposed_action(DndAction::empty()), DragAction::Copy);
     }
 
     /// A Wayland source is told the X11 target's action only if it offers it; else Copy if it
@@ -1169,29 +1053,23 @@ mod tests {
     }
 
     /// An X11 drag's offer proposes its source's action with Copy, and a target's answer counts
-    /// only once Smithay validated it and the type was offered.
+    /// only once its offer is accepted and the type was offered.
     #[test]
     fn an_x11_drags_offer_proposes_its_action_with_copy() {
         let source = X11DragSource::new();
-        let actions = |source: &X11DragSource| {
-            source
-                .metadata()
-                .map(|metadata| metadata.dnd_actions.to_vec())
-                .unwrap_or_default()
-        };
-        assert_eq!(actions(&source), [DndAction::Copy]);
+        assert_eq!(source.actions(), DndAction::Copy);
         source.propose(DragAction::Move);
-        assert_eq!(actions(&source), [DndAction::Move, DndAction::Copy]);
+        assert_eq!(source.actions(), DndAction::Move | DndAction::Copy);
         source.offer(vec!["text/plain".to_owned()]);
         source.accepted(Some("image/png".to_owned()));
         assert!(!source.accepts(true), "a type not offered");
         source.accepted(Some("text/plain".to_owned()));
         assert!(!source.accepts(false), "not validated");
         assert!(source.accepts(true));
-        source.choose_action(DndAction::Move);
+        source.action_chosen(DndAction::Move);
         assert_eq!(source.news(true).answer, (true, DragAction::Move));
         source.end();
-        assert!(!source.alive(), "ended, it is read no more");
+        assert!(!source.is_alive(), "ended, it is read no more");
     }
 
     /// M2: the reads waiting when the drag ends are dropped, their pipes closed: their readers
@@ -1202,7 +1080,7 @@ mod tests {
         let Some((read, write)) = reader_pipe() else {
             panic!("a pipe");
         };
-        source.send("text/plain", write);
+        source.send("text/plain".to_owned(), write);
         source.end();
         let mut byte = [0; 1];
         assert_eq!(
@@ -1213,7 +1091,7 @@ mod tests {
         let Some((late_read, late_write)) = reader_pipe() else {
             panic!("a pipe");
         };
-        source.send("text/plain", late_write);
+        source.send("text/plain".to_owned(), late_write);
         assert_eq!(
             rustix::io::read(&late_read, &mut byte),
             Ok(0),
@@ -1230,7 +1108,7 @@ mod tests {
             let Some((_, write)) = reader_pipe() else {
                 panic!("a pipe");
             };
-            source.send("text/plain", write);
+            source.send("text/plain".to_owned(), write);
         }
         assert_eq!(source.news(false).reads.len(), MAX_X11_TRANSFERS);
         assert!(source.news(false).reads.is_empty(), "taken once");

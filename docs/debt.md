@@ -1175,9 +1175,7 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
   however large the server's buffer; one can pass it: a `wl_display.error` that wayland-rs writes
   for a `wl_registry.bind` of a long and malformed interface name, sent to that client alone as it
   is ended, and none else, since a client's requests are read 4 KiB at most and an event forwards
-  one request's string at most. The number of MIME types a data source offers is unbounded: each
-  offer fits 4 KiB, but a source that offers many can fill a focused client's buffer. Paid at
-  Stage 2a, M2.14 (selections and text), where Yuna's own data devices bound them.
+  one request's string at most.
 - `yuna` is the transitional crate
   ([ADR-0151](adr/0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md)): levels
   2 to 4 at once, it holds `unsafe` code, globals and files that name Smithay, each listed in
@@ -1219,11 +1217,6 @@ replaces it, and nothing new is built on it that Stage 2 would undo.
 - GLES types are named by `render.rs`, `render/gles.rs`, `render/x11_surface.rs`, `dmabuf.rs` and
   `scene/read.rs`, which asks whether GLES imported a buffer. Yuna's Vulkan renderer replaces them.
   Paid at Stage 2a, M2.9 (Vulkan the default).
-- Yuna's writes of agents' selections live in the shared `State`, beside Smithay's selection
-  state (`Selections` in `crates/yuna/src/selection.rs`: the writes, their next key, those to
-  start, and the keys their sources note), since Smithay hands a client's read of a selection
-  Yuna holds to its `SelectionHandler`. Stage 2's core gives them to the clipboard's own module.
-  Paid at Stage 2a, M2.19's done-when (Smithay removed).
 - Two places say which output shows a window: `scale.rs` reads the last arrangement, `colour/`
   the layout as it is; between a change and the next arrangement they may differ. Stage 2's core
   gives each fact one owner, at Stage 2a, M2.19's done-when (Smithay removed). Found by the [audit
