@@ -207,7 +207,8 @@ read again.
   Stage 2's client identity
   ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)
   item 15). The refusals past the bound are told an agent at most once a second, without a timer:
-  those after the last told wait for a later refusal, and are not told if none comes. Paid at
+  those after the last told wait for a later refusal, and are not told if none comes, which a test
+  holds (`mcp.rs`). Paid at
   Stage 2a, M2.12e (the seat wired), with the departures MCP names.
 - One commit of a window whose subsurfaces are synchronised in a deep chain costs Smithay a linear
   search of its transaction at each level (`transaction.rs:119`, `tree.rs:267` and `:277`, at
@@ -297,9 +298,14 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   would keep them. Paid at Stage 2a, M2.12f (the seat's rest), by a cache by state.
 - `type` never holds a key that reaches a group only while held, such as `grp:switch`'s Right
   Alt: it locks groups alone. Every keymap of the evdev rules has the layout key `<I592>`,
-  which locks the next group (`inet(evdev)` in xkeyboard-config 2.49), but X11 never gets that
-  key: an X11 program then reads the group from the modifiers alone, which no test checks. Paid at
-  Stage 2a, M2.12f (the seat's rest), with a test.
+  which locks the next group (`inet(evdev)` in xkeyboard-config 2.49). X11 never gets that key, but
+  an X11 program that asked for XKB, as every toolkit does, reads the right group with each letter
+  (`an_x11_window_reads_a_group_locked_by_a_key_x11_has_not`); one that did not is told none. Kept.
+- `type` sends what no key types through a keymap of its own, whose keys start from Escape's: with
+  Escape held, or 1 for the second such character, the program is told that key pressed again, then
+  released, while the agent holds it still. The fuzz target `input` found it, and
+  `a_character_no_key_types_presses_a_held_escape_again` holds it. Paid at Stage 2a, M2.12e (the
+  seat wired), where Yuna sends the keymap and its keys itself.
 
 ## Captures
 
@@ -759,54 +765,82 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
 
 ## WLCS
 
-What WLCS's first runs against Yuna found, at M2.3, on WLCS 1.8.1
-([ADR-0149](adr/0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md)).
+What WLCS's runs against Yuna found: 1.8.1 at M2.3
+([ADR-0149](adr/0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md)),
+then its `main`, patched, at M2.12b
+([ADR-0229](adr/0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md)).
 Each failing test is `fail` in [`expected.txt`](../crates/yuna-wlcs/expected.txt). Each item is
 paid in the milestone that rewrites its module, which turns its tests to `pass`.
 
 **WLCS's own limits.**
 
-- **Touch.** Yuna has no touch. WLCS's 67 tests that touch are *unsupported*, and 28 of them
-  pass vacuously. Paid when touch input comes. No stage plans it yet: the ROADMAP names the Steam
+- **Touch.** Yuna has no touch. WLCS's 207 tests that touch are *unsupported*. Paid when touch input comes. No stage plans it yet: the ROADMAP names the Steam
   Deck's touch only as an idea.
-- **Buffers before the first configure.** WLCS 1.8.1's surface builder attaches a buffer before the
-  first configure (`src/surface_builder.cpp`), which xdg-shell forbids, and Yuna, through Smithay,
-  refuses it. That fails 259 tests that would otherwise test input regions, every popup test on xdg
-  surfaces (their positioners, grabs, focus and dismissal) and touch on them. Paid at M2.12b (the
-  net), by a patch of WLCS's `main`
-  ([ADR-0225](adr/0225-wlcs-its-main-branch-pinned-and-patched.md)); touch stays.
-- **`BadBufferTest.test_truncated_shm_file`** cannot pass on nixpkgs' build. Its truncation is an
-  `assert` the release build removes, so the buffer it sends is not truncated. It is the one test
-  of Smithay's four groups that Yuna fails. Kept: it is WLCS's limit, and Yuna's own `wl_shm`
-  guard has its own test.
+- **Buffers before the first configure.** WLCS attaches a buffer before the first configure, which
+  xdg-shell forbids, and Yuna, through Smithay, refuses it. Yuna's patch of WLCS repairs the two
+  places that blinded the pointer's and the popups' tests; two others stay, by the owner's choice.
+  They fail the tests that map a window again (`*_unmapped_and_remapped`) and those of the
+  interactive move and resize (`XdgToplevelStableTest`). Looked at again at Stage 2c, with Yuna's
+  interactive move.
+- **Popups: a serial Yuna refuses.** Four tests ask a grab with their last serial, a button's release;
+  Yuna takes a press's, the keyboard's `enter` or a key press, as xdg-shell names them
+  (`*popup_gets_done_event*`, `*popups_get_done_events*`, `grabbed_popup_gets_keyboard_focus`,
+  `does_not_get_popup_done_event_before_button_press`). Kept.
+- **Popups: two expectations.** `popup_can_be_repositioned` wants the popup moved before its client
+  commits; `popup_gives_up_pointer_focus_when_gone` wants a `leave` for a surface its client
+  destroyed. Kept: the protocols ask neither.
+- **Drags and the clipboard.** `data_device_receives_drop_when_button_released_over_target_surface`
+  wants a drop on a target that accepted nothing;
+  `data_copied_into_clipboard_is_the_same_as_data_pasted_from_clipboard` reads a selection whose
+  client has left. Kept: `wl_data_device` cancels the first, and the second goes with its client.
+- **`ShmTest.create_buffer_with_unknown_format_is_an_error`** sends a stride of 0 with its unknown
+  format, and gets the stride's error, checked first. Kept: either error is true.
 - **`XdgDecorationV1Test.destroying_toplevel_before_decoration_throws_orphaned`** expects the
   `orphaned` error on the decoration manager. It belongs to the decoration's own interface, where
   Yuna raises it. Kept: WLCS's expectation looks wrong.
 
 **Yuna's behaviours it found.** These were read from WLCS's failures and sources; their causes in
-Yuna's code were not traced.
+Yuna's code were not traced, but where one is named.
 
-- **Subsurfaces.** These are the `*Subsurfaces/Subsurface*Test` tests, with
-  `input_seen_by_subsurface_after_parent_unmapped_and_remapped`.
+- **Parts outside the window's rectangle take no pointer**: a subsurface that goes beyond its parent,
+  and what is drawn outside the window geometry, such as a shadow's margin. `State::hit_test`
+  (`crates/yuna/src/input.rs`) looks inside the rectangle alone. These are
+  `subsurface_extends_parent_input_region`, `*_dragged_off_surface/6`,
+  `input_hits_parent_after_falling_through_subsurface/6` and eight tests of
+  `RegionSurfaceInputCombinations`. Paid at M2.12e (the seat wired).
+- **A popup anchored to a rectangle of no size** is refused by Smithay, where xdg-shell allows it
+  (`XdgPopupTest.zero_size_anchor_rect_stable`). Paid at M2.13 (xdg-shell and popups).
+- **Popups whose parent moves** (`XdgPopupTest.when_parent_surface_is_moved_*`): the tests move it by
+  hand, which Yuna has not. Paid at Stage 2c, with the interactive move.
+- **A drag tells nothing before the pointer's first motion after its start**, where the program under
+  a still pointer should be told it enters (`data_offer_advertises_source_mime_type`). Paid at
+  M2.12e.
+- **A cursor's surface may be given another role**
+  (`a_cursor_surface_cannot_be_given_a_different_role`). Paid at M2.12e.
+- **Subsurfaces.** These are the `*Subsurfaces/Subsurface*Test` tests.
   - A desynchronised subsurface's position is applied at its own commit, not its parent's.
   - `place_above` and `place_below` do not change which surface the pointer hits.
-  - A subsurface beyond its parent gets no pointer.
   - A surface that moves under a still pointer is not entered again.
+  - The buffer a synchronised subsurface's newer commit replaces before its parent's is not released
+    then.
+  - `wl_surface.set_buffer_transform` takes a value that is no transform (`SurfaceTest`).
   - Paid at M2.16 (the store, wired behind a switch), which moves the surfaces' own state: M2.5's
     boundary moved the protocol modules' state alone
     ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **xdg-shell.** These are `XdgSurfaceStableTest`, `XdgToplevelStableTest` and
   `XdgToplevelStableConfigurationTest`.
-  - `get_xdg_surface` on a surface with a role or a buffer raises no error.
+  - `get_xdg_surface` on a surface with a role or a buffer raises no error, or not the one asked.
+  - A wrong `ack_configure` ends its client with `xdg_wm_base`'s error, not `xdg_surface`'s.
   - A buffer attached before the configure errors at the commit rather than at once.
   - `xdg_toplevel.wm_capabilities` is never sent, though `xdg_wm_base` is offered at version 7.
   - A window unmapped and mapped again opens as a new one, centred.
   - Paid at M2.13 (xdg-shell and popups).
 - **The WLCS seat's windows cannot maximise**, since floating windows do not:
-  `window_can_maximize_itself` and `window_can_unmaximize_itself` fail. Kept: the seat opens its
+  the four tests of `XdgToplevelStableConfigurationTest` that maximise fail. Kept: the seat opens its
   windows floating by the owner's choice (ADR-0149).
 - **Selections.** A selection set with serial 0 by a client without the keyboard is not offered to
-  the focused client (`CopyCutPaste`, `PrimarySelection`). WLCS says its test works only "while Mir
+  the focused client (`CopyCutPaste`, `PrimarySelection`,
+  `copy_from_primary_selection_client_reaches_clipboard`). WLCS says its test works only "while Mir
   fails to validate the serial". Kept: the owner's rule
   ([ADR-0219](adr/0219-who-sets-a-selection-the-keyboard-or-a-later-action.md)).
 - **Viewporter, fractional scale and decorations.**
@@ -814,8 +848,12 @@ Yuna's code were not traced.
     its manager.
   - A source rectangle out of the buffer, or a source of fractional size with no destination,
     raises nothing.
-  - xdg-decoration's `set_mode` and `unset_mode` are answered with no configure.
+  - xdg-decoration's `set_mode` and `unset_mode` are answered with no configure, as is a decoration
+    made again. A decoration asked of version 1 after a buffer raises no error.
   - Paid at M2.15 (the other protocols).
+- **Captures** (`ExtImageCopyCaptureTest`). A frame asked without a buffer raises no error; one of the
+  wrong size, and a second one after damage, are never answered in the tests' time; a cursor's
+  session tells no place and no image. Paid at M2.10 (captures and the GPU's loss).
 - **wlr-virtual-pointer.** Its events reach the client without the virtual pointer's `frame`
   (`VirtualPointerV1Test.if_frame_is_not_sent_client_sees_no_events`). Paid at M2.12e (the
   seat wired).

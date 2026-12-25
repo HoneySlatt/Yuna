@@ -1,6 +1,6 @@
 //! The test seams WLCS's shim drives Yuna through (ADR-0149): a waker another thread wakes the
 //! loop with, a client's key that finds its windows by their surfaces, a seat whose windows open
-//! floating, and the placement of a floating window; and, on such a seat, the size the command
+//! floating, the placement of a floating window, and a key pressed by its code; and, on such a seat, the size the command
 //! `SetFloatingSize` gives a floating window (ADR-0183).
 //!
 //! The stories run on the manual clock, the owner's default output first: 2560 logical units
@@ -15,6 +15,7 @@ use yuna_ipc::{Caller, Command, Refusal};
 use yuna_types::{Rect, SeatId, WindowId};
 
 use crate::client::Client;
+use crate::input_client::InputClient;
 use crate::{BLUE, RED, assert_rests, manual_compositor, run_armed_deadlines};
 
 /// Where an agent's output starts: right of the owner's, 3840 pixels at scale 1.5.
@@ -512,4 +513,31 @@ fn a_size_given_with_no_window_sizes_the_focused_one_and_refusals_arm_nothing() 
     run_armed_deadlines(&mut compositor);
     client.roundtrip(&mut compositor);
     assert_eq!(sizes_since(&client, floating, told), vec![(640, 480)]);
+}
+
+/// A key is pressed by Linux's code, not by what it types, and is the key of that name; a code no
+/// key has, or past any key's, and a key pressed twice or released unheld, are refused.
+#[test]
+fn a_key_is_pressed_by_its_code() {
+    let (mut compositor, seat) = with_agent_seat();
+    let mut program = InputClient::connect(&mut compositor, seat, "agent-2");
+    let window = program.client.open_window(&mut compositor);
+    map(&mut compositor, &mut program.client, window, (400, 300));
+    const KEY_A: u32 = 30;
+    compositor.key_code(seat, KEY_A, true).expect("a press");
+    compositor
+        .key_code(seat, KEY_A, true)
+        .expect_err("held already");
+    // The key is the one its name gives.
+    compositor.key(seat, "a", false).expect("a release");
+    compositor
+        .key_code(seat, KEY_A, false)
+        .expect_err("not held");
+    for code in [0x2FF, u32::MAX] {
+        compositor
+            .key_code(seat, code, true)
+            .expect_err("no such key");
+    }
+    program.roundtrip(&mut compositor);
+    assert_eq!(program.state.typed, "a");
 }

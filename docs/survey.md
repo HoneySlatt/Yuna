@@ -997,7 +997,9 @@ in wayland-backend 0.3.17, wayland-server 0.31.14 and wayland-sys 0.31.11 (crate
 
 Read for [ADR-0223](adr/0223-the-seats-rules-a-pure-crate-and-one-input-chain.md),
 [ADR-0224](adr/0224-keyboards-that-share-a-keymap-share-a-state-compiled-on-the-state-thread.md) and
-[ADR-0225](adr/0225-wlcs-its-main-branch-pinned-and-patched.md), in the sources of wlroots 0.20.3,
+[ADR-0225](adr/0225-wlcs-its-main-branch-pinned-and-patched.md), now
+[ADR-0229](adr/0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md),
+in the sources of wlroots 0.20.3,
 sway 1.12, KWin 6.8.4, Mutter 51.2, Hyprland 0.57.2, niri 26.04 (Smithay `ff5fa7df`), jay 1.15.1,
 libwayland 1.26.0 and WLCS's `main` at `1f68639` (2026-12-15). Nothing was run: what a user sees is
 inferred from the code.
@@ -1033,7 +1035,8 @@ inferred from the code.
   ahead, adds a hook for the module's keyboard and tests of the keyboard, drags, shared memory and
   configures. Its surface builder still attaches a buffer before the first configure
   ([`surface_builder.cpp:85-99`](https://github.com/canonical/wlcs/blob/1f6863933c60de45c299422d56a51d8cfd5d11e0/src/surface_builder.cpp)),
-  where `create_xdg_shell_stable_surface` waits for it.
+  where `create_xdg_shell_stable_surface` waits for it. The popup tests' parent window, the
+  tests that map a window again, and those of the interactive move and resize do as the builder does.
 - **Fuzzing.** [wl-fuzzer](https://github.com/Xyene/wl-fuzzer), guided by coverage, targets sway and
   labwc and takes any compositor; many merge requests of wlroots carry its programs since
   2026-12-08. libxkbcommon fuzzes keymaps and Compose files. None was found for libwayland, Weston,

@@ -169,7 +169,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0146](0146-the-compositors-interface-yuna-types-and-yuna-ipcs-commands.md) | The compositor's interface: `yuna-types`, and `yuna-ipc`'s commands for a caller | Accepted; superseded in part by 0157 and 0185 |
 | [0147](0147-a-seat-connects-256-clients-at-most.md) | A seat connects 256 clients at most | Accepted |
 | [0148](0148-parity-builds-each-side-in-one-codegen-unit.md) | Parity builds each side in one codegen unit | Accepted |
-| [0149](0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md) | WLCS: nixpkgs' 1.8.1, a shim on the interface, every test's outcome expected | Accepted; superseded in part by 0225 |
+| [0149](0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md) | WLCS: nixpkgs' 1.8.1, a shim on the interface, every test's outcome expected | Accepted; superseded in part by 0225 and 0229 |
 | [0150](0150-the-crate-map-yuna-wlcs-owns-wlcss-interface.md) | The crate map: `yuna-wlcs` owns WLCS's interface | Superseded by 0151; supersedes 0145 |
 | [0151](0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md) | The crate map, checked by rustc and a script; `yuna` transitional until M2.19 | Accepted; supersedes 0150; supersedes in part 0082; superseded in part by 0159 |
 | [0152](0152-the-table-of-tasks-one-spawner-the-x11-manager-inline-at-m2-17.md) | The table of tasks: one spawner, one class, the X11 manager inline at M2.17 | Accepted |
@@ -245,7 +245,8 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md) | `yuna mcp`: a small front that starts a Yuna for each seat | Accepted; supersedes in part 0117, 0120 and 0184; superseded in part by 0227 |
 | [0223](0223-the-seats-rules-a-pure-crate-and-one-input-chain.md) | The seat's rules: a pure crate, and one input chain | Accepted; supersedes in part 0136 and 0159 |
 | [0224](0224-keyboards-that-share-a-keymap-share-a-state-compiled-on-the-state-thread.md) | Keyboards that share a keymap share a state, compiled on the state thread | Accepted |
-| [0225](0225-wlcs-its-main-branch-pinned-and-patched.md) | WLCS: its main branch, pinned and patched | Accepted; supersedes in part 0149 |
+| [0225](0225-wlcs-its-main-branch-pinned-and-patched.md) | WLCS: its main branch, pinned and patched | Superseded by 0229; supersedes in part 0149 |
 | [0226](0226-a-frame-is-given-to-the-gpu-and-ended-when-it-is-done.md) | A frame is given to the GPU, and ended when it is done | Accepted; supersedes in part 0118 and 0208 |
 | [0227](0227-the-front-as-built-its-bounds-its-children-and-the-programs-logs.md) | The front as built: its bounds, its children and the programs' logs | Accepted; supersedes in part 0222 |
 | [0228](0228-yunas-maps-keyed-by-its-own-ids-hashed-by-rustc-hash.md) | Yuna's maps keyed by its own ids hashed by rustc-hash | Accepted |
+| [0229](0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md) | WLCS: its main branch, pinned, its windows patched to wait for their first configure | Accepted; supersedes 0225; supersedes in part 0149 |

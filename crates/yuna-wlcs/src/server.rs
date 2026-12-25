@@ -77,6 +77,10 @@ enum Request {
         button: i32,
         pressed: bool,
     },
+    PressKey {
+        code: i32,
+        pressed: bool,
+    },
 }
 
 /// What the server's thread answers.
@@ -204,6 +208,11 @@ impl Link {
     /// Presses or releases the seat's pointer `button`.
     pub fn press_button(&self, button: i32, pressed: bool) {
         self.act(Request::PressButton { button, pressed });
+    }
+
+    /// Presses or releases the key of `code` on the seat's keyboard.
+    pub fn press_key(&self, code: i32, pressed: bool) {
+        self.act(Request::PressKey { code, pressed });
     }
 }
 
@@ -420,6 +429,7 @@ fn answer(wlcs: &mut WlcsCompositor, request: Request) -> Result<Reply, yuna::Er
         Request::PressButton { button, pressed } => {
             wlcs.press_button(button, pressed).map(|()| None)
         }
+        Request::PressKey { code, pressed } => wlcs.press_key(code, pressed).map(|()| None),
     };
     wlcs.settle()?;
     Ok(match applied {

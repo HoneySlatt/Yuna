@@ -1,0 +1,73 @@
+Wait for the first configure before a buffer is attached.
+
+xdg-shell forbids a buffer on an xdg_surface before its first configure is acknowledged. WLCS's
+surface builder and the popup tests' parent window attach one at once, so a compositor that holds
+clients to the rule, as Yuna does, disconnects them before the test judges anything. Both now wait,
+as create_xdg_shell_stable_surface does.
+
+Why Yuna carries this, and until when: docs/adr/0229. The lines below are a change to WLCS, under
+its license, GPL-3.0-only; they are built into WLCS alone, never into Yuna.
+
+diff --git a/include/xdg_shell_stable.h b/include/xdg_shell_stable.h
+index 52fff6e..b029b9b 100644
+--- a/include/xdg_shell_stable.h
++++ b/include/xdg_shell_stable.h
+@@ -40,6 +40,10 @@ public:
+ 
+     MOCK_METHOD(void, configure, (uint32_t serial));
+ 
++    /// Commits `surface` without a buffer and waits for its first configure, which is acked, as every
++    /// later one is: xdg-shell forbids a buffer before that. The role must have been given.
++    void wait_for_first_configure(wlcs::Client& client, wl_surface* surface);
++
+     operator xdg_surface*() const {return shell_surface;}
+ 
+ private:
+diff --git a/src/surface_builder.cpp b/src/surface_builder.cpp
+index 9d2ef84..1909562 100644
+--- a/src/surface_builder.cpp
++++ b/src/surface_builder.cpp
+@@ -96,6 +96,7 @@ auto wlcs::XdgStableSurfaceBuilder::build(
+         *xdg_surface,
+         left_offset, top_offset,
+         size.first - left_offset - right_offset, size.second -bottom_offset - top_offset);
++    xdg_surface->wait_for_first_configure(client, *surface);
+     surface->attach_visible_buffer(size.first, size.second);
+     surface->run_on_destruction(
+         [xdg_surface, xdg_toplevel]() mutable
+diff --git a/src/xdg_shell_stable.cpp b/src/xdg_shell_stable.cpp
+index 3c6a2dc..4c24f91 100644
+--- a/src/xdg_shell_stable.cpp
++++ b/src/xdg_shell_stable.cpp
+@@ -38,6 +38,19 @@ wlcs::XdgSurfaceStable::~XdgSurfaceStable()
+     xdg_surface_destroy(shell_surface);
+ }
+ 
++void wlcs::XdgSurfaceStable::wait_for_first_configure(wlcs::Client& client, wl_surface* surface)
++{
++    auto const configured = std::make_shared<bool>(false);
++    ON_CALL(*this, configure).WillByDefault(
++        [configured, this](uint32_t serial)
++        {
++            xdg_surface_ack_configure(shell_surface, serial);
++            *configured = true;
++        });
++    wl_surface_commit(surface);
++    client.dispatch_until([configured]() { return *configured; });
++}
++
+ // XdgToplevelStable
+ 
+ wlcs::XdgToplevelStable::State::State(int32_t width, int32_t height, struct wl_array *states)
+diff --git a/tests/xdg_popup.cpp b/tests/xdg_popup.cpp
+index fdfcbf7..f29b2eb 100644
+--- a/tests/xdg_popup.cpp
++++ b/tests/xdg_popup.cpp
+@@ -265,6 +265,7 @@ public:
+           toplevel{std::in_place, xdg_shell_surface.value()},
+           parent{&*xdg_shell_surface}
+     {
++        xdg_shell_surface->wait_for_first_configure(*client, surface);
+         wait_for_frame_to_render();
+     }
+ 

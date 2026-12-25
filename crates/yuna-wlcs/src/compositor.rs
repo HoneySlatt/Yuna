@@ -270,6 +270,22 @@ impl WlcsCompositor {
             .map(drop)
             .map_err(|error| refused_or_fault("a button Yuna refuses", error))
     }
+
+    /// Presses or releases the key of `code`, a Linux input code, on the seat's keyboard.
+    /// Unsupported for a code below 0 or that the seat's keymap has no key for, and for a press
+    /// of a key held or a release of one not held, which Yuna refuses; a shim error for any other
+    /// failure.
+    pub fn press_key(&mut self, code: i32, pressed: bool) -> Result<(), NotDone> {
+        let code = u32::try_from(code).map_err(|_| {
+            NotDone::Unsupported(Unsupported::new(
+                "a key Yuna refuses",
+                format!("code {code}"),
+            ))
+        })?;
+        self.compositor
+            .key_code(self.seat, code, pressed)
+            .map_err(|error| refused_or_fault("a key Yuna refuses", error))
+    }
 }
 
 /// What a failure of Yuna's means for a hook: a refusal by design is unsupported (`what`, with

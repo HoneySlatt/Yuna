@@ -817,6 +817,15 @@ impl State {
         self.send_key(seat, KeyboardSource::MAIN, key, state)
     }
 
+    /// Presses or releases the key of Linux's code `code`, as [`State::key`]: XKB numbers it 8
+    /// higher.
+    pub(crate) fn key_code(&mut self, seat: SeatId, code: u32, pressed: bool) -> Result<(), Error> {
+        let keycode = code
+            .checked_add(8)
+            .ok_or_else(|| Error::Refused(format!("no key has the code {code}")))?;
+        self.key(seat, Keycode::new(keycode), pressed)
+    }
+
     /// Switches `seat`'s keyboard to `keymap` unless it has it: its clients are sent the new
     /// keymap. A virtual keyboard's keys are read with its own keymap, Yuna's with the seat's.
     pub(crate) fn use_keymap(&mut self, seat: SeatId, keymap: &KeymapFile) -> Result<(), Error> {

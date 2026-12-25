@@ -138,7 +138,7 @@ tracing-subscriber = { owner = "yuna" }
 "crates/yuna-render/tests/drawing/common.rs" = { count = 5 }
 "crates/yuna-scene/tests/allocations.rs" = { count = 5 }
 "crates/yuna-wlcs/src/abi.rs" = { count = 5 }
-"crates/yuna-wlcs/src/hooks.rs" = { count = 43 }
+"crates/yuna-wlcs/src/hooks.rs" = { count = 53 }
 
 # Every `static` in the `src/` of a crate of the map, `thread_local!`'s included, by file and
 # name: its kind and why no state passed down replaces it. The kinds (ADR-0151):

@@ -1,7 +1,9 @@
 # 0149. WLCS: nixpkgs' 1.8.1, a shim on the interface, every test's outcome expected
 
 - Status: Accepted; superseded in part by
-  [0225](0225-wlcs-its-main-branch-pinned-and-patched.md) (the version, and where it comes from)
+  [0225](0225-wlcs-its-main-branch-pinned-and-patched.md), then
+  [0229](0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md)
+  (the version, and where it comes from)
 - Date: 2026-11-21
 
 ## Context

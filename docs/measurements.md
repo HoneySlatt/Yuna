@@ -9,6 +9,25 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.12b — The net (2026-12-25)
+
+No budget is touched: Yuna behaves as before. The counts are exact; the times were taken on the
+owner's desktop while other sessions worked, and say an order of size alone.
+
+- **WLCS's `main` at `1f68639`, patched** ([ADR-0229](adr/0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md)):
+  1,362 tests, where 1.8.1 had 1,225; 345 pass, where 149 did; 88 fail, 207 are unsupported and 722
+  skip a protocol Yuna does not offer. Three runs of each, 8 at a time, gave the same outcome.
+- **What became of 1.8.1's 1,225**: the 293 that failed are now 128 passes, 99 unsupported, 65
+  failures and one gone; of the 149 that passed, 147 still do, and two were renamed upstream and pass
+  under their new names. Of the 140 names new to `main`, 70 pass, 23 fail
+  ([debt](debt.md#wlcs)), 17 are unsupported and 30 skip.
+- **WLCS's build**: 1 min 36 s.
+- **A program that reads nothing is cut off** after 42,400 motions of the pointer over it, 57,400 of a
+  drag (`input_net.rs`, on the manual clock): 5 to 7 s of an 8,000 Hz mouse.
+- **The fuzz target `input`**: about 0.1 s a run, most of it Yuna's start; 8 runs a second on four
+  processes. Some 8,000 random sequences of 48 steps, and 3,429 made from the seeds, without the
+  sanitizer, found one defect ([debt](debt.md#keyboard-layouts)) and one false alarm of
+  `check_popups_and_keyboard`, repaired.
 ## M2.12a — The front (2026-12-25)
 
 On the high tier's desktop (Ryzen 7 7800X3D), Linux 7.3.9, Mesa 26.3.2, release builds, llvmpipe,

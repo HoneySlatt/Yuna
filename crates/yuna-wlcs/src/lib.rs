@@ -1,13 +1,14 @@
 //! Yuna's integration module for WLCS, the Wayland conformance suite: a shared library that
-//! WLCS 1.8.1 loads, so that its tests run against Yuna headless (ADR-0149).
+//! WLCS loads, its pinned `main` patched (ADR-0229), so that its tests run against Yuna headless
+//! (ADR-0149).
 //!
 //! **How WLCS loads it.** `wlcs libyuna_wlcs.so [gtest options]` opens the library into its own
 //! process (`dlopen`) and reads the one symbol it exports, `wlcs_server_integration`
 //! (`hooks.rs`). For each test it makes a server, starts it, connects its clients through the
-//! descriptors the server gives, places windows and moves a pointer through the server's hooks,
-//! then stops and frees it. The library's C side is declared in [`abi`], from WLCS's ABI, with no
-//! text of its headers (GPL-3.0-only); `tests/abi.rs` checks it against them. Two calls of
-//! libwayland-client's, `wl_display_get_fd` and `wl_proxy_get_id`, are bound at load time to the
+//! descriptors the server gives, places windows, moves a pointer and presses keys through the
+//! server's hooks, then stops and frees it. The library's C side is declared in [`abi`], from
+//! WLCS's ABI, with no text of its headers (GPL-3.0-only); `tests/abi.rs` checks it against them.
+//! Two calls of libwayland-client's, `wl_display_get_fd` and `wl_proxy_get_id`, are bound at load time to the
 //! copy WLCS links, which its clients use.
 //!
 //! **Threads.** Each server runs one thread, `yuna-wlcs-server`, which owns a Yuna
@@ -31,8 +32,8 @@
 //! printed one as unsupported, never as passing. When the shim itself goes wrong, it prints
 //! `yuna-wlcs: error: <what>`, and the runner fails the test whatever it expects. Yuna runs on
 //! real time: WLCS waits in real time, which Yuna's manual clock cannot follow, the one task of
-//! Yuna's tests not run on it (ADR-0082, item 6). One pointer: every pointer device WLCS makes
-//! moves the seat's one. No keyboard: WLCS 1.8.1 has no hook for one.
+//! Yuna's tests not run on it (ADR-0082, item 6). One pointer and one keyboard: every
+//! device WLCS makes moves the seat's one.
 //!
 //! **What it never does.** It never reaches a display, a GPU, the network or the owner's seat,
 //! and takes no option from WLCS's command line. It catches no panic: a panic, in Yuna or in a

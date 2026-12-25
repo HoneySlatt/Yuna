@@ -1753,6 +1753,17 @@ impl Compositor {
         self.state.place_floating_window(window, x, y)
     }
 
+    /// A test seam (ADR-0149): presses or releases the key of Linux's code `code`, such as
+    /// `KEY_A` (`input-event-codes.h`), on agent seat `seat`'s keyboard, to the surface it is on,
+    /// as [`Compositor::key`] does for a key named by what it types. WLCS and the input's fuzz
+    /// target name keys so, as a real keyboard does. Refused, as there, for a code the seat's
+    /// keymap has no key for, a press of a key held, a release of one not held, and a press past
+    /// [`MAX_HELD_KEYS`](crate::MAX_HELD_KEYS). It breaks no invariant.
+    #[doc(hidden)]
+    pub fn key_code(&mut self, seat: SeatId, code: u32, pressed: bool) -> Result<(), Error> {
+        self.state.key_code(seat, code, pressed)
+    }
+
     /// What `output` drew in its last frame, bottom to top: each window at its rectangle and
     /// alpha then, windows outside the output included, as [`Motion::frame`] gave it at the
     /// boundary the frame aimed at. Empty for an unknown output and before its first frame.

@@ -1697,10 +1697,15 @@ WLCS, the Wayland conformance suite of Canonical's Mir, runs its tests against Y
 ([ADR-0149](adr/0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md)).
 Its baseline is part of Stage 2a's parity: what passes on Smithay's core today keeps passing.
 
-**WLCS loads Yuna.** WLCS's runner, nixpkgs' 1.8.1 by its store path (`YUNA_WLCS_RUNNER`), loads
-`libyuna_wlcs.so` into its own process. For each test it asks the module for a compositor, starts
-it, connects clients through the sockets the module returns, places windows and moves a pointer,
-then stops it. Its tests run one after another in that one process.
+**WLCS is built here.** `flake.nix` takes a pinned commit of WLCS's `main`, applies
+[`wlcs.patch`](../crates/yuna-wlcs/wlcs.patch), and builds nixpkgs' package from it
+([ADR-0229](adr/0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md)).
+The development shell names the runner by its store path (`YUNA_WLCS_RUNNER`).
+
+**WLCS loads Yuna.** The runner loads `libyuna_wlcs.so` into its own process. For each test it asks
+the module for a compositor, starts it, connects clients through the sockets the module returns,
+places windows, moves a pointer and presses keys, then stops it. Its tests run one after another in
+that one process.
 
 **One thread per compositor.** [`crates/yuna-wlcs`](../crates/yuna-wlcs/src/lib.rs) answers each
 start with a thread, `yuna-wlcs-server`, that owns a `Compositor`:
@@ -1721,12 +1726,14 @@ answer before the refresh would make its tests race.
 - `Compositor::waker`;
 - `connect_client_keyed` and `window_of_surface`, which find the window of a client's `wl_surface`;
 - `set_seat_opens_floating`;
-- `place_window`, a move of a floating window that sends no configure.
+- `place_window`, a move of a floating window that sends no configure;
+- `key_code`, a key pressed or released by Linux's code, as a real keyboard names it. The input's
+  fuzz target uses it too.
 
 **What it cannot do.** Yuna has no touch. A touch hook prints `yuna-wlcs: unsupported: touch`, and
 the test counts as *unsupported*, never passing. So does whatever Yuna refuses by design: a client
 past the seat's bound, a placement of a tiled or hidden window, a pointer move off the output, a
-press of a button held; WLCS 1.8.1 asks none of them. A fault of the module prints `yuna-wlcs: error:
+press of a button held; WLCS asks none of them today. A fault of the module prints `yuna-wlcs: error:
 …` and fails. A panic, or a hook unanswered in 10 s, aborts the process with its message.
 
 **The runner judges.** `yuna-bench wlcs`

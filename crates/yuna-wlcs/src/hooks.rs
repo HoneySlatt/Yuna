@@ -1,10 +1,10 @@
 //! The hooks WLCS calls, behind the C ABI of `abi.rs`, and the one symbol the module exports.
 //!
 //! **Pointers.** Each object WLCS is given is a `Box` of the shim's, whose first field is the C
-//! struct WLCS reads: [`ServerHandle`], [`PointerDevice`], [`TouchDevice`], each `#[repr(C)]`,
-//! so that the struct's address is the box's. WLCS hands back only what it was given, until it
-//! frees it through the matching hook (`destroy_server`, a device's `destroy`), and calls one
-//! hook at a time. A hook reads its object through a shared reference, and the C fields are
+//! struct WLCS reads: [`ServerHandle`], [`PointerDevice`], [`KeyboardDevice`], [`TouchDevice`],
+//! each `#[repr(C)]`, so that the struct's address is the box's. WLCS hands back only what it was
+//! given, until it frees it through the matching hook (`destroy_server`, a device's `destroy`),
+//! and calls one hook at a time. A hook reads its object through a shared reference, and the C fields are
 //! never written after the box is made, so that WLCS's own reads of them never race a write.
 //!
 //! **Panics** abort the process once the standard hook printed the panic's message
@@ -24,9 +24,10 @@ use std::sync::{Arc, Once};
 use tracing::Level;
 
 use crate::abi::{
-    DISPLAY_SERVER_VERSION, POINTER_VERSION, SERVER_INTEGRATION_VERSION, TOUCH_VERSION, WlDisplay,
-    WlFixed, WlSurface, WlcsDisplayServer, WlcsIntegrationDescriptor, WlcsPointer,
-    WlcsServerIntegration, WlcsTouch, display_fd, fixed_to_f64, surface_id,
+    DISPLAY_SERVER_VERSION, KEYBOARD_VERSION, POINTER_VERSION, SERVER_INTEGRATION_VERSION,
+    TOUCH_VERSION, WlDisplay, WlFixed, WlSurface, WlcsDisplayServer, WlcsIntegrationDescriptor,
+    WlcsKeyboard, WlcsPointer, WlcsServerIntegration, WlcsTouch, display_fd, fixed_to_f64,
+    surface_id,
 };
 use crate::descriptor::Descriptor;
 use crate::server::{Link, Markers, Server, report_error};
@@ -59,6 +60,14 @@ struct ServerHandle {
 struct PointerDevice {
     /// First, as [`ServerHandle::abi`].
     abi: WlcsPointer,
+    link: Option<Link>,
+}
+
+/// A keyboard device, as WLCS holds it: the link to its server's thread, as a pointer device's.
+#[repr(C)]
+struct KeyboardDevice {
+    /// First, as [`ServerHandle::abi`].
+    abi: WlcsKeyboard,
     link: Option<Link>,
 }
 
@@ -117,6 +126,7 @@ unsafe extern "C" fn create_server(
             create_touch: Some(create_touch),
             get_descriptor: Some(get_descriptor),
             start_on_this_thread: None,
+            create_keyboard: Some(create_keyboard),
         },
         descriptor: Descriptor::new(),
         server: Server::new(),
@@ -202,6 +212,23 @@ unsafe extern "C" fn create_pointer(server: *mut WlcsDisplayServer) -> *mut Wlcs
         link: handle.server.link(),
     });
     Box::into_raw(device).cast::<WlcsPointer>()
+}
+
+/// `create_keyboard`: a keyboard device of the server's seat. Every device presses the keys of
+/// the seat's one keyboard.
+unsafe extern "C" fn create_keyboard(server: *mut WlcsDisplayServer) -> *mut WlcsKeyboard {
+    // SAFETY: as in `start`.
+    let handle = unsafe { handle(server) };
+    let device = Box::new(KeyboardDevice {
+        abi: WlcsKeyboard {
+            version: KEYBOARD_VERSION,
+            key_down: Some(keyboard_key_down),
+            key_up: Some(keyboard_key_up),
+            destroy: Some(keyboard_destroy),
+        },
+        link: handle.server.link(),
+    });
+    Box::into_raw(device).cast::<WlcsKeyboard>()
 }
 
 /// `create_touch`: a touch device, which prints the touch marker, once for the server, and does
@@ -294,6 +321,45 @@ unsafe extern "C" fn pointer_destroy(pointer: *mut WlcsPointer) {
     }
     // SAFETY: WLCS gives back what `create_pointer` made, once, for the last time.
     drop(unsafe { Box::from_raw(pointer.cast::<PointerDevice>()) });
+}
+
+/// The keyboard device behind `keyboard`.
+///
+/// # Safety
+///
+/// `keyboard` is what [`create_keyboard`] returned, not yet given to [`keyboard_destroy`].
+unsafe fn keyboard_device<'a>(keyboard: *mut WlcsKeyboard) -> &'a KeyboardDevice {
+    // SAFETY: as in `handle`, for a `KeyboardDevice`'s box.
+    unsafe { &*keyboard.cast::<KeyboardDevice>() }
+}
+
+/// Presses or releases the key of `code` through `device`, or says that its server did not run.
+fn press_key(device: &KeyboardDevice, code: c_int, pressed: bool) {
+    match &device.link {
+        Some(link) => link.press_key(code, pressed),
+        None => report_error("a keyboard of a server that did not run: no key moves"),
+    }
+}
+
+/// `key_down`: presses the key of `code`.
+unsafe extern "C" fn keyboard_key_down(keyboard: *mut WlcsKeyboard, code: c_int) {
+    // SAFETY: WLCS calls a device's hook with the device it was given (`keyboard_device`).
+    press_key(unsafe { keyboard_device(keyboard) }, code, true);
+}
+
+/// `key_up`: releases the key of `code`.
+unsafe extern "C" fn keyboard_key_up(keyboard: *mut WlcsKeyboard, code: c_int) {
+    // SAFETY: as in `keyboard_key_down`.
+    press_key(unsafe { keyboard_device(keyboard) }, code, false);
+}
+
+/// `destroy`: frees the keyboard device.
+unsafe extern "C" fn keyboard_destroy(keyboard: *mut WlcsKeyboard) {
+    if keyboard.is_null() {
+        return;
+    }
+    // SAFETY: WLCS gives back what `create_keyboard` made, once, for the last time.
+    drop(unsafe { Box::from_raw(keyboard.cast::<KeyboardDevice>()) });
 }
 
 /// The touch device behind `touch`.

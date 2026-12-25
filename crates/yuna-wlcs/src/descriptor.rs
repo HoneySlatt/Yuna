@@ -15,7 +15,7 @@ use crate::abi::{
 /// format (`docs/protocols.md`). [`EXTENSIONS`] lists it always: WLCS reads the descriptor right
 /// after it makes a server, before it starts it, when no compositor exists yet to ask what the
 /// renderer imports. Listed and not offered, it would fail a test that binds it rather than skip
-/// it; WLCS 1.8.1 has no test of it.
+/// it, as WLCS's own tests of dmabufs do.
 pub const DMABUF: &CStr = c"zwp_linux_dmabuf_v1";
 
 /// Each global an agent seat's client is offered, by its interface's name, with its version.

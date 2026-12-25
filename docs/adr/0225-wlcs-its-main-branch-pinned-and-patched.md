@@ -1,6 +1,8 @@
 # 0225. WLCS: its main branch, pinned and patched
 
-- Status: Accepted; supersedes in part
+- Status: Superseded by
+  [0229](0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md);
+  supersedes in part
   [0149](0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md) (the
   version, and where it comes from)
 - Date: 2026-12-25

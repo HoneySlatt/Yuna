@@ -47,6 +47,26 @@
         inherit system;
         overlays = [ rust-overlay.overlays.default ];
       };
+      # WLCS, the Wayland conformance suite, at a commit of its main branch, with Yuna's patch of its
+      # tests' windows (ADR-0229, crates/yuna-wlcs/wlcs.patch): nixpkgs' package, rebuilt from
+      # those sources, its sanitizer builds left out. Its version names the commit, which the list of
+      # expected outcomes names too (crates/yuna-wlcs/expected.txt).
+      wlcsCommit = "1f6863933c60de45c299422d56a51d8cfd5d11e0";
+      wlcs = pkgs.wlcs.overrideAttrs (old: {
+        version = "main-${builtins.substring 0 8 wlcsCommit}";
+        src = pkgs.fetchFromGitHub {
+          owner = "canonical";
+          repo = "wlcs";
+          rev = wlcsCommit;
+          hash = "sha256-JSO2lPotwbCUb4/Up4GOAeHC9WMyT3h3egRqZoet2ik=";
+        };
+        patches = [ ./crates/yuna-wlcs/wlcs.patch ];
+        cmakeFlags = (old.cmakeFlags or [ ]) ++ [
+          "-DWLCS_BUILD_ASAN=OFF"
+          "-DWLCS_BUILD_TSAN=OFF"
+          "-DWLCS_BUILD_UBSAN=OFF"
+        ];
+      });
       # The default shell's settings, which the bench's shell extends.
       shell = {
         packages = [
@@ -90,15 +110,14 @@
         # The keyboard's default keymap.
         XKB_CONFIG_ROOT = "${pkgs.xkeyboard_config}/share/X11/xkb";
 
-        # WLCS, the Wayland conformance suite, which runs Yuna through crates/yuna-wlcs
-        # (ADR-0149): nixpkgs' plain runner by its store path (the package installs no bin/, and
-        # its sanitizer builds are not used), and its headers, which the shim's ABI test compiles
-        # against. Taken from this nixpkgs, never another: the shim is loaded into WLCS's process,
+        # WLCS, which runs Yuna through crates/yuna-wlcs (ADR-0149): its runner by its store path
+        # (the package installs no bin/), and its headers, which the shim's ABI test compiles
+        # against. Built with this nixpkgs, never another: the shim is loaded into WLCS's process,
         # so both must load the same glibc and libstdc++.
-        YUNA_WLCS_RUNNER = "${pkgs.wlcs}/libexec/wlcs/wlcs";
-        YUNA_WLCS_INCLUDE = "${pkgs.wlcs}/include";
+        YUNA_WLCS_RUNNER = "${wlcs}/libexec/wlcs/wlcs";
+        YUNA_WLCS_INCLUDE = "${wlcs}/include";
         # Its version, which the list of expected outcomes names (crates/yuna-wlcs/expected.txt).
-        YUNA_WLCS_VERSION = pkgs.wlcs.version;
+        YUNA_WLCS_VERSION = wlcs.version;
 
         # What the applications' tests give each application, so that it draws the same on every
         # machine, on the CPU (crates/yuna/tests/applications.rs, ADR-0025). Its PATH, of the
@@ -270,7 +289,7 @@
     in
     {
       packages.${system} = {
-        inherit yuna compose;
+        inherit yuna compose wlcs;
         default = yuna;
       };
 

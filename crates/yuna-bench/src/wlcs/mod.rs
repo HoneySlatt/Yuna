@@ -2,7 +2,7 @@
 //! (`crates/yuna-wlcs`), each test judged against a tracked file of its expected outcomes,
 //! `crates/yuna-wlcs/expected.txt`.
 //!
-//! WLCS 1.8.1's runner, `$YUNA_WLCS_RUNNER <module.so> [gtest flags]`, loads the module and runs
+//! WLCS's runner, `$YUNA_WLCS_RUNNER <module.so> [gtest flags]`, loads the module and runs
 //! its tests in one process, one after another, a fresh compositor for each. A crash of the
 //! compositor kills the whole process, WLCS's exit status ignores skipped tests and is 0 when its
 //! filter matches nothing, and gtest's XML and JSON reports count WLCS's skips as failures. So the
@@ -71,7 +71,7 @@
 //! ```text
 //! # Comment lines start with #; empty lines are ignored.
 //! format 1
-//! wlcs 1.8.1
+//! wlcs main-1f686393
 //! fail XdgToplevelStableTest.wm_capabilities_are_sent
 //! flaky XdgShellStableSubsurfaces/SubsurfaceTest.place_above_simple/0 # varied: pass 4, fail 1
 //! pass SelfTest.when_creating_second_client_nothing_bad_happens

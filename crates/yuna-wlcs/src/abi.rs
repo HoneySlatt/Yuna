@@ -1,6 +1,6 @@
-//! WLCS's integration ABI, version 1.8.1, declared from what the ABI is: the structs WLCS reads
-//! and calls through, field for field in C's order, and the two calls of libwayland-client's the
-//! shim makes. No text of WLCS's headers is copied (GPL-3.0-only, ADR-0149); `tests/abi.rs`
+//! WLCS's integration ABI, as its pinned `main` has it (ADR-0229), declared from what the ABI
+//! is: the structs WLCS reads and calls through, field for field in C's order, and the two calls
+//! of libwayland-client's the shim makes. No text of WLCS's headers is copied (GPL-3.0-only, ADR-0149); `tests/abi.rs`
 //! compiles a C program against those headers and checks every size, alignment and offset here.
 //!
 //! Every function pointer is an `Option`: C may leave any of them null, and `Option` of a
@@ -52,9 +52,9 @@ pub struct WlEventLoop {
 /// The version of [`WlcsServerIntegration`] the shim provides.
 pub const SERVER_INTEGRATION_VERSION: u32 = 1;
 
-/// The version of [`WlcsDisplayServer`] the shim provides: 3, the newest WLCS 1.8.1 reads, with
-/// `get_descriptor` (2) and `start_on_this_thread` (3), left null.
-pub const DISPLAY_SERVER_VERSION: u32 = 3;
+/// The version of [`WlcsDisplayServer`] the shim provides: 4, the newest the pinned WLCS reads,
+/// with `get_descriptor` (2), `start_on_this_thread` (3), left null, and `create_keyboard` (4).
+pub const DISPLAY_SERVER_VERSION: u32 = 4;
 
 /// The version of [`WlcsIntegrationDescriptor`] the shim provides.
 pub const INTEGRATION_DESCRIPTOR_VERSION: u32 = 1;
@@ -64,6 +64,9 @@ pub const POINTER_VERSION: u32 = 1;
 
 /// The version of [`WlcsTouch`] the shim provides; WLCS asks for this one exactly.
 pub const TOUCH_VERSION: u32 = 1;
+
+/// The version of [`WlcsKeyboard`] the shim provides; WLCS asks for this one exactly.
+pub const KEYBOARD_VERSION: u32 = 1;
 
 /// What the module exports under the name `wlcs_server_integration`: how WLCS makes and frees a
 /// server.
@@ -115,6 +118,9 @@ pub struct WlcsDisplayServer {
     /// Runs the loop on WLCS's thread, in WLCS's event loop: not provided.
     pub start_on_this_thread:
         Option<unsafe extern "C" fn(server: *mut WlcsDisplayServer, event_loop: *mut WlEventLoop)>,
+    /// A new keyboard device.
+    pub create_keyboard:
+        Option<unsafe extern "C" fn(server: *mut WlcsDisplayServer) -> *mut WlcsKeyboard>,
 }
 
 /// What a server supports: the globals it offers, each at its newest version.
@@ -169,6 +175,19 @@ pub struct WlcsTouch {
     pub touch_up: Option<unsafe extern "C" fn(touch: *mut WlcsTouch)>,
     /// Frees the device.
     pub destroy: Option<unsafe extern "C" fn(touch: *mut WlcsTouch)>,
+}
+
+/// A keyboard device.
+#[repr(C)]
+pub struct WlcsKeyboard {
+    /// [`KEYBOARD_VERSION`].
+    pub version: u32,
+    /// Presses the key of `code`, a Linux input code.
+    pub key_down: Option<unsafe extern "C" fn(keyboard: *mut WlcsKeyboard, code: c_int)>,
+    /// Releases the key of `code`, a Linux input code.
+    pub key_up: Option<unsafe extern "C" fn(keyboard: *mut WlcsKeyboard, code: c_int)>,
+    /// Frees the device.
+    pub destroy: Option<unsafe extern "C" fn(keyboard: *mut WlcsKeyboard)>,
 }
 
 // SAFETY: these declarations match libwayland-client's own (`wayland-client-core.h`):

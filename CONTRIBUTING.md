@@ -562,8 +562,10 @@ so. A timed case on the GPU is then void; on a machine you know to be free of ga
 
 WLCS, the Wayland conformance suite, runs its tests against Yuna through `crates/yuna-wlcs`
 ([ADR-0149](docs/adr/0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md),
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#wlcs)). The development shell gives its runner,
-`$YUNA_WLCS_RUNNER`. `yuna-bench wlcs` runs it and judges each test against
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#wlcs)). The development shell builds it from a pinned
+commit, with a patch of Yuna's
+([ADR-0229](docs/adr/0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md)),
+which takes a minute or two the first time, and gives its runner, `$YUNA_WLCS_RUNNER`. `yuna-bench wlcs` runs it and judges each test against
 [`crates/yuna-wlcs/expected.txt`](crates/yuna-wlcs/expected.txt):
 
 ```sh
@@ -581,8 +583,8 @@ nix develop -c sh -c 'env -u WAYLAND_DISPLAY LP_NUM_THREADS=0 "$YUNA_WLCS_RUNNER
 ```
 
 **Recording the expected outcomes again.** Do it when a change turns a test from failing to
-passing, when a protocol is added to or removed from what an agent's seat offers, or when WLCS
-moves with `flake.lock`. Record on GitHub's runner and on the desktop, then merge:
+passing, when a protocol is added to or removed from what an agent's seat offers, or when WLCS's
+commit or patch changes in `flake.nix`. Record on GitHub's runner and on the desktop, then merge:
 
 ```sh
 gh workflow run wlcs-record.yml --ref <branch> -f runs=20       # on GitHub's runner

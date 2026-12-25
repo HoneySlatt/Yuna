@@ -3,7 +3,7 @@
 //! alignment, each field's offset and size, and each version WLCS defines, which must be Rust's.
 //! Both lists come from one table, [`layouts`], so that neither can leave a field out.
 //!
-//! WLCS's `pointer.h` and `touch.h` take `wl_fixed_t` from libwayland-client's
+//! WLCS's `pointer.h`, `touch.h` and `keyboard.h` take `wl_fixed_t` or their includes from libwayland-client's
 //! `wayland-client-core.h`, whose headers the shell does not hold: the test gives the program a
 //! header of its own that declares it as libwayland does, `int32_t` (`wayland-util.h`).
 
@@ -14,9 +14,9 @@ use std::process::Command;
 use std::ptr;
 
 use yuna_wlcs::abi::{
-    DISPLAY_SERVER_VERSION, INTEGRATION_DESCRIPTOR_VERSION, POINTER_VERSION,
+    DISPLAY_SERVER_VERSION, INTEGRATION_DESCRIPTOR_VERSION, KEYBOARD_VERSION, POINTER_VERSION,
     SERVER_INTEGRATION_VERSION, TOUCH_VERSION, WlcsDisplayServer, WlcsExtensionDescriptor,
-    WlcsIntegrationDescriptor, WlcsPointer, WlcsServerIntegration, WlcsTouch,
+    WlcsIntegrationDescriptor, WlcsKeyboard, WlcsPointer, WlcsServerIntegration, WlcsTouch,
 };
 
 /// What the C program prints, and Rust's own: one line each.
@@ -85,8 +85,9 @@ fn layouts() -> Layouts {
         create_touch: None,
         get_descriptor: None,
         start_on_this_thread: None,
+        create_keyboard: None,
     }; version, start, stop, create_client_socket, position_window_absolute, create_pointer,
-        create_touch, get_descriptor, start_on_this_thread);
+        create_touch, get_descriptor, start_on_this_thread, create_keyboard);
     layout!(layouts, WlcsIntegrationDescriptor = WlcsIntegrationDescriptor {
         version: 0,
         num_extensions: 0,
@@ -111,6 +112,12 @@ fn layouts() -> Layouts {
         touch_up: None,
         destroy: None,
     }; version, touch_down, touch_move, touch_up, destroy);
+    layout!(layouts, WlcsKeyboard = WlcsKeyboard {
+        version: 0,
+        key_down: None,
+        key_up: None,
+        destroy: None,
+    }; version, key_down, key_up, destroy);
     version!(
         layouts,
         WLCS_SERVER_INTEGRATION_VERSION,
@@ -124,6 +131,7 @@ fn layouts() -> Layouts {
     );
     version!(layouts, WLCS_POINTER_VERSION, POINTER_VERSION);
     version!(layouts, WLCS_TOUCH_VERSION, TOUCH_VERSION);
+    version!(layouts, WLCS_KEYBOARD_VERSION, KEYBOARD_VERSION);
     layouts
 }
 
@@ -189,6 +197,7 @@ fn the_declarations_are_wlcs_headers_layout() {
          #include <stdio.h>\n\
          #include <wlcs/display_server.h>\n\
          #include <wlcs/pointer.h>\n\
+         #include <wlcs/keyboard.h>\n\
          #include <wlcs/touch.h>\n\
          \n\
          int main(void)\n\
