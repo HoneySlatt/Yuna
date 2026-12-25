@@ -1,6 +1,6 @@
 # 0134. Blending: gamma 2.2 everywhere, its precision set by the content
 
-- Status: Accepted; supersedes in part [0128](0128-hdr-virtual-outputs-and-when-colour-is-chosen.md) (what Yuna draws, and when its pipeline is chosen)
+- Status: Superseded by [0213](0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md); supersedes in part [0128](0128-hdr-virtual-outputs-and-when-colour-is-chosen.md) (what Yuna draws, and when its pipeline is chosen)
 - Date: 2026-11-19
 
 ## Context

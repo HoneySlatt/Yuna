@@ -23,9 +23,13 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   `--gpu=NODE` names another (ADR-0201).
 - **M2.7c**, **M2.8a**, **M2.8a2**, **M2.8b** and **M2.8c** done on 2026-12-24 (ADR-0202 to
   ADR-0208). Waiting for the owner: M2.8b's frame timed on the laptop
-  ([owner runs](owner-runs.md)); how colours blend, windows drawn
-  smaller with them ([#27](https://github.com/HoneySlatt/Yuna/issues/27)).
-  Next: **M2.8d**.
+  ([owner runs](owner-runs.md)). Next: **M2.8d**.
+- **A design session on Yuna's uses** runs from 2026-12-25, building nothing: its facts are in the
+  [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories
+  (ADR-0212); colour
+  ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md));
+  games before the image. To put to the owner: OLED care against fidelity, X11 windows that place
+  themselves, captures, VR, accessibility, remote desktop.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -74,20 +78,14 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   `yuna-types`; `yuna-colour`; `yuna-scene`; held captures at 1.25 and 1.5; the latch counted in
   CI ([ADR-0193](adr/0193-the-scene-as-built-a-groups-box-clips-ordered-groups-draw-by-place-lists-name-their-scene.md),
   [ADR-0194](adr/0194-the-latchs-counts-the-whole-case-in-instructions-the-latch-alone-in-allocations.md)).
-  *Done when* each is a test, a property test against a reference rasteriser passes, and the latch
-  is counted at 15, 150 and 1,500 drawn windows and 10,000 on one strip, a warm latch allocating
-  nothing.
 - **M2.7b Captures, the lock and cursors.** Done: the lock, captures' filters, a capture's copy
   of its output, views rooted at a window and reconfigured in place, cursors and drag icons
   marked ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md));
-  split from M2.7c, snapshots' bounds set first
+  snapshots' bounds set first
   ([ADR-0198](adr/0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md)).
-  *Done when* each of these requirements of ADR-0133 is a test.
 - **M2.7c Snapshots and live previews.** Done: a snapshot node, its buffers' bytes from the core,
   its bounds; a node drawing a live subtree again; the latch's records keyed by what each entry
   draws ([ADR-0202](adr/0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md)).
-  *Done when* each bound and each release is a test, a snapshot at its window's
-  place draws it exactly at 1, 1.25 and 1.5, and the latch's counts are no worse.
 - **M2.8a The scene fed.** Done: `ash` and glslang chosen
   ([ADR-0203](adr/0203-the-vulkan-binding-ash.md),
   [ADR-0204](adr/0204-the-shaders-in-glsl-compiled-by-glslang.md)); in the tests, each frame feeds
@@ -116,6 +114,11 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)).
   *Done when* M2.8a2's runs under load are made again on lavapipe, drawing off the loop weighed on
   their figures.
+- **M2.8f What colour asks of the core**
+  ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md)):
+  a group faded or rounded marked in the render list and drawn as one picture; the blend target's
+  curve and the luminance of 1.0; the code's references to ADR-0134 moved. *Done when* a half-opaque window over its subsurface shows
+  nothing it hides.
 - **M2.9 Vulkan the default.** GLES, EGL and their globals removed. *Done when* the processor
   tier meets its budget, Yuna's own code allocates nothing a frame, and the start budget holds.
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and

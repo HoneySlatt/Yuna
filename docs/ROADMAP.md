@@ -22,11 +22,15 @@ Its uses, and the owner's programs that stand for them ([ADR-0061](adr/0061-yuna
 |---|---|---|
 | Development by hand | Zed, VS Code, Neovim, browsers, Podman, QEMU | XWayland, virtual machines' keyboard grab, a test output in a window |
 | Development by agents | Pluto, Claude Code, the owner's projects | a headless Yuna each, MCP, traces, logs, accessibility tree, situations on demand |
-| Office and the web | LibreOffice, Brave, Firefox, Element, Signal | portals, sharing, picture in picture, windows back in place after a reboot |
+| Office, the web and trading | LibreOffice, Brave, Firefox, Element, Signal | portals, sharing, picture in picture, windows back in place after a reboot |
 | Games | Steam, Heroic, emulators | VRR without flicker, tearing, scanout, pointer lock, gamescope nested |
-| Films and series | mpv, Jellyfin, browsers | exact cadence, HDR per display |
+| Films and series | mpv, Jellyfin, browsers | exact cadence, HDR per display, tones mapped once |
 | Capture and streaming | OBS, Discord | captures that cost a game no frame, HDR or SDR, windows never captured |
-| Creation | Kdenlive, Resolve, GIMP, Krita, Inkscape, Blender, Wine plugins, Magnolia, Unreal, SlimeEngine | colour measured, Wine and plugin windows placed, pointer warp |
+| Creation, 3D included | Kdenlive, Resolve, GIMP, Krita, Inkscape, Blender, Wine plugins, Magnolia, Unreal, SlimeEngine | colour measured, Wine and plugin windows placed, pointer warp |
+
+Every use gets the best quality and fidelity its screen can give, OLED or not, at the least cost in
+processor, GPU and memory: none is traded for another in silence. The owner's screens are an OLED
+and an IPS.
 
 It is made for its owner first, a heavy gamer and a cinephile. It is public, under
 GPL-3.0-or-later ([ADR-0114](adr/0114-gpl-3-0-or-later-public-the-logo-apart.md), [ADR-0036](adr/0036-yuna-is-public.md)).
@@ -71,6 +75,9 @@ On each criterion, the best rival measured is the bar, and Yuna beats it
   ([measurements](measurements.md)); its storage is still to be read.
 - **Steam Deck**, its desktop mode.
 - **CI**: the headless mode on a CPU renderer.
+- **Any maker**: AMD, Intel and NVIDIA GPUs
+  ([ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md)), AMD
+  and Intel processors: nothing is written for one processor's maker alone.
 
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md))
 
@@ -95,7 +102,7 @@ until it is met.
 | HDR | the output's luminance and colours as the colour description says, against KWin on the same content | captures of the output buffer in CI; the owner's monitor by eye and by sensor |
 | The laptop | every feature, effects lighter, no missed frame at its refresh rate | the same measures on the laptop |
 | A capture | no frame of a game lost and its direct scanout kept while captured, the capture lowering its own rate rather than cost one; the capture's GPU time | presentation feedback with and without a capture running |
-| Colour accuracy | set from KWin's at Stage 5 | captures of the output buffer against the colours asked; the owner's monitor by probe |
+| Colour accuracy | set from KWin's at Stage 5 | captures of the output buffer against the colours asked; the owner's monitors by eye, by probe once the owner has one |
 | A tablet | set from KWin's, once a tablet is at hand | input to present of the pen; pressure and tilt passed on |
 | `yuna mcp` | its seat's first frame within 100 ms of its start on the GPU, 150 ms on llvmpipe, its `seat create` answered within 100 ms; at rest, one seat at 1080p and no program, its own memory at most 102.5 MiB on the GPU and 125 MiB on llvmpipe, of which anonymous at most 25 and 45 MiB, its GPU's 30 MiB; at the default 4K output, anonymous at most 25 and 70 MiB, its GPU's 55 MiB; ten together grow nothing in 5 minutes ([ADR-0100](adr/0100-the-budgets-of-yuna-mcp-at-their-conditions.md)) | `examples/instances.rs`: the log's times; `Pss_Anon` + `Pss_File` with no other process on its Mesa, `Pss_Anon`; the kernel's DRM resident memory |
 | An agent's output | full rate while its programs draw, nothing at rest; no input of an agent reaching the owner's seat | presentation feedback; a test that tries |
@@ -179,7 +186,7 @@ audit.
 | The rivals measured | One bench outside the compositor: costs headless by agents, frames, latency and watts in the owner's tours on real displays ([ADR-0075](adr/0075-the-rivals-measured-headless-now-on-a-real-display-at-stage-2s-exit.md)); budgets against the peers in features, a comparison the same day and its figure ([ADR-0072](adr/0072-budgets-set-against-the-peers-the-same-day.md)); the Vulkan prototype on what no rival measures ([ADR-0106](adr/0106-vulkan-alone-and-uwui-hosted-for-what-yuna-draws.md)) |
 | Stage 2's core | A queue of pending commits, one owner of the state, crates with checked dependencies, a table of tasks, output changes tested whole, one path for pause and loss, the lock kept through a restart, one input chain, a frame's identity, every public contract versioned, client identity from the connection ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)) |
 | Scene | Retained in a pure crate, changed by batches; each view finds its damage at each latch by comparing render lists; the lock a state of the scene ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)) |
-| Blending | Gamma 2.2 everywhere; SDR in 10 or 8 bits straight into the output's buffer, HDR in 16-bit floats with a final pass; the shader's final pass the reference ([ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)) |
+| Colour | Surfaces joined and windows resized on gamma 2.2 values, as applications author them; conversions, mapping, blur and pictures drawn smaller in linear light; FP16 for HDR and wide colours, else 10 or 8 bits; the panel once, at the end ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md)) |
 | The Vulkan renderer's tools | `ash` ([ADR-0203](adr/0203-the-vulkan-binding-ash.md)); shaders in GLSL, compiled by glslang ([ADR-0204](adr/0204-the-shaders-in-glsl-compiled-by-glslang.md)) |
 | Priority against a game | Agents at normal priority; no privilege by default; on AMD the DRM master's override, turned on at 2b on a measure; the KMS thread at a high nice ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)) |
 | A client that stops reading | 1 MiB of buffer; its pointer motion merged while congested; never ended by motion ([ADR-0136](adr/0136-a-client-that-stops-reading-1-mib-and-its-motion-merged.md)) |
@@ -196,7 +203,7 @@ audit.
 | The session's Yuna's priority turned on or not | Stage 2b, on its measure ([ADR-0135](adr/0135-priority-against-a-game-amds-master-override-turned-on-at-2b-on-a-measure.md)) |
 | The boundary's contract over the surfaces | Stage 2a's boundary milestone ([ADR-0139](adr/0139-stage-2-in-three-gated-parts-2as-path-revised.md)) |
 | `yuna mcp` as a front for one Yuna per seat | Stage 2a's seats and input milestone ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)) |
-| The blend primaries in SDR on a wide-gamut profile | Stage 5 ([ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md)) |
+| The curves of tone and gamut mapping; the owner's monitor's SDR mode taken as the reference | Stage 5 ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md)) |
 | Public release | the owner's go |
 
 ## 5. Stages
@@ -255,7 +262,7 @@ closed by a review at its gate
   ([ADR-0133](adr/0133-yunas-scene-retained-its-damage-found-at-each-latch.md)), each a pure crate
   tested alone; the Vulkan renderer behind a switch, hosting uwui
   ([ADR-0106](adr/0106-vulkan-alone-and-uwui-hosted-for-what-yuna-draws.md),
-  [ADR-0134](adr/0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md));
+  [ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md));
   seats and input, xdg-shell and popups, selections and text, the other protocols; the store wired
   behind a switch, then the default; in crates with checked dependencies, meeting the core's
   requirements from its first commit ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)).
