@@ -82,6 +82,25 @@ fn the_clipboard_follows_the_focus_from_one_client_to_another() {
     settle_and_rest(&mut compositor);
 }
 
+/// A client that lost the focus still reads the offer it was made, from the source it was made
+/// for: a program that pastes while its window loses the focus pastes what it showed.
+#[test]
+fn an_offer_is_still_read_once_its_client_lost_the_focus() {
+    let mut compositor = manual_compositor();
+    let mut a = SelectionClient::connect(&mut compositor);
+    let mut b = SelectionClient::connect(&mut compositor);
+    let start = compositor.now();
+    open_with_focus(&mut compositor, &mut a, RED, boundary(start, 1));
+    let source = a.set_clipboard(&[TEXT], a.enter_serial());
+    a.roundtrip(&mut compositor);
+    open_with_focus(&mut compositor, &mut b, BLUE, boundary(start, 2));
+
+    let pipe = a.receive(0, TEXT);
+    a.roundtrip(&mut compositor);
+    a.answer(source, b"Yuna");
+    assert_eq!(pipe.read_all(), b"Yuna");
+}
+
 /// Story 2: story 1 with the primary selection.
 #[test]
 fn the_primary_selection_follows_the_focus_from_one_client_to_another() {

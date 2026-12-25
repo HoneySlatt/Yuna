@@ -2,7 +2,7 @@
 //! side, in plain Rust: no Smithay, wayland-server or x11rb type, so that each rule is tested
 //! alone, as the layout's are. `drags.rs` feeds a seat's [`SeatDrags`] what happens, the
 //! pointer's picks and release, the X11 manager's events and the Wayland side's answers, and
-//! carries out the [`Effect`]s it returns: Smithay's data device on a Wayland target, commands for
+//! carries out the [`Effect`]s it returns: a Wayland target's offer (`selection/drag.rs`), commands for
 //! the seat's X11 manager, events to a Wayland source. `xdnd.rs` speaks XDND on X11's side, on the
 //! manager's thread, and answers the X11 peer at once from what Yuna last told it.
 //!

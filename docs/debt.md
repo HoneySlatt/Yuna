@@ -222,9 +222,9 @@ read again.
 - A pointer is moved onto what is under it after each arrangement, not when a surface changes
   its input region or a popup opens under it between arrangements. Taken up with Yuna's own seats
   and input at Stage 2a, M2.12e (the seat wired).
-- Smithay `8fd9fe0` departs from `wl_data_device` twice: an offer stays readable after its client
-  loses the focus, and a device created after its client got the focus is told the selection
-  only at the next change. Both are Smithay's; neither leaks across seats.
+- An offer of a selection stays readable after its client loses the focus, where
+  `wl_data_device` ends it. Kept: a program that pastes while its window loses the focus pastes
+  what it showed, and it reads only what it was offered (`selection/protocol.rs`).
 - The bound on a failing renderer's log is tested on `FailedDrawings` alone: no test makes a
   drawing fail (`frames.rs`, `State::draw`), which needs a renderer a test can break. Stage 2a,
   M2.10 (captures and the GPU's loss), loses the GPU on demand
@@ -954,12 +954,9 @@ Yuna's code were not traced.
   answer to the release that ends a Wayland drop on an X11 window names no window, being made
   before the round's end. Paid at Stage 2a: the focus at M2.12e (the seat wired), with Yuna's own
   grabs, MCP's answer at M2.12f (the seat's rest).
-- An X11 source that changes its proposed action mid-drag, a modifier key pressed, has the new
-  actions offered to its Wayland target, but Smithay chooses the drag's action again only when
-  the target sets its own actions again. An X11 source's `XdndDrop` that reaches the manager
-  after Yuna gave the drag up, 5 s after the release, gets no `XdndFinished`: the source waits
-  for its own time limit. The missing `XdndFinished` is paid at Stage 2a, M2.12f (the seat's
-  rest), with Yuna's own drags.
+- An X11 source's `XdndDrop` that reaches the manager after Yuna gave the drag up, 5 s after the
+  release, gets no `XdndFinished`: the source waits for its own time limit. Paid at Stage 2a,
+  M2.12f (the seat's rest), with Yuna's own drags.
 - A Wayland drag released over an X11 window relies on the order in which Smithay's drag grab
   ends its source and then calls its handler; a story holds it.
 - Between X11 and Wayland, the targets `MULTIPLE`, `SAVE_TARGETS` and `DELETE` are refused: an

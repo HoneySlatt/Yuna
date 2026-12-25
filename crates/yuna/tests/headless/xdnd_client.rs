@@ -553,6 +553,9 @@ pub(crate) enum SourceOrder {
     Hold,
     /// Read the events again, those that waited first.
     Go,
+    /// Ask this action in each `XdndPosition` from now on, as a source whose user pressed a
+    /// modifier key.
+    Ask(Atom),
 }
 
 /// A window of `client`'s program that it never maps, 3 × 3 at the root's corner, which
@@ -800,6 +803,10 @@ impl Role<SourceOrder> for Source {
                     side.send(target.deliver_to, target.window, leave)?;
                 }
                 self.let_go(side, x11rb::CURRENT_TIME)
+            }
+            SourceOrder::Ask(action) => {
+                self.spec.action = action;
+                Ok(())
             }
             SourceOrder::Hold => {
                 self.held = true;

@@ -167,6 +167,8 @@ struct OfferState {
     /// Whether a type offered was accepted last. True until the target answers, for a client that
     /// never does.
     accepted: bool,
+    /// The actions the target last said it takes, and the one it prefers.
+    taken: (DndAction, DndAction),
     /// The action chosen, one alone, or none.
     action: DndAction,
     /// How many of its `wl_data_offer`s are not destroyed.
@@ -205,6 +207,19 @@ impl Answers {
     /// Whether what the target answers still counts: the drag is over it, or dropped there.
     fn counts(&self) -> bool {
         matches!(self.lock().stage, Stage::Over | Stage::Dropped)
+    }
+
+    /// Chooses the drag's action again, once either side changed what it offers or takes, and
+    /// tells the source if it changed: the new one then.
+    fn choose_again(&self) -> Option<DndAction> {
+        let chosen = {
+            let mut state = self.lock();
+            let (actions, preferred) = state.taken;
+            let chosen = choose_action(self.source.actions() & actions, preferred);
+            (std::mem::replace(&mut state.action, chosen) != chosen).then_some(chosen)
+        }?;
+        self.source.action_chosen(chosen);
+        Some(chosen)
     }
 
     /// The target finished, or never will: true when the source is to be told.
@@ -282,6 +297,7 @@ impl State {
             state: Mutex::new(OfferState {
                 stage: Stage::Over,
                 accepted: true,
+                taken: (DndAction::empty(), DndAction::empty()),
                 action: DndAction::empty(),
                 objects: 0,
             }),
@@ -316,7 +332,7 @@ impl State {
     }
 
     /// The drag moves over `target`, entered with `offer`, to `point` in it. Its source's
-    /// actions, if they changed, are told first.
+    /// actions, if they changed, are told first, and the action chosen among them.
     pub(crate) fn drag_moves(
         &self,
         seat: SeatId,
@@ -329,8 +345,12 @@ impl State {
             let actions = offer.answers.source.actions();
             if actions != offer.told_actions {
                 offer.told_actions = actions;
+                let chosen = offer.answers.choose_again();
                 for offer in &offer.offers {
                     tell_source_actions(offer, actions);
+                    if let Some(chosen) = chosen {
+                        tell_action(offer, chosen);
+                    }
                 }
             }
         }
@@ -366,6 +386,13 @@ fn tell_source_actions(offer: &WlDataOffer, actions: DndAction) {
     }
 }
 
+/// Tells `offer`'s client the action chosen, from version 3.
+fn tell_action(offer: &WlDataOffer, chosen: DndAction) {
+    if offer.version() >= wl_data_offer::EVT_ACTION_SINCE {
+        offer.action(chosen);
+    }
+}
+
 impl TargetOffer {
     /// The target's `actions` and the one it prefers: the drag's action is chosen again, and
     /// both sides told if it changed. False when `preferred` names several: a protocol error.
@@ -373,17 +400,9 @@ impl TargetOffer {
         if !is_one_action(preferred) {
             return false;
         }
-        let source = &self.answers.source;
-        let chosen = choose_action(source.actions() & actions, preferred);
-        let changed = {
-            let mut state = self.answers.lock();
-            std::mem::replace(&mut state.action, chosen) != chosen
-        };
-        if changed {
-            if offer.version() >= wl_data_offer::EVT_ACTION_SINCE {
-                offer.action(chosen);
-            }
-            source.action_chosen(chosen);
+        self.answers.lock().taken = (actions, preferred);
+        if let Some(chosen) = self.answers.choose_again() {
+            tell_action(offer, chosen);
         }
         true
     }

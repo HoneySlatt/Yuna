@@ -949,6 +949,47 @@ fn a_wayland_window_reads_an_x11_drag_before_the_drop() {
     );
 }
 
+/// An X11 program asks a copy of a Wayland window that would rather move, then a move, a modifier
+/// key pressed: the window, which answers nothing more, is told the action is now a move, and the
+/// drop ends as one.
+#[test]
+fn an_x11_source_that_asks_another_action_mid_drag_has_it_chosen() {
+    let text = b"copied, no, moved".to_vec();
+    let offers = text.clone();
+    let (mut drag, source, from, onto) = x11_source_and_wayland_window("dnd-x-asks", |atoms| {
+        SourceSpec::offering(vec![(atoms.UTF8_STRING, offers)], atoms.XdndActionCopy)
+    });
+    let since = drag.wl.state.drags.len();
+    press_on_source(&mut drag, &source, from);
+    move_into(&mut drag, onto);
+    let (offer, serial) = wayland_entered(&mut drag, since);
+    drag.wl.accept(offer, serial, Some(TEXT));
+    let taken = DndAction::Copy | DndAction::Move;
+    drag.wl.set_actions(offer, taken, DndAction::Move);
+    drag.wl.client.send();
+    move_until_accepted(&mut drag, &source, onto);
+    let chosen = |drag: &DragSeat| drag.wl.state.offers[offer].action;
+    assert_eq!(chosen(&drag), Some(DndAction::Copy.bits()));
+
+    source.order(SourceOrder::Ask(source.atoms.XdndActionMove));
+    let mut turn = 0;
+    drag.until("the action chosen is a move", |drag| {
+        turn += 1;
+        let spot = drag.point_in(onto, (0.5 + 0.01 * f64::from(turn % 2), 0.5));
+        drag.move_to(spot);
+        (chosen(drag) == Some(DndAction::Move.bits())).then_some(())
+    });
+    drag.release();
+    wayland_dropped(&mut drag, since);
+    assert_eq!(wayland_reads(&mut drag, offer, TEXT), text);
+    drag.wl.finish(offer);
+    drag.wl.client.send();
+    assert_eq!(
+        x11_finished(&mut drag, &source),
+        (true, source.atoms.XdndActionMove)
+    );
+}
+
 /// An X11 program asks a move, and the Wayland window takes it as a move: the program is asked
 /// to `DELETE` the data after the read and before `XdndFinished`, which tells a move.
 #[test]
