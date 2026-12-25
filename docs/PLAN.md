@@ -23,7 +23,8 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   `--gpu=NODE` names another (ADR-0201).
 - **M2.7c**, **M2.8a**, **M2.8a2**, **M2.8b** and **M2.8c** done on 2026-12-24 (ADR-0202 to
   ADR-0208). Waiting for the owner: M2.8b's frame timed on the laptop
-  ([owner runs](owner-runs.md)); the look of windows drawn smaller through Vulkan (ADR-0208).
+  ([owner runs](owner-runs.md)); how colours blend, windows drawn
+  smaller with them ([#27](https://github.com/HoneySlatt/Yuna/issues/27)).
   Next: **M2.8d**.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
@@ -120,10 +121,11 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and
   damage; the GPU lost on demand; amdgpu's hang of another device, an owner's run. *Done when* a
   capturing agent loses no frame against Stage 1's 6 % and a capture fails retryably on a loss.
-- **M2.11 uwui hosted, against a stub.** Yuna's side of ADR-0106. Starts once the owner has validated
-  the contract, uwui's Y0 ([uwui#3](https://github.com/HoneySlatt/uwui/issues/3)), whose conformance
-  test the stub runs; if it comes up first, tell the owner. *Done when* a stub client's
-  images, semaphores, timeout, panic, hang and GPU budget are tested.
+- **M2.11 uwui hosted.** By the contract the owner validated on 2026-12-25
+  ([SlimeEngine's ADR-0359](https://github.com/HoneySlatt/SlimeEngine/blob/main/docs/adr/0359-the-contract-between-uwui-and-yuna-the-gpu-lent-the-images-and-the-failures.md)).
+  Its crate, stand-ins and cases come first, in uwui's repository (its Y1); then Yuna's side, here,
+  with an ADR for what changes in ADR-0080, 0106 and 0135. *Done when* Yuna's side passes the
+  contract's cases, alone and with uwui's.
 - **M2.12 Seats and input.** One seat per Yuna, `seat create` starting a sibling Yuna, its front's
   ADR put to the owner first
   ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)); one input chain;
