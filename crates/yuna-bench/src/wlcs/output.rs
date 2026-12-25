@@ -1,6 +1,6 @@
 //! The output of one WLCS process running tests, read line by line as it comes ([`Parser`]):
 //! gtest's pretty printer, wrapped by WLCS's listener of skipped tests
-//! (`src/xfail_supporting_test_listener.cpp` in WLCS 1.8.1), with the integration module's own
+//! (`src/xfail_supporting_test_listener.cpp` in WLCS), with the integration module's own
 //! lines, from its standard error, on the same pipe.
 //!
 //! The lines it reads, each test's between its `[ RUN      ] <name>` and its end:
@@ -13,8 +13,10 @@
 //!   message holds `Timeout waiting for condition`, WLCS's own wait given up after 10 s, is a
 //!   timeout too.
 //! - `[          ] <reason>` lines, then `[     SKIP ] <name> (<n>ms)`: WLCS skipped it, such as
-//!   a test of an extension the compositor does not offer. WLCS 1.8.1 never skips through
-//!   gtest's own `GTEST_SKIP`, whose end line is not read.
+//!   a test of an extension the compositor does not offer.
+//! - `<file>:<line>: Skipped`, the reason on the lines after it, then
+//!   `[  SKIPPED ] <name> (<n> ms)`: the test skipped itself with gtest's own `GTEST_SKIP`, as
+//!   those of WLCS's main branch may.
 //! - After the last test, WLCS's summary, `[==========] <n> tests from <m> test cases run. …`,
 //!   then the lists of the skipped and the failed. A test that failed before it was skipped ends
 //!   on `[     SKIP ]`, yet the listener counts it failed and lists it under `[  FAILED  ]`: it
@@ -45,6 +47,9 @@ const OK: &str = "[       OK ] ";
 const FAILED: &str = "[  FAILED  ] ";
 const WLCS_SKIP: &str = "[     SKIP ] ";
 const SKIP_REASON: &str = "[          ] ";
+const GTEST_SKIP: &str = "[  SKIPPED ] ";
+/// How the line before the reason of a `GTEST_SKIP` ends.
+const GTEST_SKIP_REASON_NEXT: &str = ": Skipped";
 const SUMMARY: &str = "[==========] ";
 
 /// What one run of one test gave.
@@ -191,6 +196,8 @@ struct Running {
     /// What followed the module's first unsupported marker in it.
     unsupported: Option<String>,
     timed_out: bool,
+    /// Whether it skipped itself with `GTEST_SKIP`: the lines up to its end are its reason.
+    gtest_skipped: bool,
     skip_reasons: Vec<String>,
 }
 
@@ -293,6 +300,7 @@ impl Parser {
                 error: None,
                 unsupported: None,
                 timed_out: false,
+                gtest_skipped: false,
                 skip_reasons: Vec::new(),
             });
             return cut;
@@ -328,6 +336,7 @@ impl Parser {
             (OK, Seen::Pass),
             (FAILED, Seen::Fail),
             (WLCS_SKIP, Seen::Skip),
+            (GTEST_SKIP, Seen::Skip),
         ]
         .into_iter()
         .find_map(|(tag, seen)| Some((line.strip_prefix(tag)?, seen)));
@@ -336,6 +345,12 @@ impl Parser {
             .map(|(_, seen)| seen);
         if ends.is_none() && line.contains(WLCS_TIMEOUT) {
             running.timed_out = true;
+        }
+        if ends.is_none() {
+            if running.gtest_skipped && !line.is_empty() {
+                running.skip_reasons.push(line.to_owned());
+            }
+            running.gtest_skipped |= line.ends_with(GTEST_SKIP_REASON_NEXT);
         }
         let seen = ends?;
         let ended = self.running.take()?.end_line(seen);
@@ -664,6 +679,25 @@ mod tests {
         let (outcomes, finish) = parse(text, ProcessEnd::Exited(0));
         assert_eq!(outcomes["A.a"].seen, Seen::Pass);
         assert_eq!(finish.stray_errors, ["the server did not start: no output"]);
+    }
+
+    #[test]
+    fn a_test_skipped_through_gtest_itself_is_skipped_with_its_reason() {
+        let text = "[ RUN      ] RegistryTest.registry_can_be_destroyed_with_wl_fixes\n\
+                    /build/source/tests/wl_registry.cpp:98: Skipped\n\
+                    Compositor does not support wl_fixes\n\n\
+                    [  SKIPPED ] RegistryTest.registry_can_be_destroyed_with_wl_fixes (51 ms)\n\
+                    [----------] 1 tests from RegistryTest (51 ms total)\n\n\
+                    [==========] 1 tests from 1 test cases run. (51ms total elapsed)\n\
+                    [  PASSED  ] 0 tests\n";
+        let (outcomes, finish) = parse(text, ProcessEnd::Exited(0));
+        assert!(finish.whole);
+        let skipped = &outcomes["RegistryTest.registry_can_be_destroyed_with_wl_fixes"];
+        assert_eq!(skipped.seen, Seen::Skip);
+        assert_eq!(
+            skipped.note.as_deref(),
+            Some("Compositor does not support wl_fixes")
+        );
     }
 
     #[test]

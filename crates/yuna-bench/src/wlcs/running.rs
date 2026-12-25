@@ -75,7 +75,7 @@ const LINES_QUEUED: usize = 1024;
 /// The bytes of a process's log kept.
 const LOG_KEPT: u64 = 16 * 1024 * 1024;
 
-/// The bytes of the list of tests read at most; WLCS 1.8.1's is 100 KB.
+/// The bytes of the list of tests read at most; WLCS's is about 100 KB.
 const LISTING_KEPT: usize = 16 * 1024 * 1024;
 
 /// The work folder's folder of Mesa's shader cache.
