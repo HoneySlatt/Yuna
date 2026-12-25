@@ -71,15 +71,16 @@ impl Drop for KeptAwake {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
     use super::KeptAwake;
     use crate::testing;
 
-    /// A program of `script`, in a folder of its own.
+    /// A program of `script`, in a folder of its own. A shell writes it: written here, the file would
+    /// be open in any child that another test starts meanwhile, and Linux runs no program that is
+    /// still open for writing.
     fn program(name: &str, script: &str) -> PathBuf {
         let path = testing::folder(name).join("keep_awake");
         // The test's own shell: the environment is cleared, `PATH` with it.
@@ -89,8 +90,17 @@ mod tests {
             .map(|folder| PathBuf::from(folder).join("sh"))
             .find(|path| path.exists())
             .expect("a shell");
-        fs::write(&path, format!("#!{}\n{script}\n", shell.display())).expect("a program");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("made executable");
+        let written = Command::new(&shell)
+            .args([
+                "-c",
+                r#"printf '#!%s\n%s\n' "$1" "$2" > "$0" && chmod 700 "$0""#,
+            ])
+            .arg(&path)
+            .arg(&shell)
+            .arg(script)
+            .status()
+            .expect("the shell runs");
+        assert!(written.success(), "a program");
         path
     }
 
