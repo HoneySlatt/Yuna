@@ -1020,6 +1020,7 @@ dependencies = [
  "drm-fourcc",
  "proptest",
  "rustc-hash",
+ "rustix",
  "yuna-bench",
  "yuna-colour",
  "yuna-scene",

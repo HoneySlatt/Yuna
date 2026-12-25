@@ -3,18 +3,21 @@
 
 #![expect(
     unsafe_code,
-    reason = "Vulkan's loader reads its driver and its layers from the environment alone, set once"
+    reason = "Vulkan's loader reads its driver and its layers from the environment alone, set once; \
+              and the kernel makes a dma-buf by a call rustix has no function for"
 )]
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use drm_fourcc::{DrmFormat, DrmFourcc, DrmModifier};
+use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+use rustix::ioctl::{Ioctl, IoctlOutput, Opcode, ioctl, opcode};
 use yuna_colour::description::NamedPrimaries;
 use yuna_colour::steps::{BlendFormat, BlendTarget, FinalSteps};
 use yuna_render::{
@@ -159,11 +162,10 @@ impl Buffer {
     }
 }
 
-/// A buffer in a file lavapipe reads where it lies, as it reads a dma-buf: rows of pixels one after
-/// the other, the linear modifier.
+/// A buffer the device reads where it lies: rows of pixels one after the other, the linear modifier.
 #[derive(Debug)]
 pub struct Shared {
-    pub file: File,
+    pub memory: SharedMemory,
     pub size: (u32, u32),
     pub format: DrmFourcc,
     pub offset: u32,
@@ -171,14 +173,16 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// `buffer`'s pixels, `offset` bytes into a file, `padding` bytes after each row.
+    /// `buffer`'s pixels, `offset` bytes into its memory, at least `padding` bytes after each row.
     pub fn of(buffer: &Buffer, offset: u32, padding: u32) -> Shared {
+        let stride = stride(buffer.width * 4 + padding);
+        let length = u64::from(offset) + u64::from(stride) * u64::from(buffer.height);
         let mut shared = Shared {
-            file: unnamed_file(),
+            memory: SharedMemory::of(length),
             size: (buffer.width, buffer.height),
             format: buffer.format,
             offset,
-            stride: buffer.width * 4 + padding,
+            stride,
         };
         shared.write(buffer);
         shared
@@ -195,26 +199,139 @@ impl Shared {
                 0xA5,
             );
         }
-        self.file
-            .seek(SeekFrom::Start(0))
-            .expect("the file's start");
-        self.file.write_all(&bytes).expect("the pixels written");
+        self.memory.write(&bytes);
     }
 
     pub fn dmabuf(&self) -> Dmabuf<'_> {
         Dmabuf {
-            device: DeviceId::Processor,
+            device: asked_gpu().map_or(DeviceId::Processor, |minor| DeviceId::Gpu {
+                major: DRM_MAJOR,
+                minor,
+            }),
             size: self.size,
             format: DrmFormat {
                 code: self.format,
                 modifier: DrmModifier::Linear,
             },
             planes: vec![DmabufPlane {
-                file: self.file.as_fd(),
+                file: self.memory.shared(),
                 offset: self.offset,
                 stride: self.stride,
             }],
         }
+    }
+}
+
+/// The device number every GPU's nodes share.
+const DRM_MAJOR: u32 = 226;
+
+/// `bytes`, or as many more as a GPU asks between the rows of a linear image.
+pub fn stride(bytes: u32) -> u32 {
+    match asked_gpu() {
+        Some(_) => bytes.next_multiple_of(256),
+        None => bytes,
+    }
+}
+
+/// Memory a client draws in and shares: a plain file for lavapipe, which reads any as a dma-buf; a
+/// dma-buf of the kernel's for a GPU, whose driver takes nothing else, in whole pages.
+#[derive(Debug)]
+pub struct SharedMemory {
+    file: File,
+    dmabuf: Option<OwnedFd>,
+}
+
+impl SharedMemory {
+    /// `length` bytes, or on a GPU the pages that hold them.
+    pub fn of(length: u64) -> SharedMemory {
+        const PAGE: u64 = 4096;
+        if asked_gpu().is_none() {
+            let file = unnamed_file();
+            file.set_len(length).expect("the file's length");
+            return SharedMemory { file, dmabuf: None };
+        }
+        let length = length.next_multiple_of(PAGE);
+        let file = memfd_create(
+            "yuna-render",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )
+        .expect("a memfd");
+        let file = File::from(file);
+        file.set_len(length).expect("the file's length");
+        // The kernel keeps its pages for the dma-buf: it asks that they never go.
+        fcntl_add_seals(&file, SealFlags::SHRINK).expect("a seal");
+        let maker = File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/udmabuf")
+            .expect("/dev/udmabuf, which makes dma-bufs, opens");
+        let ask = MakeDmabuf {
+            memfd: file.as_fd(),
+            flags: MakeDmabuf::CLOEXEC,
+            offset: 0,
+            length,
+        };
+        // SAFETY: `/dev/udmabuf` defines this call, which reads the structure and writes nothing.
+        let dmabuf = unsafe { ioctl(&maker, ask) }.expect("a dma-buf");
+        SharedMemory {
+            file,
+            dmabuf: Some(dmabuf),
+        }
+    }
+
+    /// Writes `bytes` at its start.
+    pub fn write(&mut self, bytes: &[u8]) {
+        self.file
+            .seek(SeekFrom::Start(0))
+            .expect("the file's start");
+        self.file.write_all(bytes).expect("the bytes written");
+    }
+
+    /// What its client gives of it.
+    pub fn shared(&self) -> BorrowedFd<'_> {
+        match &self.dmabuf {
+            Some(dmabuf) => dmabuf.as_fd(),
+            None => self.file.as_fd(),
+        }
+    }
+}
+
+/// `UDMABUF_CREATE` and its `struct udmabuf_create` (`linux/udmabuf.h`): makes a dma-buf of the
+/// pages of a memfd.
+#[repr(C)]
+struct MakeDmabuf<'a> {
+    memfd: BorrowedFd<'a>,
+    flags: u32,
+    offset: u64,
+    length: u64,
+}
+
+impl MakeDmabuf<'_> {
+    /// `UDMABUF_FLAGS_CLOEXEC`.
+    const CLOEXEC: u32 = 1;
+}
+
+// SAFETY: the structure is the kernel's own, a descriptor being its number; the call reads it, and
+// returns a descriptor made for its caller.
+unsafe impl Ioctl for MakeDmabuf<'_> {
+    type Output = OwnedFd;
+
+    const IS_MUTATING: bool = false;
+
+    fn opcode(&self) -> Opcode {
+        opcode::write::<MakeDmabuf<'_>>(b'u', 0x42)
+    }
+
+    fn as_ptr(&mut self) -> *mut std::ffi::c_void {
+        std::ptr::from_mut(self).cast()
+    }
+
+    unsafe fn output_from_ptr(
+        made: IoctlOutput,
+        _: *mut std::ffi::c_void,
+    ) -> rustix::io::Result<OwnedFd> {
+        // SAFETY: the call succeeded, and what it returns is a descriptor no one else owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(made) })
     }
 }
 
@@ -234,14 +351,15 @@ pub fn unnamed_file() -> File {
     file
 }
 
-/// Whether `renderer` imports [`Shared`] files: never on a GPU, to which a plain file is no
-/// dma-buf. lavapipe does where the user may open `/dev/udmabuf`; CI sees to it
+/// Whether `renderer` imports [`Shared`] buffers. A GPU asked always does, or the test fails.
+/// lavapipe does where the user may open `/dev/udmabuf`; CI sees to it
 /// (`.github/workflows/ci.yml`), so that these tests are never skipped there unseen.
 pub fn imports(renderer: &Renderer) -> bool {
-    if renderer.device() != DeviceId::Processor {
-        return false;
-    }
     let imports = !renderer.dmabuf_formats().is_empty();
+    if renderer.device() != DeviceId::Processor {
+        assert!(imports, "the GPU imports no dmabuf");
+        return true;
+    }
     assert!(
         imports || std::env::var_os("CI").is_none(),
         "lavapipe imports no dmabuf in CI: is /dev/udmabuf open to its user?"

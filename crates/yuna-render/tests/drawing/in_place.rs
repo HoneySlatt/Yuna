@@ -1,4 +1,5 @@
-//! Clients' dmabufs, read where they lie, on lavapipe, which reads any file as one.
+//! Clients' dmabufs, read where they lie: on lavapipe, which reads any file as one, and on a GPU
+//! when one is asked.
 
 use std::os::fd::AsFd;
 
@@ -8,7 +9,8 @@ use yuna_render::{Dmabuf, RenderError};
 use yuna_types::{BufferRect, DeviceId, Rect, Transform};
 
 use crate::common::{
-    Buffer, Shared, Stage, all, assert_valid, draw, imports, noise, renderer, unnamed_file,
+    Buffer, Shared, SharedMemory, Stage, all, assert_valid, draw, imports, noise, renderer, stride,
+    unnamed_file,
 };
 
 const SIZE: (u32, u32) = (40, 30);
@@ -96,16 +98,19 @@ fn a_dmabuf_of_floats_is_drawn() {
     // 1, 0.5, 0.25 and 1 as 16-bit floats.
     let pixel = [0x3C00u16, 0x3800, 0x3400, 0x3C00];
     let bytes: Vec<u8> = pixel.iter().flat_map(|half| half.to_le_bytes()).collect();
-    let mut file = unnamed_file();
-    std::io::Write::write_all(&mut file, &bytes.repeat(40 * 30)).expect("the pixels");
+    let stride = stride(40 * 8);
+    let mut row = bytes.repeat(40);
+    row.resize(stride as usize, 0xA5);
     for format in [DrmFourcc::Abgr16161616f, DrmFourcc::Xbgr16161616f] {
         let mut stage = stage(Buffer::of(SIZE, |_, _| [255, 128, 64, 255]));
+        let mut memory = SharedMemory::of(u64::from(stride) * 30);
+        memory.write(&row.repeat(30));
         let shared = Shared {
-            file: file.try_clone().expect("the file"),
+            memory,
             size: SIZE,
             format,
             offset: 0,
-            stride: 40 * 8,
+            stride,
         };
         stage.buffers.shared.insert(stage.name(1), shared);
         let image = stage.draw(&mut renderer);
@@ -202,7 +207,7 @@ fn a_dmabuf_let_go_is_imported_again_when_it_is_shown_again() {
 #[test]
 fn lavapipe_imports_linear_memory_in_the_formats_drawn() {
     let renderer = renderer(&[BlendFormat::Unorm8]);
-    if !imports(&renderer) {
+    if !imports(&renderer) || renderer.device() != DeviceId::Processor {
         return;
     }
     let formats = renderer.dmabuf_formats();
@@ -214,6 +219,52 @@ fn lavapipe_imports_linear_memory_in_the_formats_drawn() {
     );
 }
 
+/// A buffer in a GPU's own layout is imported from a file of exactly its size, and refused from one
+/// a page shorter: at 256 pixels a side it fills whole blocks, whatever the layout. Those that
+/// compress their pixels, in several planes, are left to `scripts/compare-devices.py`'s programs.
+#[test]
+fn a_buffer_in_the_gpus_own_layout_fits_its_file_exactly() {
+    let renderer = renderer(&[BlendFormat::Unorm8]);
+    if renderer.device() == DeviceId::Processor {
+        return;
+    }
+    let bytes = 256 * 256 * 4;
+    let [whole, short] = [bytes, bytes - 4096].map(|length| Shared {
+        memory: SharedMemory::of(length),
+        size: (256, 256),
+        format: DrmFourcc::Argb8888,
+        offset: 0,
+        stride: 256 * 4,
+    });
+    let mut of_one_plane = 0;
+    for format in renderer.dmabuf_formats() {
+        if format.code != DrmFourcc::Argb8888 || format.modifier == DrmModifier::Linear {
+            continue;
+        }
+        let answers = [&whole, &short].map(|shared| {
+            let mut dmabuf = shared.dmabuf();
+            dmabuf.format = format;
+            renderer.check_dmabuf(&dmabuf)
+        });
+        if answers[0]
+            == Err(RenderError::Refused(
+                "its modifier has another number of planes",
+            ))
+        {
+            continue;
+        }
+        of_one_plane += 1;
+        assert_eq!(answers[0], Ok(()), "{format:?}");
+        assert!(
+            matches!(answers[1], Err(RenderError::Refused(_))),
+            "{format:?}, a page short: {:?}",
+            answers[1]
+        );
+    }
+    assert!(of_one_plane > 0, "no layout of the GPU's own checked");
+    assert_valid();
+}
+
 /// Whatever a client says of its buffer is refused before the driver relies on it, and nothing is
 /// left of it.
 #[test]
@@ -222,7 +273,9 @@ fn a_dmabuf_that_is_not_what_its_client_says_is_refused() {
     if !imports(&renderer) {
         return;
     }
-    let shared = Shared::of(&noisy(5), 0, 0);
+    // Its rows fill whole pages, as a GPU's dma-buf does: a row more is past the end on any device.
+    let whole = (64, 64);
+    let shared = Shared::of(&noise(whole, 5, all(whole)), 0, 0);
     renderer
         .check_dmabuf(&shared.dmabuf())
         .expect("the buffer as it is");
@@ -233,13 +286,13 @@ fn a_dmabuf_that_is_not_what_its_client_says_is_refused() {
             Box::new(|it| {
                 it.device = DeviceId::Gpu {
                     major: 226,
-                    minor: 128,
+                    minor: 255,
                 }
             }),
         ),
         (
             "a modifier the device does not have",
-            Box::new(|it| it.format.modifier = DrmModifier::from(0x0200_0000_0000_0001)),
+            Box::new(|it| it.format.modifier = DrmModifier::from(0xFF00_0000_0000_0001)),
         ),
         (
             "no modifier",
@@ -279,20 +332,30 @@ fn a_dmabuf_that_is_not_what_its_client_says_is_refused() {
             Box::new(|it| it.planes[0].stride *= 2),
         ),
     ];
-    // Its rows lie in its file but for the padding of the last one, which the driver's image has.
-    let padded = Shared::of(&noisy(3), 0, 64);
-    let end = u64::from(padded.stride) * 30 - 64;
-    padded.file.set_len(end).expect("a shorter file");
+    // Its rows lie in its file, of one page, but for the padding of the last one, which the driver's
+    // image has: 5 rows of 768 bytes and one of 256.
+    let padded = Shared {
+        memory: SharedMemory::of(4096),
+        size: (64, 6),
+        format: DrmFourcc::Argb8888,
+        offset: 0,
+        stride: 768,
+    };
     let answer = renderer.check_dmabuf(&padded.dmabuf());
     assert!(
         matches!(answer, Err(RenderError::Refused(_))),
         "smaller than its image: {answer:?}"
     );
     // One pixel wider than any the renderer reads, in a file that holds it.
-    let mut wide = Shared::of(&noisy(3), 0, 0);
-    wide.size = (renderer.longest_side() + 1, 1);
-    wide.stride = wide.size.0.next_multiple_of(64) * 4;
-    wide.file.set_len(u64::from(wide.stride)).expect("a file");
+    let width = renderer.longest_side() + 1;
+    let stride = width.next_multiple_of(64) * 4;
+    let wide = Shared {
+        memory: SharedMemory::of(u64::from(stride)),
+        size: (width, 1),
+        format: DrmFourcc::Argb8888,
+        offset: 0,
+        stride,
+    };
     let answer = renderer.check_dmabuf(&wide.dmabuf());
     assert!(
         matches!(answer, Err(RenderError::Refused(_))),

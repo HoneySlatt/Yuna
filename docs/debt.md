@@ -1372,9 +1372,6 @@ and Yuna drawing with it
 - After a frame that failed, the output shows nothing new until something changes or is captured:
   nothing draws it again by itself, with GLES either; a late one is drawn again. No test has the
   renderer refuse a frame in Yuna. Paid at M2.10, with the GPU lost on demand.
-- The renderer's tests of imports return at once on a GPU, which imports no plain file; that a buffer
-  in a GPU's own layout fits its file was checked once by hand, on both of the desktop's GPUs, with
-  dma-bufs made by `/dev/udmabuf`. Paid at M2.8d2, which needs such buffers for its fences.
 - With Vulkan, no test sees four faults of Yuna's own: a late frame's causes lost
   (`crates/yuna/src/frames.rs`); a buffer too large not logged (`scene/mod.rs`); a dmabuf's memory
   allocated without saying which image it is for, and imports let go but not yet freed left out of

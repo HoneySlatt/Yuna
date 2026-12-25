@@ -131,7 +131,7 @@ tracing-subscriber = { owner = "yuna" }
 "crates/yuna-render/src/renderer.rs" = { count = 8 }
 "crates/yuna-render/src/textures.rs" = { count = 8 }
 "crates/yuna-render/src/vulkan.rs" = { count = 12 }
-"crates/yuna-render/tests/drawing/common.rs" = { count = 1 }
+"crates/yuna-render/tests/drawing/common.rs" = { count = 5 }
 "crates/yuna-scene/tests/allocations.rs" = { count = 5 }
 "crates/yuna-wlcs/src/abi.rs" = { count = 5 }
 "crates/yuna-wlcs/src/hooks.rs" = { count = 43 }
