@@ -22,8 +22,9 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
   ([ADR-0209](adr/0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md)). At the owner's request, `--gpu` draws there on the RX 9070 XT, the primary GPU, and
   `--gpu=NODE` names another (ADR-0201).
 - **M2.7c** and **M2.8a** to **M2.8c** done on 2026-12-24 (ADR-0202 to ADR-0208), **M2.8d** on
-  2026-12-25 (ADR-0210), **M2.8d2** (ADR-0211) and **M2.8f** (ADR-0217) on 2026-12-25. Waiting for
-  the owner: M2.8b's frame timed on the laptop ([owner runs](owner-runs.md)). Next: **M2.8e**.
+  2026-12-25 (ADR-0210), **M2.8d2**, **M2.8f** and **M2.14** the same day (ADR-0211, 0217, 0219 to
+  0221). Waiting for the owner: M2.8b's frame timed on the laptop ([owner runs](owner-runs.md)).
+  Next: **M2.8e**.
 - **A design session on Yuna's uses** was held on 2026-12-25, building nothing: its facts are in the
   [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories
   (ADR-0212); colour

@@ -9,6 +9,18 @@ an RX 6900 XT; from then on, a Ryzen 7 7800X3D and an RX 9070 XT
 ([ADR-0200](adr/0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md)). A time
 measured on one is never compared with a time measured on the other.
 
+## M2.14 — Selections and text (2026-12-25)
+
+No frame, start or memory budget is touched: nothing here runs while a frame is made, and nothing at
+rest (the stories end on `assert_rests`).
+
+- **A selection told**, at most: 8 devices of a client, 2 selections, 20 KiB each (16 KiB of MIME
+  types and their events' headers), twice a round: 640 KiB, within the 1 MiB a client's buffer
+  holds. Computed, and held by `copies_made_at_once_end_no_other_client`.
+- **Fuzzing** (`scripts/fuzz.sh 120`, a debug build with the address sanitizer): 1,469,266 messages
+  and 194,644 connections, 120 s each, no crash once two defects it found were fixed.
+- **ADR-0139's timed parity run** waits for the owner's go, as each milestone's does.
+
 ## M2.8d2 — A client's late drawing (2026-12-25)
 
 On the high tier's desktop (Ryzen 7 7800X3D, RX 9070 XT, the processor's own GPU), Linux 7.3.9, Mesa
