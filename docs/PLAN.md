@@ -118,8 +118,9 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 - **M2.9 Vulkan the default.** GLES, EGL and their globals removed. *Done when* the processor
   tier meets its budget, Yuna's own code allocates nothing a frame, and the start budget holds.
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and
-  damage; the GPU lost on demand; amdgpu's hang of another device, an owner's run. *Done when* a
-  capturing agent loses no frame against Stage 1's 6 % and a capture fails retryably on a loss.
+  damage; a captured window neither faded nor rounded (ADR-0218); the GPU lost on demand; amdgpu's
+  hang of another device, an owner's run. *Done when* a capturing agent loses no frame against
+  Stage 1's 6 % and a capture fails retryably on a loss.
 - **M2.11 uwui hosted.** By the contract the owner validated on 2026-12-25
   ([SlimeEngine's ADR-0359](https://github.com/HoneySlatt/SlimeEngine/blob/main/docs/adr/0359-the-contract-between-uwui-and-yuna-the-gpu-lent-the-images-and-the-failures.md)).
   Its crate, stand-ins and cases come first, in uwui's repository (its Y1); then Yuna's side, here,

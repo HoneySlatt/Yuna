@@ -2,7 +2,9 @@
 
 - Status: Accepted; superseded in part by
   [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)
-  (a blank inside a faded or rounded group)
+  (a blank inside a faded or rounded group) and
+  [0218](0218-a-captured-window-shows-neither-its-fade-nor-its-rounded-corners.md)
+  (the root's own opacity)
 - Date: 2026-12-14
 
 ## Context

@@ -1374,7 +1374,8 @@ and Yuna drawing with it
   Paid at M2.9 (Vulkan the default), which removes it.
 - A special workspace fades window by window: a window or a popup over another lets it through while
   it fades. One group of the scene around the workspace's windows would make it one picture; it needs
-  nothing more of the renderer. Paid at Stage 6 (effects and polish), with the animations.
+  nothing more of the renderer. The owner chose that on 2026-12-25. Paid at Stage 6 (effects and
+  polish), with the animations.
 - Many windows faded or rounded at once cost more than they need. Each drawn apart past the first
   breaks the output's pass in two, as when a special workspace of several such windows fades: on a
   GPU that draws by tiles, each break is a load and a store of the output. From about 25 rounded
@@ -1383,9 +1384,9 @@ and Yuna drawing with it
   ([measurements](measurements.md)), which would pass its 417 µs with a moving camera. None is timed.
   Paid at Stage 6 (effects and polish), the first to round windows.
 - A view of one window, a capture's to come, would show the window's own fade and black corners: the
-  root's opacity counts ([ADR-0199](adr/0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md)),
-  and its radius with it. Whether a captured window shows either is to be decided at M2.10 (captures
-  and the GPU's loss).
+  scene still counts its root's opacity and radius, which
+  [ADR-0218](adr/0218-a-captured-window-shows-neither-its-fade-nor-its-rounded-corners.md) leaves
+  out. Paid at M2.10 (captures and the GPU's loss).
 - No test makes an image for a group fail: the plan without one is tested, the frame that falls back
   on it is not. Paid at M2.10, with the frames that fail on demand.
 - A window drawn below a quarter of its size averages the middle 4 texels of each pixel's footprint

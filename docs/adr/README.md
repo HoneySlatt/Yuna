@@ -219,7 +219,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0196](0196-accessibility-chromium-woken-once-at-its-embedding.md) | Accessibility: Chromium woken once, at its embedding, its root asked | Accepted; supersedes in part 0190 |
 | [0197](0197-accessibilitys-waits-a-node-placed-or-never-placeable.md) | Accessibility's waits: a node placed, or one never placeable | Accepted |
 | [0198](0198-snapshots-and-previews-previews-live-snapshots-bounded-in-screens.md) | Snapshots and previews: previews live, snapshots bounded in screens, images the renderer's | Accepted; supersedes in part 0082 and 0133 |
-| [0199](0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md) | Captures and the lock in the scene: marks, a filter, a copy and the root's own space | Accepted; superseded in part by 0217 |
+| [0199](0199-captures-and-the-lock-in-the-scene-marks-a-filter-a-copy-and-the-roots-own-space.md) | Captures and the lock in the scene: marks, a filter, a copy and the root's own space | Accepted; superseded in part by 0217 and 0218 |
 | [0200](0200-the-high-tier-moves-to-a-ryzen-7-7800x3d-and-an-rx-9070-xt.md) | The high tier moves to a Ryzen 7 7800X3D and an RX 9070 XT | Accepted; supersedes 0006; superseded in part by 0207 |
 | [0201](0201-the-gpu-that-gpu-draws-on-the-one-named-else-the-primary.md) | The GPU `--gpu` draws on: the one named, else the primary one | Accepted |
 | [0202](0202-snapshots-and-previews-as-built-a-frozen-copy-walked-as-its-window-yunas-own-bounds.md) | Snapshots and previews as built: a frozen copy walked as its window, Yuna's own bounds | Accepted |
@@ -238,6 +238,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0215](0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md) | A floating X11 window opens where it asks, and stays above if it asks | Accepted; supersedes in part 0110 |
 | [0216](0216-a-window-never-captured-is-hidden-from-what-asks-yuna.md) | A window never captured is hidden from what asks Yuna | Accepted; supersedes in part 0061 |
 | [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md) | A group faded or rounded: one picture, an image only where its layers overlap | Accepted; supersedes in part 0188, 0199, 0206 and 0213 |
+| [0218](0218-a-captured-window-shows-neither-its-fade-nor-its-rounded-corners.md) | A captured window shows neither its fade nor its rounded corners | Accepted; supersedes in part 0199 |
 | [0219](0219-who-sets-a-selection-the-keyboard-or-a-later-action.md) | Who sets a selection: the client with the keyboard, or one answering a later action | Accepted |
 | [0220](0220-sensitive-protocols-hidden-from-sandboxed-programs-data-control-on-every-seat.md) | Sensitive protocols are hidden from sandboxed programs; data control is on every seat | Accepted |
 | [0221](0221-between-x11-and-wayland-text-in-its-encoding-a-clear-for-both-a-refusal-told-atoms-bounded.md) | Between X11 and Wayland: text in its encoding, a clear for both sides, a refusal told, atoms bounded | Accepted; supersedes in part 0101 |
