@@ -37,10 +37,10 @@ since and adds its own dated section ([ADR-0171](adr/0171-the-field-watched-ever
 
 ## HDR and colour
 
-- `color-management-v1` is in wayland-protocols' staging, at version 3 (wayland-protocols 1.50,
-  2026-10-29). KWin, Mutter, Hyprland, jay, Weston and wlroots 0.20 implement it; gamescope uses a
-  protocol of its own. Clients: mpv, Kodi, Wine's Wayland driver, Mesa's Vulkan WSI, Firefox,
-  Chromium (on by default), GTK, Qt.
+- `color-management-v1` is in wayland-protocols' staging, at version 3 since wayland-protocols 1.49
+  (1.50, of 2026-10-29, is the newest). KWin, Mutter, Hyprland, jay, Weston and wlroots 0.20
+  implement it; gamescope uses a protocol of its own. Clients: mpv, Kodi, Wine's Wayland driver,
+  Mesa's Vulkan WSI, Firefox, Chromium (on by default), GTK, Qt.
 - The kernel's per-plane colour pipeline (`COLOR_PIPELINE`) merged in Linux 6.19, with amdgpu and
   i915. KWin, Weston and jay (off by default) use it. The older connector properties
   `HDR_OUTPUT_METADATA` (from 5.3) and `Colorspace` remain.
@@ -996,6 +996,132 @@ for [ADR-0207](adr/0207-intel-and-nvidia-supported-by-design-said-unverified-unt
 - **Display buffers**: the KMS page says that submitting GBM's buffers "is not currently supported",
   while the same README has a chapter on GBM. *To settle at Stage 2b's design.*
 - **KMS** is on by default.
+
+## The uses of a desktop, read on 2026-12-25
+
+What each use needs of a compositor, read on 2026-12-25 for the design of Yuna's uses, in sources,
+manuals and measured reviews; nothing was run. A fact marked *(reported)* comes from a review, a
+forum or a bug report; one marked *(inferred)* follows from what was read. It corrects the sections
+above where they differ.
+
+**Blending and scaling**
+
+- KWin blends gamma 2.2 values on every output
+  ([color-management.md](https://invent.kde.org/plasma/kwin/-/blob/master/doc/color-management.md)).
+  Mutter went back from linear to encoded values under HDR in 2025
+  ([MR 4387](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/4387)); jay left forced linear
+  blending in 1.12.0, which "made some transparent textures much lighter than intended"
+  ([notes](https://github.com/mahkoh/jay/blob/master/release-notes.md)). wlroots' Vulkan renderer
+  and gamescope blend in linear light; wlroots is told that dark tooltips look too transparent
+  ([MR 4634](https://gitlab.freedesktop.org/wlroots/wlroots/-/merge_requests/4634)).
+- Windows composes in linear FP16 scRGB once Advanced Color is on
+  ([Microsoft](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/high-dynamic-range)).
+  No statement of Apple's on its blending space was found.
+- `color-management-v1` never says in which space to blend, nor how to scale.
+- Photo and video tools downscale in linear light: mpv's `linear-downscaling` is on by default, and
+  so is its `sigmoid-upscaling`
+  ([manual](https://github.com/mpv-player/mpv/blob/master/DOCS/man/options.rst)). KWin, Mutter and
+  wlroots filter encoded values; gamescope decodes each texel first.
+
+**The colour pipeline**
+
+- KWin 6.8 ships with the kernel's plane colour pipelines off after wrong colours in games and
+  videos; its main branch has them on
+  ([`drm_gpu.cpp`](https://invent.kde.org/plasma/kwin/-/blob/v6.8.4/src/backends/drm/drm_gpu.cpp)).
+  Its release builds use no overlay plane on any GPU.
+- KWin sends the display its own EDID's HDR metadata, never the client's. gamescope sends the
+  client's.
+- Mutter turned its HDR tone mapping off in 50; jay and wlroots have none; KWin and Hyprland use a
+  curve on ICtCp's intensity; gamescope, BT.2390.
+- On the RX 9070 XT (DCN 4.0.1), planes and the output after blending share four 3D LUTs; the
+  laptop's Raven (DCN 1.0) has no step after blending. No CRTC colour pipeline is in Linux 7.4.
+- amdgpu dithers to the link's depth by itself, spatially, and gives no property to say otherwise.
+- No protocol serves calibration. ArgyllCMS and DisplayCAL measure through XWayland. macOS alone
+  has reference modes, which fix gamut, white, gamma and brightness and turn off True Tone and
+  Night Shift ([Apple](https://support.apple.com/en-us/108321)).
+
+**Displays**
+
+- The PG32UCDM in HDR shows about 1,025 to 1,065 cd/m² on 2 % of the screen and 255 to 272 on all
+  of it; in SDR with uniform brightness, a constant 245 to 265
+  ([TFTCentral](https://tftcentral.co.uk/reviews/asus-rog-swift-pg32ucdm),
+  [TechSpot](https://www.techspot.com/review/2805-asus-rog-swift-pg32ucdm/)). Its logo dimming
+  lowers ordinary applications from 245 to about 220. *(reported)* ASUS says that turning its OLED
+  care off may affect the warranty
+  ([ASUS](https://rog.asus.com/articles/gaming-monitors/how-to-use-asus-oled-care-to-protect-your-rog-oled-monitor/)).
+- Burn-in: less brightness and less static content help; moving the picture by a pixel helps
+  little; two televisions of 2026 marked after about 600 hours
+  ([RTINGS](https://www.rtings.com/tv/learn/longevity-3-0)). No compositor protects an OLED.
+- `wl_output` cannot describe a triangular subpixel layout; GTK 4 antialiases in grey alone.
+- On an LCD, SDR white in HDR lowered by the picture alone costs contrast: brightness belongs to
+  the backlight there ([TFTCentral](https://tftcentral.co.uk/articles/heres-why-you-should-only-enable-hdr-mode-on-your-pc-when-you-are-viewing-hdr-content)).
+
+**Films**
+
+- mpv, Kodi and Chromium map tones themselves, to the description the compositor prefers: a false
+  description, or a second mapping, spoils the picture.
+- Chromium 159, thus Brave, composites its video itself by default and passes HDR metadata to KWin
+  alone. Firefox 162's HDR is off on Linux, on in its nightly builds.
+- KWin, Mutter and wlroots place a video's chroma samples at the centre whatever the video says.
+- No compositor matches the refresh rate to a film. `content-frame-rate-v1` is a draft
+  ([MR 518](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/merge_requests/518)).
+
+**Games**
+
+- Proton starts games in XWayland by default. Mesa 26.3.0's RADV has `VK_AMD_anti_lag`
+  ([notes](https://docs.mesa3d.org/relnotes/26.3.0.html)).
+- Input to photon on KWin 6.7.2 with an RTX 4070 SUPER at 500 Hz: Wayland 4.93 ms, X11 4.79,
+  XWayland 8.06 ([measured by photodiode](https://marco-nett.de/blog/measuring-input-latency-on-linux-x11-vs-wayland-vrr-dxvk/)).
+- Linux 7.4 turns on HDMI 2.1's full rates with VRR on AMD
+  ([kernelnewbies](https://kernelnewbies.org/Linux_7.4)). A KMS property that bounds VRR's rate is
+  proposed ([series](https://lists.freedesktop.org/archives/dri-devel/2026-November/612050.html)).
+- A nested gamescope reads a refresh of 0 in `wp_presentation` version 1 as "the host has VRR".
+
+**Capture**
+
+- OBS ignores the colours PipeWire announces: it takes SDR alone; HDR comes from a hook in the game,
+  [obs-vkcapture](https://github.com/nowrep/obs-vkcapture). Mutter alone has released HDR casts.
+- Recorders that read the display through the kernel (gpu-screen-recorder, Sunshine) bypass the
+  compositor, thus any rule that hides a window. *(inferred)*
+- KWin, niri and Hyprland hide chosen windows from casts.
+
+**Creation and 3D**
+
+- DaVinci Resolve is an X11 program without an HDR or 10-bit viewer on Linux; its manual points to
+  a DeckLink card. Xwayland draws at 8 bits a channel and carries no colour description.
+- Blender shows HDR through FP16 buffers, `ext_linear` and a parametric description
+  ([`GHOST_ContextVK.cc`](https://github.com/blender/blender/blob/v5.3.1/intern/ghost/intern/GHOST_ContextVK.cc));
+  darktable 5.8 through 16-bit `wl_shm` formats
+  ([its notes](https://github.com/darktable-org/darktable/blob/release-5.8.0/dev-doc/display_presentation.md)).
+  Krita 6 speaks the colour protocol but starts in XWayland.
+- Wine 12's Wayland driver and yabridge do not use `xdg-foreign`: a plugin's window is placed by the
+  X11 window manager.
+- SDL3 takes XWayland when the compositor lacks `fifo-v1`
+  ([`SDL_waylandvideo.c`](https://github.com/libsdl-org/SDL/blob/release-3.4.4/src/video/wayland/SDL_waylandvideo.c)).
+  Unreal, Houdini and, by default, Godot are X11 programs too.
+- gamescope protects the focused game's video memory with the kernel's `dmem.low`.
+- SteamVR and Monado need `drm-lease-v1`.
+
+**Trading, office, browsers**
+
+- TradingView's desktop program, Java programs (TWS, thinkorswim) and Wine's are X11: they place
+  their windows and keep them on top themselves, which Yuna ignores
+  (`crates/yuna/src/xwayland/windows.rs`).
+- GTK 4.20 and later leaves dead keys and Compose to the compositor's input method when
+  `text-input-v3` is offered ([niri's notes](https://github.com/niri-wm/niri/blob/main/docs/wiki/Application-Issues.md),
+  [issue #28](https://github.com/HoneySlatt/Yuna/issues/28)).
+- KWin has sent windows back to their places only at the start of a session since 2026-11-30.
+- Chromium's detached tabs need `xdg-toplevel-drag-v1`. Firefox's picture in picture uses an
+  experimental protocol that KWin offers, `xx-pip`. Both browsers assume an sRGB screen in SDR.
+
+**Accessibility and reaching other machines**
+
+- niri, GNOME and COSMIC give a screen reader its keys through a D-Bus interface
+  ([niri's notes](https://github.com/niri-wm/niri/blob/main/docs/wiki/Accessibility.md)); KWin's and
+  Windows' magnifiers follow the text cursor.
+- KWin and GNOME serve a remote desktop, with a virtual screen of the client's size.
+- An on-screen keyboard or a voice tool types through the virtual input protocols or libei; one
+  that uses the kernel's uinput passes beneath any rule of the compositor.
 
 ## Field watch of 2026-12-13
 
