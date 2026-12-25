@@ -344,6 +344,19 @@ impl InputClient {
         self.state.text_commits += 1;
     }
 
+    /// Asks its text field to be enabled, without committing it.
+    pub fn ask_text_field_enabled(&mut self) {
+        let field = self.state.text_input.as_ref().expect("zwp_text_input_v3");
+        field.enable();
+    }
+
+    /// Commits its text field.
+    pub fn commit_text_field(&mut self) {
+        let field = self.state.text_input.as_ref().expect("zwp_text_input_v3");
+        field.commit();
+        self.state.text_commits += 1;
+    }
+
     /// Makes another text field, which its calls name from now on; the events of the first count
     /// with it.
     pub fn add_text_field(&mut self) {

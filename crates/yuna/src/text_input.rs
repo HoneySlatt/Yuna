@@ -143,8 +143,11 @@ impl SeatTextFields {
             .as_ref()
             .is_some_and(|enabled| enabled != field);
         match enable {
-            Some(_) if another => {
-                tracing::debug!("a text field is left: another is enabled on its seat");
+            Some(asked) if another => {
+                tracing::debug!(
+                    asked,
+                    "a text field is left: another is enabled on its seat"
+                );
             }
             Some(true) => self.enabled = Some(field.clone()),
             Some(false) => self.enabled = None,
@@ -162,6 +165,11 @@ impl State {
     /// Forgets the text fields of `seat`, which is being removed.
     pub(crate) fn forget_seat_text_fields(&mut self, seat: SeatId) {
         self.text_fields.seats.remove(&seat);
+    }
+
+    /// The surface `seat`'s text fields were last told the keyboard is on, while it is there.
+    pub(crate) fn text_fields_focus(&self, seat: SeatId) -> Option<&WlSurface> {
+        self.text_fields.seats.get(&seat)?.focus()
     }
 
     /// `seat`'s keyboard is about to leave the surface it is on: its text fields are left.

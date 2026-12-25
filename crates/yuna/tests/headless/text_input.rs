@@ -8,8 +8,10 @@
 
 use yuna::{BUTTON_LEFT, MAX_TEXT_BYTES, OWNER_SEAT};
 
+use crate::RED;
+use crate::client::{Parent, Placement};
 use crate::input_client::{InputClient, InputEvent, TextEvent};
-use crate::seats::{click, open, settle, two_seats, windows_of};
+use crate::seats::{click, inside, open, settle, two_seats, windows_of};
 
 /// The keymaps among `events`: one for each run typed through an injected keymap, and one for
 /// the seat's keymap given back after it.
@@ -366,4 +368,79 @@ fn a_clients_fields_are_bounded() {
     client.enable_text_field(true);
     client.roundtrip(&mut compositor);
     assert!(!compositor.text_field_enabled(a), "the last is inert");
+}
+
+/// A click outside a menu closes it, and its window's text field is entered again: a program
+/// whose field was enabled may enable it and take text.
+#[test]
+fn a_field_is_entered_again_once_a_click_closes_a_menu() {
+    let (mut compositor, a, mut client) = focused_field();
+    let window = windows_of(&compositor, a)[0];
+    click(&mut compositor, a, window, BUTTON_LEFT);
+    client.roundtrip(&mut compositor);
+    let press = client.state.events.iter().find_map(|event| match event {
+        InputEvent::Button {
+            pressed: true,
+            serial,
+            ..
+        } => Some(*serial),
+        _ => None,
+    });
+    let menu = Placement::below_right((200, 100), (50, 50, 1, 1));
+    let popup = client.client.create_popup(Parent::Window(0), menu);
+    client.client.grab_popup(popup, press.expect("a press"));
+    client.client.commit_popup(popup);
+    client.roundtrip(&mut compositor);
+    client.client.ack_popup(popup);
+    client.client.attach_popup(popup, 200, 100, RED);
+    client.client.commit_popup(popup);
+    client.roundtrip(&mut compositor);
+    let on_menu = client.client.popup(popup).surface.clone();
+    assert_eq!(
+        client.state.text_events.last(),
+        Some(&TextEvent::Enter(on_menu))
+    );
+
+    // The window itself ends past the menu: a point of the output outside both.
+    let (output, _, _) = inside(&compositor, window);
+    compositor
+        .pointer_move(a, Some(output), 1900.0, 1000.0)
+        .expect("a move");
+    for pressed in [true, false] {
+        compositor
+            .pointer_button(a, BUTTON_LEFT, pressed)
+            .expect("a button");
+    }
+    client.roundtrip(&mut compositor);
+    assert!(client.client.popup(popup).done, "the menu is closed");
+    let on_window = client.client.window(0).surface.clone();
+    assert_eq!(
+        client.state.text_events.last(),
+        Some(&TextEvent::Enter(on_window))
+    );
+    client.enable_text_field(true);
+    client.roundtrip(&mut compositor);
+    assert!(compositor.text_field_enabled(a));
+}
+
+/// An `enable` asked before the keyboard left, never committed, does not count once the keyboard
+/// came back: an `enter` forgets it, as the protocol asks.
+#[test]
+fn an_enable_asked_before_an_enter_does_not_count_after_it() {
+    let (mut compositor, a, mut client) = focused_field();
+    client.ask_text_field_enabled();
+    client.roundtrip(&mut compositor);
+    let first = windows_of(&compositor, a)[0];
+    let mut other = InputClient::connect(&mut compositor, a, "agent-2");
+    open(&mut other, &mut compositor);
+    settle(&mut compositor);
+    let second = windows_of(&compositor, a)[1];
+    click(&mut compositor, a, second, BUTTON_LEFT);
+    settle(&mut compositor);
+    click(&mut compositor, a, first, BUTTON_LEFT);
+    settle(&mut compositor);
+    client.roundtrip(&mut compositor);
+    client.commit_text_field();
+    client.roundtrip(&mut compositor);
+    assert!(!compositor.text_field_enabled(a));
 }

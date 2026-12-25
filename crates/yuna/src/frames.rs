@@ -945,13 +945,20 @@ impl State {
         let Some(keyboard) = self.seat(seat).map(|data| data.keyboard.clone()) else {
             return;
         };
+        // Smithay's popup grab moves the keyboard itself when a click outside ends it: the text
+        // fields follow the surface they were last told, not the keyboard's.
+        let fields_move = self.text_fields_focus(seat) != focus.as_ref();
+        if fields_move {
+            self.leave_text_fields(seat);
+        }
         if keyboard.current_focus() != focus {
             self.give_selections_to(seat, focus.as_ref());
-            self.leave_text_fields(seat);
             keyboard.set_focus(self, focus.clone(), SERIAL_COUNTER.next_serial());
-            self.enter_text_fields(seat, focus.clone());
             // X11 has its own input focus, which its manager sets.
             self.focus_x11(seat, focus.as_ref());
+        }
+        if fields_move {
+            self.enter_text_fields(seat, focus);
         }
     }
 
