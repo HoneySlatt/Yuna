@@ -208,7 +208,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0185](0185-the-dispatch-answers-what-a-command-made.md) | The dispatch answers what a command made | Accepted; supersedes in part 0146 |
 | [0186](0186-yuna-colour-made-at-m2-7a-descriptions-and-the-final-steps-shape.md) | `yuna-colour` made at M2.7a: image descriptions and the final steps' shape | Accepted |
 | [0187](0187-coordinate-spaces-a-windows-corner-snapped-once-the-scale-in-120ths.md) | Coordinate spaces: a window's corner snapped once, the scale in 120ths | Accepted; supersedes in part 0157 |
-| [0188](0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md) | The scene's contract: recycled lists, two releases, refusal, and its bounds | Accepted; superseded in part by 0205 |
+| [0188](0188-the-scenes-contract-recycled-lists-two-releases-refusal-and-its-bounds.md) | The scene's contract: recycled lists, two releases, refusal, and its bounds | Accepted; superseded in part by 0205 and 0217 |
 | [0189](0189-the-latch-measured-ordered-groups-counts-at-each-push-timed-on-the-owners-go.md) | The latch measured: ordered groups, counts at each push, timed on the owner's go | Accepted; superseded in part by 0194 |
 | [0190](0190-accessibility-a-session-bus-beside-each-seats-chromium-woken-nothing-awake-at-rest.md) | Accessibility: a session bus beside each seat's, Chromium woken, nothing awake at rest | Accepted; supersedes 0094; superseded in part by 0196 |
 | [0191](0191-accessibilitys-rectangles-units-found-from-the-window-node-right-or-null.md) | Accessibility's rectangles: units found from the window node, right or null | Superseded by 0195 |
@@ -226,18 +226,18 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0203](0203-the-vulkan-binding-ash.md) | The Vulkan binding: `ash` | Accepted |
 | [0204](0204-the-shaders-in-glsl-compiled-by-glslang.md) | The shaders in GLSL, compiled by glslang | Accepted |
 | [0205](0205-the-scene-fed-from-each-frame-and-checked-against-smithays.md) | The scene fed from each frame, and checked against Smithay's | Accepted; supersedes in part 0188 and 0193; superseded in part by 0208 |
-| [0206](0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md) | The Vulkan renderer as built: opaque pieces, an area filter and a closed set of pipelines | Accepted; superseded in part by 0208 and 0213 |
+| [0206](0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md) | The Vulkan renderer as built: opaque pieces, an area filter and a closed set of pipelines | Accepted; superseded in part by 0208, 0213 and 0217 |
 | [0207](0207-intel-and-nvidia-supported-by-design-said-unverified-until-they-run.md) | Intel and NVIDIA supported by design, said unverified until they run | Accepted; supersedes in part 0200 |
 | [0208](0208-vulkan-in-yuna-behind-a-switch-one-copy-a-surface-the-loop-waiting-for-each-frame.md) | Vulkan in Yuna behind a switch: one copy a surface, the loop waiting for each frame | Accepted; supersedes in part 0205 and 0206; superseded in part by 0210 |
 | [0209](0209-the-budgets-of-a-frame-and-memory-on-the-new-high-tier-a-game-measured-with-the-gpu-kept-awake.md) | The budgets of a frame and memory on the new high tier, a game measured with the GPU kept awake | Accepted; supersedes 0077 |
 | [0210](0210-clients-dmabufs-with-vulkan-imported-while-shown-and-let-go-before-the-frame-that-no-longer-shows-them.md) | Clients' dmabufs with Vulkan: imported while shown, let go before the frame that no longer shows them | Accepted; supersedes in part 0208 |
 | [0211](0211-a-commit-waits-in-its-queue-until-its-buffer-is-drawn.md) | A commit waits in its queue until its buffer is drawn | Accepted; supersedes in part 0162 |
 | [0212](0212-one-repository-for-yuna-a-part-for-each-role-a-repository-for-what-lives-without-it.md) | One repository for Yuna, a part for each role; a repository for what lives without it | Accepted |
-| [0213](0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md) | Colours joined as applications author them, computed in light, the panel once at the end | Accepted; supersedes 0134; supersedes in part 0206 |
+| [0213](0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md) | Colours joined as applications author them, computed in light, the panel once at the end | Accepted; supersedes 0134; supersedes in part 0206; superseded in part by 0217 |
 | [0214](0214-yuna-never-alters-the-picture-to-protect-a-panel.md) | Yuna never alters the picture to protect a panel | Accepted; supersedes 0130 |
 | [0215](0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md) | A floating X11 window opens where it asks, and stays above if it asks | Accepted; supersedes in part 0110 |
 | [0216](0216-a-window-never-captured-is-hidden-from-what-asks-yuna.md) | A window never captured is hidden from what asks Yuna | Accepted; supersedes in part 0061 |
-| [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md) | A group faded or rounded: one picture, an image only where its layers overlap | Accepted; supersedes in part 0199 |
+| [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md) | A group faded or rounded: one picture, an image only where its layers overlap | Accepted; supersedes in part 0188, 0199, 0206 and 0213 |
 | [0222](0222-yuna-mcp-a-small-front-that-starts-a-yuna-for-each-seat.md) | `yuna mcp`: a small front that starts a Yuna for each seat | Accepted; supersedes in part 0117, 0120 and 0184 |
 | [0223](0223-the-seats-rules-a-pure-crate-and-one-input-chain.md) | The seat's rules: a pure crate, and one input chain | Accepted; supersedes in part 0136 and 0159 |
 | [0224](0224-keyboards-that-share-a-keymap-share-a-state-compiled-on-the-state-thread.md) | Keyboards that share a keymap share a state, compiled on the state thread | Accepted |

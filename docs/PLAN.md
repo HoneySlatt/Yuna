@@ -169,7 +169,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8d, M2.18a to M2.18d done |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8d2, M2.8f, M2.18a to M2.18d done |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas

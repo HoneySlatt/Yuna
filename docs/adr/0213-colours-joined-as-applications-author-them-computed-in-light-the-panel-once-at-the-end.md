@@ -3,7 +3,9 @@
 - Status: Accepted; supersedes [0134](0134-blending-gamma-2-2-everywhere-its-precision-set-by-the-content.md);
   supersedes in part
   [0206](0206-the-vulkan-renderer-as-built-opaque-pieces-an-area-filter-and-a-closed-set-of-pipelines.md)
-  (the filter of a photo or a film drawn smaller)
+  (the filter of a photo or a film drawn smaller); superseded in part by
+  [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)
+  (when a group takes an image, and of what size)
 - Date: 2026-12-25
 
 ## Context

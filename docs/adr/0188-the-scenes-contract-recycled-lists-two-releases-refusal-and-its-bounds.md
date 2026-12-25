@@ -1,6 +1,8 @@
 # 0188. The scene's contract: recycled lists, two releases, refusal, and its bounds
 
 - Status: Accepted; superseded in part by 0205 (what a refused batch rebuilds)
+  and [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)
+  (what a faded group hides)
 - Date: 2026-12-14
 
 ## Context

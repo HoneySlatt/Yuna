@@ -1,6 +1,8 @@
 # 0206. The Vulkan renderer as built: opaque pieces, an area filter and a closed set of pipelines
 
 - Status: Accepted; superseded in part by 0208 (whose generations are unique) and [0213](0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md) (the filter of a photo or a film drawn smaller)
+  and [0217](0217-a-group-faded-or-rounded-one-picture-an-image-only-where-its-layers-overlap.md)
+  (the pipelines of the groups' images)
 - Date: 2026-12-24
 
 ## Context
