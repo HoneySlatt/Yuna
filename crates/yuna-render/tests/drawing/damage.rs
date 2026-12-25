@@ -131,7 +131,7 @@ impl World {
             }
             9 | 26 | 27 => batch.set_opacity(id, if first < 0.4 { 1.0 } else { second as f32 }),
             10 | 28 | 29 => {
-                let radius = if first < 0.3 { 0.0 } else { second * 14.0 };
+                let radius = if first < 0.3 { 0.0 } else { second * 40.0 };
                 batch.set_corner_radius(id, radius);
             }
             11 => {
@@ -258,7 +258,7 @@ impl World {
                 self.stage.batch.set_opacity(id, 0.2 + 0.7 * second as f32);
             }
             if change.seed.is_multiple_of(5) {
-                self.stage.batch.set_corner_radius(id, third * 14.0);
+                self.stage.batch.set_corner_radius(id, third * 40.0);
             }
             self.stage.place(id, place);
         } else if fill {

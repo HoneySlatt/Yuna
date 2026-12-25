@@ -63,8 +63,9 @@
 //! - **The final steps**, in their order: night light, a filter on decoded light, dimming; then an
 //!   ordered dither to the output's codes.
 //! - **No pipeline is made inside a frame** once [`PipelineCompiler::run`] has: they are a closed
-//!   set, 13 for each output format and as many for the images of groups blended in 10 bits. lavapipe alone still turns one into machine code when it is
-//!   first drawn with, unless its cache on disk holds it.
+//!   set, 13 for each output format, and 12 for the images of groups blended in 10 bits. lavapipe
+//!   alone still turns one into machine code when it is first drawn with, unless its cache on disk
+//!   holds it.
 //! - **Its memory on the device is counted** ([`Renderer::memory`]), and each client's
 //!   ([`Renderer::memory_of`]).
 //!
@@ -113,7 +114,7 @@
 //!   [`JOINED_DEPTH`](yuna_scene::JOINED_DEPTH), each as large as the largest such group drawn and
 //!   never larger than the view, 4 bytes a pixel, or 8 for a view blended in 10 bits. A canvas holds
 //!   them while its lists name such a group, and lets go one when it draws a list that names none, or
-//!   whose groups need a quarter of it at most.
+//!   whose groups need less than a quarter of it.
 //!   Each such group past the first breaks the view's pass in two.
 //! - One texture a buffer, as large as it: what bounds a client's buffers bounds its textures. A
 //!   dmabuf takes none of the renderer's memory; it is counted apart ([`GpuMemory::imported`]).

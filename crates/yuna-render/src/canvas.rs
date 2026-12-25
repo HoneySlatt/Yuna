@@ -120,7 +120,8 @@ const PICTURE_EXCESS: u64 = 4;
 
 /// The size of the image to hold for `wanted` in a view of `view` pixels, where one of `held` is; none
 /// to hold none. An image is made for what is drawn, kept for what is listed: groups wholly hidden
-/// get none.
+/// get none. One that must grow keeps no more of its sides than what is listed needs, or a wide
+/// group then a high one would leave an image as wide as the first and as high as the second.
 fn picture_size(
     held: Option<(u32, u32)>,
     wanted: &PictureSizes,
@@ -132,8 +133,13 @@ fn picture_size(
     let rounded = |(width, height)| (side(width, view.0), side(height, view.1));
     let most = PICTURE_EXCESS * area(rounded(wanted.listed));
     // 0 for no group listed: nothing is kept.
-    let kept = held.filter(|&held| area(held) <= most);
-    let size = larger(kept.unwrap_or_default(), rounded(wanted.drawn));
+    let kept = held.filter(|&held| area(held) <= most).unwrap_or_default();
+    let (listed, drawn) = (rounded(wanted.listed), rounded(wanted.drawn));
+    let size = if larger(kept, drawn) == kept {
+        kept
+    } else {
+        larger((kept.0.min(listed.0), kept.1.min(listed.1)), drawn)
+    };
     (area(size) > 0).then_some(size)
 }
 
@@ -489,5 +495,12 @@ mod tests {
         let grown = size(wide, both, (100, 2_000));
         assert_eq!(grown, Some((2_048, 2_048)));
         assert_eq!(size(grown, both, (2_000, 100)), grown);
+    }
+
+    /// One gone when the other comes: the image of the second is none of the first's.
+    #[test]
+    fn a_pictures_image_keeps_nothing_of_a_group_no_longer_listed() {
+        let wide = size(None, (2_000, 100), (2_000, 100));
+        assert_eq!(size(wide, (100, 2_000), (100, 2_000)), Some((256, 2_048)));
     }
 }

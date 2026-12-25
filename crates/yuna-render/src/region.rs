@@ -238,6 +238,27 @@ mod tests {
     }
 
     #[test]
+    fn past_its_bound_a_region_still_loses_what_must_be_taken_away() {
+        let mut region = Region::default();
+        region.add(PixelRect {
+            x: 0,
+            y: 0,
+            width: 1_000,
+            height: 1,
+        });
+        for step in 0..200 {
+            region.subtract_exactly(PixelRect {
+                x: step * 5,
+                y: 0,
+                width: 2,
+                height: 1,
+            });
+        }
+        assert_eq!((region.rects().len(), region.area()), (200, 600));
+        assert!(!region.rects().iter().any(|rect| holds(rect, 995, 0)));
+    }
+
+    #[test]
     fn rectangles_at_the_far_end_of_32_bits_do_not_overflow() {
         let far = PixelRect {
             x: u32::MAX,

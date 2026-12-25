@@ -375,7 +375,8 @@ impl Plan {
             opacity: level.weight.opacity * group.opacity,
             corners: level.weight.corners,
         };
-        // Its corners never lie where another's cut too, or it would be drawn apart.
+        // Its corners never lie where another's cut too: the scene has such a group drawn apart.
+        // Without memory for its image, its own alone cut there.
         let at_corners = Weight {
             corners: Corners::of(group.destination, group.corner_radius),
             ..weight
@@ -580,17 +581,15 @@ impl Slots {
         let mut squares = [None; 4];
         let faded = group.opacity < 1.0;
         let first = group.corners().next();
-        // Two squares side by side are both in the view: together they are no wider than it.
-        let (width, height) = group.corners().fold((0, 0), |(width, height), square| {
-            (square.width.max(width), square.height.max(height))
-        });
         let mut size = (0, 0);
         for (place, square) in squares.iter_mut().zip(group.corners()) {
             let past = |at: u32, first: u32, side: u32| if at == first { 0 } else { side };
             let slot = first.map_or((0, 0), |first| {
+                // Each column is as wide in both rows, each row as high in both columns: side by
+                // side they take no more than what the group shows.
                 (
-                    past(square.x, first.x, width),
-                    past(square.y, first.y, height),
+                    past(square.x, first.x, first.width),
+                    past(square.y, first.y, first.height),
                 )
             });
             size = (
@@ -870,24 +869,30 @@ mod tests {
 
     use super::*;
 
-    /// The list of a view of 100 by 100 pixels, on it a group of 80 by 80 faded or rounded, of an
-    /// opaque fill under another half as wide, which says it is opaque or not.
+    /// The list of a view of 100 by 100 pixels: an opaque wallpaper, on it a group of 80 by 80 faded
+    /// or rounded, of an opaque fill under another half as wide, which says it is opaque or not.
     fn list(opacity: f32, radius: f64, told: bool) -> RenderList {
         let mut scene = Scene::new(SceneId(1));
         let mut batch = Batch::new();
         let mut effects = Effects::new();
         let mut node = || scene.new_node_id(Owner::Yuna);
-        let [root, group, below, above]: [NodeId; 4] = std::array::from_fn(|_| node());
+        let [root, wallpaper, group, below, above]: [NodeId; 5] = std::array::from_fn(|_| node());
         let all = Size { w: 80.0, h: 80.0 };
+        let view = Size { w: 100.0, h: 100.0 };
         batch.create_group(root, None, ZOrder::Top);
-        batch.set_size(root, Size { w: 100.0, h: 100.0 });
+        batch.set_size(root, view);
         batch.create_group(group, Some(root), ZOrder::Top);
         batch.set_position(group, Point { x: 10.0, y: 10.0 });
         batch.set_size(group, all);
         batch.set_opacity(group, opacity);
         batch.set_corner_radius(group, radius);
-        for (fill, size, told) in [(below, all, true), (above, Size { w: 40.0, ..all }, told)] {
-            batch.create_fill(fill, Some(group), ZOrder::Top);
+        let half = Size { w: 40.0, ..all };
+        for (fill, under, size, told) in [
+            (wallpaper, root, view, true),
+            (below, group, all, true),
+            (above, group, half, told),
+        ] {
+            batch.create_fill(fill, Some(under), ZOrder::Top);
             let colour = Colour {
                 red: 1.0,
                 green: 0.0,
@@ -900,6 +905,8 @@ mod tests {
                 batch.set_opaque_region(fill, &[yuna_types::Rect::new(0.0, 0.0, size.w, size.h)]);
             }
         }
+        // Over the wallpaper.
+        batch.move_node(group, Some(root), ZOrder::Top);
         scene.apply(&batch, &mut effects).expect("a scene");
         let config = ViewConfig {
             root,
@@ -921,7 +928,7 @@ mod tests {
         }
     }
 
-    /// The draws and the pictures of `list`, drawn whole.
+    /// The draws and the pictures of `list`'s group, drawn whole.
     fn steps(list: &RenderList, apart: bool) -> (usize, usize) {
         let mut plan = Plan::default();
         plan.make(list, Damage::Whole, apart);
@@ -930,7 +937,24 @@ mod tests {
             .iter()
             .filter(|step| matches!(step, Step::Picture(_)));
         let pictures = pictures.count();
-        (plan.steps.len() - pictures, pictures)
+        let behind = plan.steps.iter().filter(|step| draws(step, 0)).count();
+        (plan.steps.len() - pictures - behind, pictures)
+    }
+
+    fn draws(step: &Step, entry: usize) -> bool {
+        matches!(step, Step::Draw(draw) if draw.source == Source::Entry(entry))
+    }
+
+    /// The pixels of the entry at `index` that `plan` draws.
+    fn drawn(plan: &Plan, index: usize) -> u64 {
+        let draws = plan.steps.iter().filter(|step| draws(step, index));
+        let rects = draws.flat_map(|step| match step {
+            Step::Draw(draw) => &plan.rects[draw.rects.start as usize..draw.rects.end as usize],
+            Step::Picture(_) => &[],
+        });
+        rects
+            .map(|&[_, _, width, height]| u64::from(width) * u64::from(height))
+            .sum()
     }
 
     #[test]
@@ -949,5 +973,15 @@ mod tests {
     fn the_four_corners_of_a_group_are_drawn_at_once() {
         // Each fill at the corners, then elsewhere.
         assert_eq!(steps(&list(1.0, 9.0, true), true), (4, 0));
+    }
+
+    #[test]
+    fn what_a_rounded_group_hides_in_its_middle_is_not_drawn() {
+        for told in [true, false] {
+            let mut plan = Plan::default();
+            plan.make(&list(1.0, 9.0, told), Damage::Whole, true);
+            // The wallpaper shows around the group's box, and in its corners' four squares.
+            assert_eq!(drawn(&plan, 0), 100 * 100 - 80 * 80 + 4 * 9 * 9);
+        }
     }
 }

@@ -53,6 +53,7 @@ pub(crate) struct Set {
     format: vk::Format,
     /// By [`Contents`], then [`Join`].
     entries: [[vk::Pipeline; Join::ALL.len()]; Contents::ALL.len()],
+    /// The last pass; null for a format of pictures alone, which none writes.
     pub(crate) last: vk::Pipeline,
 }
 
@@ -238,10 +239,13 @@ impl Pipelines {
                 ]
             })
             .collect();
-        stages.push([
-            stage(vk::ShaderStageFlags::VERTEX, shaders.vertex),
-            stage(vk::ShaderStageFlags::FRAGMENT, shaders.last),
-        ]);
+        let mut outputs = self.formats.iter().map(|&format| target_format(format));
+        if outputs.any(|output| output == Some(format)) {
+            stages.push([
+                stage(vk::ShaderStageFlags::VERTEX, shaders.vertex),
+                stage(vk::ShaderStageFlags::FRAGMENT, shaders.last),
+            ]);
+        }
 
         let bindings = [vk::VertexInputBindingDescription::default()
             .stride(size_of::<RectInstance>() as u32)

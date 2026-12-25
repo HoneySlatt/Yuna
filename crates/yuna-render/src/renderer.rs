@@ -664,8 +664,8 @@ enum Before {
     Read(Option<u64>),
     /// Copied from, by a capture, holding the list given, if known: its pixels are then kept.
     Copied(Option<u64>),
-    /// Drawn into by this frame, which goes on.
-    Drawn,
+    /// Drawn into by this frame, in the area given alone, which goes on.
+    Drawn(PixelRect),
     /// Read as a picture: what of it is drawn into, cleared first.
     Joined(PixelRect),
 }
@@ -717,8 +717,9 @@ impl Recorder<'_> {
         unsafe { self.gpu.device.cmd_pipeline_barrier2(self.commands, &info) };
     }
 
-    /// Starts drawing into `target`, over what it holds if that is known.
-    fn begin(&self, target: &Target<'_>) {
+    /// Starts drawing into `target`, over what it holds if that is known, and gives the area drawn
+    /// into.
+    fn begin(&self, target: &Target<'_>) -> PixelRect {
         let whole = PixelRect {
             x: 0,
             y: 0,
@@ -745,7 +746,7 @@ impl Recorder<'_> {
         let ((stage, layout), load, area) = match target.before {
             Before::Read(list) => (read, kept(list), whole),
             Before::Copied(list) => (copied, kept(list), whole),
-            Before::Drawn => (drawn, vk::AttachmentLoadOp::LOAD, whole),
+            Before::Drawn(area) => (drawn, vk::AttachmentLoadOp::LOAD, area),
             Before::Joined(area) => (read, vk::AttachmentLoadOp::CLEAR, area),
         };
         let layout = if load == vk::AttachmentLoadOp::LOAD {
@@ -774,7 +775,7 @@ impl Recorder<'_> {
             .store_op(vk::AttachmentStoreOp::STORE)];
         let (width, height) = target.size;
         // Within the image's sides, far below 31 bits.
-        let area = vk::Rect2D::default()
+        let within = vk::Rect2D::default()
             .offset(vk::Offset2D {
                 x: area.x as i32,
                 y: area.y as i32,
@@ -784,7 +785,7 @@ impl Recorder<'_> {
                 height: area.height,
             });
         let info = vk::RenderingInfo::default()
-            .render_area(area)
+            .render_area(within)
             .layer_count(1)
             .color_attachments(&targets);
         let viewport = [vk::Viewport::default()
@@ -797,12 +798,13 @@ impl Recorder<'_> {
         unsafe {
             device.cmd_begin_rendering(self.commands, &info);
             device.cmd_set_viewport(self.commands, 0, &viewport);
-            device.cmd_set_scissor(self.commands, 0, &[area]);
+            device.cmd_set_scissor(self.commands, 0, &[within]);
             // A frame of no rectangle draws nothing, and has no buffer of them.
             if self.rects != vk::Buffer::null() {
                 device.cmd_bind_vertex_buffers(self.commands, 0, &[self.rects], &[0]);
             }
         }
+        area
     }
 
     fn end(&self) {
@@ -907,8 +909,7 @@ impl Entries<'_> {
         if let Some(picture) = first {
             self.picture(picture);
         }
-        self.recorder.begin(&target);
-        target.before = Before::Drawn;
+        target.before = Before::Drawn(self.recorder.begin(&target));
         let [x, y] = to_clip(target.size);
         let replace = set.entry(Contents::Fill, Join::Replace);
         let recorder = self.recorder;
