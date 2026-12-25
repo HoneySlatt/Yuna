@@ -12,8 +12,8 @@
 //! depth bound and a table of descriptions one short of full, so that nodes become inert and the
 //! operations go on acting on them.
 //!
-//! The rasteriser (`common::pixel`) is plain: each pixel composited from black through every
-//! entry, back to front, inside its visible region and rounded corners, blended by its opacity,
+//! The rasteriser (`common::draw_whole`) is plain: black, with every entry laid over it in
+//! order, each inside its visible region and rounded corners, blended by its opacity,
 //! its colours scaled by its description; a buffer sampled at the pixel's centre. A surface's
 //! content is a grid of the generations that last changed each of its pixels, so that a commit
 //! changes exactly what its damage says, as Wayland's damage promises; its colour comes from that

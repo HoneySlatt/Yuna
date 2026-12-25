@@ -521,57 +521,86 @@ fn tint(list: &RenderList, entry: &Entry) -> f64 {
     })
 }
 
-/// The colour of pixel (`x`, `y`) of `list`: the background, black, with every entry laid over it, each inside its visible region and its rounded corners, blended by its opacity,
-/// its colours scaled by its description ([`tint`]). A buffer is sampled at the pixel's centre,
-/// nearest pixel, through the entry's destination, transform and source. The entries of a group the
-/// list names are laid over one another alone, then their picture over the rest, inside the group's
-/// rounded corners, blended by its opacity.
-pub fn pixel(list: &RenderList, contents: &Contents, x: u32, y: u32) -> [f64; 3] {
-    let all = 0..list.entries().len();
-    let [red, green, blue, _] = layers(list, contents, all, list.groups(), (x, y));
-    [red, green, blue]
-}
-
-/// The picture the entries `range` make at a pixel, premultiplied: `groups`, those that hold some of
-/// them, front to back, each before those it holds, as a list names them. Front to back too, up to
-/// the first that hides the rest.
+/// The picture the entries `range` make in `area`, premultiplied: `groups`, those that hold some of
+/// them, front to back, each before those it holds, as a list names them. Front to back too, each
+/// pixel up to the first entry that hides the rest; and entry by entry, each over its own pixels
+/// alone, since a list may hold hundreds.
 fn layers(
     list: &RenderList,
     contents: &Contents,
     range: Range<usize>,
     groups: &[JoinedGroup],
-    (x, y): (u32, u32),
-) -> [f64; 4] {
-    let mut held = [0.0; 4];
+    area: PixelRect,
+) -> Vec<[f64; 4]> {
+    let mut held = vec![[0.0; 4]; (area.width * area.height) as usize];
+    let place = |x: u32, y: u32| ((y - area.y) * area.width + (x - area.x)) as usize;
     let mut end = range.end;
     let mut next = JoinedGroup::split_first(groups);
     while end > range.start {
         let here = next.filter(|(group, _, _)| group.entries.end == end);
-        let laid = if let Some((group, below, rest)) = here {
+        if let Some((group, below, rest)) = here {
             end = group.entries.start;
             next = JoinedGroup::split_first(rest);
-            if !contains(&group.visible, x, y)
-                || !shows_within(group.destination, group.rounding(), x, y)
-            {
-                continue;
+            let shown = common_part(group.visible, area);
+            let picture = layers(list, contents, group.entries.clone(), below, shown);
+            let opacity = f64::from(group.opacity);
+            let mut laid = picture.into_iter();
+            for y in shown.y..shown.y + shown.height {
+                for x in shown.x..shown.x + shown.width {
+                    let [red, green, blue, alpha] = laid.next().expect("a pixel of the picture");
+                    if shows_within(group.destination, group.rounding(), x, y) {
+                        let faded = [
+                            red * opacity,
+                            green * opacity,
+                            blue * opacity,
+                            alpha * opacity,
+                        ];
+                        lay(&mut held[place(x, y)], faded);
+                    }
+                }
             }
-            let picture = layers(list, contents, group.entries.clone(), below, (x, y));
-            picture.map(|channel| channel * f64::from(group.opacity))
         } else {
             end -= 1;
-            entry_at(list, contents, end, x, y)
-        };
-        let left = 1.0 - held[3];
-        for (held, laid_channel) in held.iter_mut().zip(laid) {
-            *held += laid_channel * left;
-        }
-        if laid[3] >= 1.0 {
-            // Exactly, whatever the sum above rounds to.
-            held[3] = 1.0;
-            break;
+            let shown = common_part(list.entries()[end].visible, area);
+            for y in shown.y..shown.y + shown.height {
+                for x in shown.x..shown.x + shown.width {
+                    let held = &mut held[place(x, y)];
+                    if held[3] < 1.0 {
+                        lay(held, entry_at(list, contents, end, x, y));
+                    }
+                }
+            }
         }
     }
     held
+}
+
+/// Lays `laid` behind what a pixel holds.
+fn lay(held: &mut [f64; 4], laid: [f64; 4]) {
+    let left = 1.0 - held[3];
+    if left <= 0.0 {
+        return;
+    }
+    held[0] += laid[0] * left;
+    held[1] += laid[1] * left;
+    held[2] += laid[2] * left;
+    // Exactly 1 behind what hides the rest, whatever the sum rounds to.
+    held[3] = if laid[3] >= 1.0 {
+        1.0
+    } else {
+        held[3] + laid[3] * left
+    };
+}
+
+/// What `a` and `b` share, which may be empty.
+fn common_part(a: PixelRect, b: PixelRect) -> PixelRect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let end = |at: u32, side: u32| u64::from(at) + u64::from(side);
+    let right = end(a.x, a.width).min(end(b.x, b.width));
+    let bottom = end(a.y, a.height).min(end(b.y, b.height));
+    let side = |from: u32, to: u64| to.saturating_sub(u64::from(from)) as u32;
+    let (width, height) = (side(x, right), side(y, bottom));
+    pixels(x, y, width, height)
 }
 
 fn shows_within(place: DeviceRect, radius: f32, x: u32, y: u32) -> bool {
@@ -581,11 +610,11 @@ fn shows_within(place: DeviceRect, radius: f32, x: u32, y: u32) -> bool {
     inside_rounded(px, py, left, top, width, height, f64::from(radius))
 }
 
-/// What the entry at `index` lays at a pixel, premultiplied.
+/// What the entry at `index` lays at a pixel of its visible region, premultiplied.
 fn entry_at(list: &RenderList, contents: &Contents, index: usize, x: u32, y: u32) -> [f64; 4] {
     let entry = &list.entries()[index];
     let place = entry.destination;
-    if !contains(&entry.visible, x, y) || !shows_within(place, entry.corner_radius, x, y) {
+    if !shows_within(place, entry.corner_radius, x, y) {
         return [0.0; 4];
     }
     let (source, alpha) = match entry.content {
@@ -606,8 +635,14 @@ fn entry_at(list: &RenderList, contents: &Contents, index: usize, x: u32, y: u32
         }
     };
     let weight = f64::from(entry.opacity) * alpha;
-    let [red, green, blue] = source.map(|channel| channel * tint(list, entry) * weight);
-    [red, green, blue, weight]
+    let tint = tint(list, entry);
+    let [red, green, blue] = source;
+    [
+        red * tint * weight,
+        green * tint * weight,
+        blue * tint * weight,
+        weight,
+    ]
 }
 
 /// The first pixel where a group said not to be drawn apart shows two of its entries though it
@@ -672,23 +707,27 @@ fn inside_rounded(x: f64, y: f64, rx: f64, ry: f64, width: f64, height: f64, rad
     (x - corner_x).powi(2) + (y - corner_y).powi(2) <= radius * radius
 }
 
-/// `list` drawn whole.
+/// `list` drawn whole, a row of pixels after the other: the background, black, with every entry laid
+/// over it, each inside its visible region and its rounded corners, blended by its opacity, its
+/// colours scaled by its description ([`tint`]). A buffer is sampled at the pixel's centre, nearest
+/// pixel, through the entry's destination, transform and source. The entries of a group the list
+/// names are laid over one another alone, then their picture over the rest, inside the group's
+/// rounded corners, blended by its opacity.
 pub fn draw_whole(list: &RenderList, contents: &Contents) -> Image {
     let (width, height) = list.size();
-    let mut image = Vec::with_capacity((width * height) as usize);
-    for y in 0..height {
-        for x in 0..width {
-            image.push(pixel(list, contents, x, y));
-        }
-    }
-    image
+    let all = 0..list.entries().len();
+    let whole = pixels(0, 0, width, height);
+    layers(list, contents, all, list.groups(), whole)
+        .into_iter()
+        .map(|[red, green, blue, _]| [red, green, blue])
+        .collect()
 }
 
 /// The first pixel, as (`x`, `y`), where `list` drawn over `previous` only inside `rects` differs
 /// from `whole`, `list` drawn whole; `None` if it equals it.
 ///
 /// Inside `rects`, the redraw gives each pixel the colour `whole` holds, since both come from
-/// [`pixel`]; outside, it keeps `previous`'s. So the two images differ exactly where `previous`
+/// the same list; outside, it keeps `previous`'s. So the two images differ exactly where `previous`
 /// and `whole` differ outside `rects`: this finds it without redrawing.
 pub fn redrawn_differs(
     whole: &Image,
