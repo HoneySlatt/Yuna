@@ -1105,7 +1105,7 @@ Yuna's code were not traced.
   no set order between them. Kept: no client found that depends on the order.
 - Two X11 stories failed once each on a machine loaded 40 to 65 times its cores' worth, and
   passed again: `an_x11_window_asks_fullscreen` read `_NET_WM_STATE` empty just after the window
-  took the output's size, and `x11_reads_the_wayland_selection_only_while_an_x11_window_has_the_keyboard`
+  took the output's size, once more in CI on 2026-12-25, and `x11_reads_the_wayland_selection_only_while_an_x11_window_has_the_keyboard`
   read no selection (M2.1). Each looks like a race between the manager's thread and the story's
   reads; neither is reproduced. Two stories, `the_x11_cap_counts_x11_clients_not_xwayland` and
   the 5,000-window flood of `x11_misbehaving.rs`, name the layout's 1,000 where the properties'
