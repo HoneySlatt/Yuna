@@ -75,10 +75,11 @@
 //! A window's popups go with it: drawn just above it, at its rectangle and alpha, called back,
 //! reported presented or discarded, and entering or leaving outputs with its own surfaces.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::time::Duration;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::desktop::utils::{
     OutputPresentationFeedback, SurfacePresentationFeedback,
@@ -670,7 +671,7 @@ impl State {
     /// shows, bottom to top, then those it tells they are visible that the frame does not show
     /// yet ([ADR-0054](../../../docs/adr/0054-motion-sampled-at-presentation-drawn-apart-from-told.md)).
     fn called_back(&self, index: usize, shown: &[Drawn]) -> Vec<WindowId> {
-        let on_frame: HashSet<WindowId> = shown.iter().map(|drawn| drawn.window).collect();
+        let on_frame: FxHashSet<WindowId> = shown.iter().map(|drawn| drawn.window).collect();
         let not_on_frame = self.outputs[index]
             .told
             .iter()
@@ -751,7 +752,7 @@ impl State {
     fn tell_windows(&mut self) {
         // Each window's states, read in one walk of the layout: asking the layout window by
         // window costs a search of each one's workspace, the square of a busy workspace's windows.
-        let states: HashMap<WindowId, LayoutStates> = self
+        let states: FxHashMap<WindowId, LayoutStates> = self
             .layout
             .window_states()
             .into_iter()
@@ -764,10 +765,10 @@ impl State {
                 (window, states)
             })
             .collect();
-        let mut told: HashMap<WindowId, (OutputId, Option<Placed>)> = HashMap::new();
-        let mut placed_anywhere: HashMap<WindowId, Placed> = HashMap::new();
+        let mut told: FxHashMap<WindowId, (OutputId, Option<Placed>)> = FxHashMap::default();
+        let mut placed_anywhere: FxHashMap<WindowId, Placed> = FxHashMap::default();
         for output in &self.outputs {
-            let places: HashMap<WindowId, Placed> = output
+            let places: FxHashMap<WindowId, Placed> = output
                 .placed
                 .iter()
                 .map(|placed| (placed.window, *placed))

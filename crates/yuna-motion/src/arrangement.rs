@@ -6,9 +6,10 @@ mod output;
 mod special;
 mod switch;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
+use rustc_hash::FxHashMap;
 use yuna_layout::{Layout, Placed};
 use yuna_types::{OutputId, Rect, SeatId, WindowId, WorkspaceId};
 
@@ -114,7 +115,7 @@ impl Change {
 #[derive(Debug, Clone)]
 pub struct Motion {
     settings: Settings,
-    outputs: HashMap<OutputId, OutputMotion>,
+    outputs: FxHashMap<OutputId, OutputMotion>,
 }
 
 impl Motion {
@@ -122,7 +123,7 @@ impl Motion {
     pub fn new(settings: Settings) -> Motion {
         Motion {
             settings,
-            outputs: HashMap::new(),
+            outputs: FxHashMap::default(),
         }
     }
 

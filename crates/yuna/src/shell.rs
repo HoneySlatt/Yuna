@@ -29,6 +29,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use rustc_hash::FxHashMap;
 use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::desktop::utils::bbox_from_surface_tree;
 use smithay::utils::{Logical, Rectangle, Serial};
@@ -349,15 +350,15 @@ pub(crate) fn refuse_second_role(role: &impl Resource) {
 /// An output as the descriptions of windows read it (`State::describe_window`): where its frame
 /// draws each window now, each window's place, and when its motion ends.
 struct OutputNow {
-    drawn: HashMap<WindowId, Rect>,
-    places: HashMap<WindowId, Rect>,
+    drawn: FxHashMap<WindowId, Rect>,
+    places: FxHashMap<WindowId, Rect>,
     motion_ends: Option<Duration>,
 }
 
 /// The outputs the descriptions of windows read, each once, when a window it shows is first
 /// described; none for an output Yuna no longer holds.
 #[derive(Default)]
-struct OutputsNow(HashMap<OutputId, Option<OutputNow>>);
+struct OutputsNow(FxHashMap<OutputId, Option<OutputNow>>);
 
 /// What a walk for pages of windows read (`State::describe_windows_pages`), which
 /// [`Counters`](crate::Counters) adds up.
@@ -923,7 +924,7 @@ impl State {
         let mut outputs = OutputsNow::default();
         // Every window's state in one walk of the layout, not one search of a workspace's
         // windows each.
-        let mut states: HashMap<WindowId, WindowInfo> =
+        let mut states: FxHashMap<WindowId, WindowInfo> =
             self.layout.window_states().into_iter().collect();
         // The ids in order are the order windows opened in.
         self.window_ids
@@ -955,7 +956,7 @@ impl State {
         if asks.is_empty() {
             return (Vec::new(), read);
         }
-        let states: HashMap<WindowId, WindowInfo> =
+        let states: FxHashMap<WindowId, WindowInfo> =
             self.layout.window_states().into_iter().collect();
         read.states = states.len() as u64;
         let mut listed: Vec<Vec<WindowId>> = vec![Vec::new(); asks.len()];

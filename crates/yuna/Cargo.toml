@@ -18,6 +18,8 @@ png.workspace = true
 # crate and version Smithay uses: declared, so that Yuna reaches it directly rather than through
 # Smithay's re-exports (the owner, 2026-11-18).
 rustix = { workspace = true, features = ["event", "fs", "mm", "net", "pipe", "process", "time"] }
+# The maps keyed by ids that Yuna gives itself (ADR-0228).
+rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 calloop.workspace = true

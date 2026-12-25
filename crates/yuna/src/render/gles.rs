@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use drm_fourcc::DrmFourcc;
+use rustc_hash::FxHashMap;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::surface::{
@@ -80,7 +81,7 @@ fn damage_tracker(mode: OutputMode) -> OutputDamageTracker {
 /// The windows whose elements a frame is made of.
 #[derive(Clone, Copy)]
 pub(crate) struct Windows<'a> {
-    pub windows: &'a HashMap<WindowId, ObjectId>,
+    pub windows: &'a FxHashMap<WindowId, ObjectId>,
     pub toplevels: &'a HashMap<ObjectId, Toplevel>,
     pub x11: &'a X11Windows,
 }

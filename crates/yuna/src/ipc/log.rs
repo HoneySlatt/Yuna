@@ -42,8 +42,9 @@
 //! buffer.
 
 use std::cell::OnceCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use yuna_types::{SeatId, WindowId};
@@ -336,7 +337,7 @@ pub struct Reading<'a> {
 /// Seats' logs of events, each numbered on its own.
 #[derive(Debug, Default)]
 pub struct EventLog {
-    seats: HashMap<SeatId, SeatEvents>,
+    seats: FxHashMap<SeatId, SeatEvents>,
 }
 
 impl EventLog {

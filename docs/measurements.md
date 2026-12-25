@@ -48,6 +48,9 @@ nix develop -c target/release/examples/instances
   through it takes 59.8 ms at the least, 57.6 without it.
 - **At rest**, 10 s with real applications open (`tests/applications.rs`): no context switch in the
   front nor in the seats' Yunas.
+- **Parity**, the script's whole CI tier on the desktop: it holds, every scenario's own instructions a
+  frame under the baseline's, once the maps of Yuna's ids are hashed by rustc-hash
+  ([ADR-0228](adr/0228-yunas-maps-keyed-by-its-own-ids-hashed-by-rustc-hash.md) has the figures).
 
 ## M2.8e — Yuna's drawing off its event loop (2026-12-25)
 

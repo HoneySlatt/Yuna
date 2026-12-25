@@ -938,6 +938,7 @@ dependencies = [
  "drm-fourcc",
  "png",
  "proptest",
+ "rustc-hash",
  "rustix",
  "serde",
  "serde_json",
@@ -1001,6 +1002,7 @@ name = "yuna-motion"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rustc-hash",
  "yuna-layout",
  "yuna-types",
 ]

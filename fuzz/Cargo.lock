@@ -892,6 +892,7 @@ dependencies = [
  "calloop",
  "drm-fourcc",
  "png",
+ "rustc-hash",
  "rustix",
  "serde",
  "serde_json",
@@ -946,6 +947,7 @@ dependencies = [
 name = "yuna-motion"
 version = "0.1.0"
 dependencies = [
+ "rustc-hash",
  "yuna-layout",
  "yuna-types",
 ]

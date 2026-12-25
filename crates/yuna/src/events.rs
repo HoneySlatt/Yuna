@@ -113,8 +113,8 @@
 //! record of it gone. A change of a window's process id after it opened is not told.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use yuna_ipc::{Command, Event, MAX_EVENT_TEXT, ProtocolError};
 use yuna_layout::{Layout, Placed, WorkspaceInfo};
 use yuna_types::{OutputId, Rect, SeatId, WindowId, WorkspaceId};
@@ -131,9 +131,9 @@ pub(crate) struct EventMarks(Option<Marks>);
 #[derive(Debug, Default)]
 struct Marks {
     /// The windows marked since the last build, by id.
-    windows: HashMap<WindowId, WindowMark>,
+    windows: FxHashMap<WindowId, WindowMark>,
     /// The outputs marked since the last build: added, changed or removed, as the build finds.
-    outputs: HashSet<OutputId>,
+    outputs: FxHashSet<OutputId>,
     /// Whether the layout changed since the last build: a seat's focus may have moved, a
     /// window's state through another's operation, and the workspace an output shows.
     layout_changed: bool,
@@ -156,10 +156,10 @@ struct Marks {
     order: Vec<WindowId>,
     /// Windows' places in their outputs' arrangements, for the arrangement's comparison and a
     /// build: its capacity kept.
-    places: HashMap<WindowId, Arranged>,
+    places: FxHashMap<WindowId, Arranged>,
     /// The workspaces a build listed, for those it told that are listed no more: its capacity
     /// kept.
-    listed: HashSet<WorkspaceId>,
+    listed: FxHashSet<WorkspaceId>,
 }
 
 /// What may have changed of a window since the last build.
@@ -184,19 +184,19 @@ struct WindowMark {
 /// What the builds told, the texts cut as they were told.
 #[derive(Debug, Default)]
 struct Told {
-    windows: HashMap<WindowId, ToldWindow>,
-    outputs: HashMap<OutputId, OutputDescription>,
+    windows: FxHashMap<WindowId, ToldWindow>,
+    outputs: FxHashMap<OutputId, OutputDescription>,
     /// The window each seat focuses, for the seats that focus one.
-    focus: HashMap<SeatId, WindowId>,
+    focus: FxHashMap<SeatId, WindowId>,
     /// The windows told fullscreen, which another window's operation may take out of it.
-    fullscreen: HashSet<WindowId>,
+    fullscreen: FxHashSet<WindowId>,
     /// The windows told minimised, which whoever focuses one brings back.
-    minimised: HashSet<WindowId>,
+    minimised: FxHashSet<WindowId>,
     /// The workspaces told, by id.
-    workspaces: HashMap<WorkspaceId, ToldWorkspace>,
+    workspaces: FxHashMap<WorkspaceId, ToldWorkspace>,
     /// The workspace each output was told it shows: what a change of the layout is compared
     /// with, for a workspace shown that nothing marked.
-    shown: HashMap<OutputId, WorkspaceId>,
+    shown: FxHashMap<OutputId, WorkspaceId>,
 }
 
 /// A workspace as `WorkspaceAdded` and `WorkspaceChanged` tell it, its name cut.
@@ -992,7 +992,7 @@ impl Marks {
 }
 
 /// `window` in `set` when `holds`, out of it otherwise.
-fn keep_if(set: &mut HashSet<WindowId>, window: WindowId, holds: bool) {
+fn keep_if(set: &mut FxHashSet<WindowId>, window: WindowId, holds: bool) {
     if holds {
         set.insert(window);
     } else {

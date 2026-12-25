@@ -1,9 +1,9 @@
 //! One output's motion: the arrangement the layout gave at the last update, the motions running
 //! over it, and what they draw at any time.
 
-use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use yuna_layout::{Layer, Layout, Placed, ShownWorkspaces};
 use yuna_types::{ColumnId, EPSILON, OutputId, Rect, Scale, WindowId, WorkspaceId};
 
@@ -40,9 +40,9 @@ pub(super) struct OutputMotion {
     /// The special workspace's fade, while it runs.
     fade: Option<SpecialFade>,
     /// The offset of each window that has one running.
-    offsets: HashMap<WindowId, Offset>,
+    offsets: FxHashMap<WindowId, Offset>,
     /// The camera of each scrolling workspace drawn.
-    cameras: HashMap<WorkspaceId, Camera>,
+    cameras: FxHashMap<WorkspaceId, Camera>,
     /// The windows told they are visible while the motions run, in increasing order.
     told: Vec<WindowId>,
     /// The windows whose place overlaps the output, in increasing order: those told once the
@@ -202,7 +202,7 @@ impl OutputMotion {
             switch_end: now,
             sliding: Vec::new(),
             fade: None,
-            offsets: HashMap::new(),
+            offsets: FxHashMap::default(),
             cameras,
             told: overlapping.clone(),
             overlapping,
@@ -345,7 +345,7 @@ impl OutputMotion {
         previous: &OutputMotion,
         before: &[&Placed],
         shown: &ShownWorkspaces,
-        instant: &HashSet<WorkspaceId>,
+        instant: &FxHashSet<WorkspaceId>,
         params: SpringParams,
     ) {
         let now = self.updated;
@@ -392,16 +392,16 @@ impl OutputMotion {
         &mut self,
         previous: &OutputMotion,
         before: &[&Placed],
-        instant: &HashSet<WorkspaceId>,
+        instant: &FxHashSet<WorkspaceId>,
         params: SpringParams,
     ) {
         let now = self.updated;
         let tolerance = self.tolerance();
-        let before: HashMap<WindowId, &Placed> = before
+        let before: FxHashMap<WindowId, &Placed> = before
             .iter()
             .map(|&placed| (placed.window, placed))
             .collect();
-        let mut offsets = HashMap::new();
+        let mut offsets = FxHashMap::default();
         for placed in self.drawn_places() {
             let Some(&old) = before.get(&placed.window) else {
                 continue;
@@ -463,7 +463,7 @@ impl OutputMotion {
     /// The windows told they are visible after the update: those told at its time that are
     /// still drawn, and those whose place overlaps the output.
     fn follow_told(&mut self, previous: &OutputMotion) {
-        let drawn: HashSet<WindowId> = self.drawn_places().map(|placed| placed.window).collect();
+        let drawn: FxHashSet<WindowId> = self.drawn_places().map(|placed| placed.window).collect();
         let mut told: Vec<WindowId> = previous
             .told_visible(self.updated)
             .iter()
@@ -762,14 +762,14 @@ fn keeps_its_motion(old: &Placed, new: &Placed) -> bool {
 fn fullscreen_changed<'a>(
     before: &[&Placed],
     after: impl Iterator<Item = &'a Placed>,
-) -> HashSet<WorkspaceId> {
+) -> FxHashSet<WorkspaceId> {
     let key = |placed: &Placed| {
         (placed.fullscreen && placed.layer != Layer::Pinned)
             .then_some((placed.workspace, placed.window))
     };
-    let before: HashSet<(WorkspaceId, WindowId)> =
+    let before: FxHashSet<(WorkspaceId, WindowId)> =
         before.iter().filter_map(|placed| key(placed)).collect();
-    let after: HashSet<(WorkspaceId, WindowId)> = after.filter_map(key).collect();
+    let after: FxHashSet<(WorkspaceId, WindowId)> = after.filter_map(key).collect();
     before
         .symmetric_difference(&after)
         .map(|&(workspace, _)| workspace)
@@ -844,8 +844,8 @@ fn anchor_shift(
 fn column_lefts<'a>(
     places: impl Iterator<Item = &'a Placed>,
     workspace: WorkspaceId,
-) -> HashMap<ColumnId, f64> {
-    let mut lefts = HashMap::new();
+) -> FxHashMap<ColumnId, f64> {
+    let mut lefts = FxHashMap::default();
     for placed in places.filter(|placed| placed.workspace == workspace) {
         if let Some(column) = placed.column {
             lefts

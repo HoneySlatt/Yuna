@@ -26,8 +26,7 @@ mod picture;
 mod read;
 mod tree;
 
-use std::collections::HashMap;
-
+use rustc_hash::FxHashMap;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 use wayland_server::protocol::wl_surface::WlSurface;
 use yuna_colour::steps::{BlendFormat, BlendTarget};
@@ -58,7 +57,7 @@ pub(crate) struct SceneFeed {
     scene: Scene,
     batch: Batch,
     effects: Effects,
-    trees: HashMap<OutputId, OutputTree>,
+    trees: FxHashMap<OutputId, OutputTree>,
     reader: Reader,
     check: FrameCheck,
     /// What every output blends into.
@@ -116,7 +115,7 @@ impl SceneFeed {
             scene: Scene::new(SceneId(0)),
             batch: Batch::new(),
             effects: Effects::new(),
-            trees: HashMap::new(),
+            trees: FxHashMap::default(),
             reader: Reader::default(),
             check: FrameCheck::default(),
             target: BlendTarget::sdr(BlendFormat::Unorm8),

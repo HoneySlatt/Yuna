@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rustc-hash.workspace = true
 yuna-layout = { path = "../yuna-layout" }
 yuna-types = { path = "../yuna-types" }
 

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
+use rustc_hash::FxHashMap;
 use smithay::backend::renderer::Renderer;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::desktop::PopupManager;
@@ -103,7 +104,7 @@ pub(crate) struct State {
     /// Every `xdg_toplevel`, by its surface's id.
     pub toplevels: HashMap<ObjectId, Toplevel>,
     /// The surface of each window the layout holds.
-    pub windows: HashMap<WindowId, ObjectId>,
+    pub windows: FxHashMap<WindowId, ObjectId>,
     /// The ids of `windows`, in order, kept in step with it where a window opens and closes
     /// (`shell.rs`, `State::check_windows`): what the descriptions of windows walk in the order
     /// windows opened, and a page of windows from its cursor (`Compositor::windows_page`).
@@ -268,7 +269,7 @@ impl State {
             default_output: OutputMode::default(),
             retired_globals: Vec::new(),
             toplevels: HashMap::new(),
-            windows: HashMap::new(),
+            windows: FxHashMap::default(),
             window_ids: BTreeSet::new(),
             hidden_frames: crate::frames::HiddenFrames::default(),
             window_counts: HashMap::new(),
