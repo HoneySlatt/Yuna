@@ -18,8 +18,7 @@ use crate::abi::{
 /// it; WLCS 1.8.1 has no test of it.
 pub const DMABUF: &CStr = c"zwp_linux_dmabuf_v1";
 
-/// Each global an agent seat's client is offered, by its interface's name, with its version, in
-/// the order Yuna announces them.
+/// Each global an agent seat's client is offered, by its interface's name, with its version.
 pub const EXTENSIONS: &[(&CStr, u32)] = &[
     (c"wl_compositor", 6),
     (c"wl_subcompositor", 1),
@@ -37,8 +36,10 @@ pub const EXTENSIONS: &[(&CStr, u32)] = &[
     (c"wp_cursor_shape_manager_v1", 2),
     (c"xdg_activation_v1", 1),
     (c"wp_color_manager_v1", 3),
+    (c"wp_security_context_manager_v1", 1),
     (DMABUF, 6),
     (c"zwp_primary_selection_device_manager_v1", 1),
+    (c"ext_data_control_manager_v1", 1),
     (c"zwp_text_input_manager_v3", 1),
     (c"zwlr_screencopy_manager_v1", 3),
     (c"ext_image_copy_capture_manager_v1", 1),

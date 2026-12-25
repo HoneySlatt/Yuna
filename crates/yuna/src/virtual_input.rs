@@ -4,7 +4,7 @@
 //! [ADR-0078](../../../docs/adr/0078-agents-seats-in-one-yuna-frozen-until-stage-2s-core.md),
 //! [ADR-0089](../../../docs/adr/0089-yuna-for-the-owners-other-projects.md)).
 //!
-//! Only the clients of agents' seats see the two globals; the owner's seat never takes their
+//! Only the clients of agents' seats, their sandboxed ones apart, see the two globals; the owner's seat never takes their
 //! input. A device acts on its client's own seat, the one its client connected through: a device
 //! made for another seat's `wl_seat`, which no real client holds, does nothing. Its seat is read
 //! when it is made, and kept while it lives, so that the keys and buttons Smithay releases when
@@ -47,7 +47,8 @@ use wayland_server::{Client, DisplayHandle};
 use yuna_types::SeatId;
 
 use crate::frame_record::{InputDevice, InputKind};
-use crate::seats::seat_of_wl_seat;
+use crate::seats::{seat_of_client, seat_of_wl_seat};
+use crate::security_context::is_trusted;
 use crate::state::{ClientState, OWNER_SEAT, State};
 
 /// The most virtual devices, keyboards and pointers together, one client keeps acting: a test
@@ -81,11 +82,11 @@ impl Acting {
 }
 
 impl VirtualInputState {
-    /// Creates both globals, seen by the clients of agents' seats alone.
+    /// Creates both globals, seen by the clients of agents' seats alone, but the sandboxed ones.
     pub(crate) fn new(display: &DisplayHandle) -> VirtualInputState {
         VirtualInputState {
-            _keyboards: VirtualKeyboardManagerState::new::<State, _>(display, of_an_agents_seat),
-            _pointers: VirtualPointerManagerState::new::<State, _>(display, of_an_agents_seat),
+            _keyboards: VirtualKeyboardManagerState::new::<State, _>(display, may_give_input),
+            _pointers: VirtualPointerManagerState::new::<State, _>(display, may_give_input),
             keyboards: HashMap::new(),
             pointers: HashMap::new(),
             modifiers: HashMap::new(),
@@ -132,11 +133,9 @@ impl VirtualInputState {
     }
 }
 
-/// Whether `client` belongs to an agent's seat; none that Yuna did not insert does.
-fn of_an_agents_seat(client: &Client) -> bool {
-    client
-        .get_data::<ClientState>()
-        .is_some_and(|state| state.seat != OWNER_SEAT)
+/// Whether `client` may give input: one of an agent's seat, outside a sandbox.
+fn may_give_input(client: &Client) -> bool {
+    seat_of_client(client) != OWNER_SEAT && is_trusted(client)
 }
 
 impl VirtualKeyboardHandler for State {

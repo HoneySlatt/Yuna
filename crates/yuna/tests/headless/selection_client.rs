@@ -271,7 +271,12 @@ impl SelectionClient {
 
     /// A client with an `ext_data_control_device_v1` alone, as a clipboard manager has.
     pub fn connect_data_control(compositor: &mut Compositor) -> SelectionClient {
-        let mut selection_client = SelectionClient::bind(compositor, OWNER_SEAT, None);
+        SelectionClient::connect_data_control_to(compositor, OWNER_SEAT)
+    }
+
+    /// [`SelectionClient::connect_data_control`], as a client of `seat`.
+    pub fn connect_data_control_to(compositor: &mut Compositor, seat: SeatId) -> SelectionClient {
+        let mut selection_client = SelectionClient::bind(compositor, seat, None);
         let qh = selection_client.queue.handle();
         let state = &mut selection_client.state;
         let seat = state.seat.clone().expect("wl_seat");

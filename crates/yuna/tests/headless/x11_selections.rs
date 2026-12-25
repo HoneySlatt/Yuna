@@ -1340,6 +1340,25 @@ fn a_wayland_source_destroyed_or_its_client_gone_releases_the_x11_selection() {
     });
 }
 
+/// A data-control copy's source destroyed by its client: the X11 selection Yuna held for it is
+/// released, as for any other source.
+#[test]
+fn a_data_control_source_destroyed_releases_the_x11_selection() {
+    let mut seat = X11Seat::new("sel-control-gone", &[at_1_5()], ClockMode::Real, off());
+    let client = seat.client();
+    let mut manager = SelectionClient::connect_data_control_to(&mut seat.compositor, seat.seat);
+    let copied = manager.control_set_clipboard(&[TEXT]);
+    manager.roundtrip(&mut seat.compositor);
+    let (client, ()) = step(&mut seat.compositor, client, |client| {
+        owner_becomes(client, atoms_of(client).CLIPBOARD, true)
+    });
+    manager.destroy_source(copied);
+    manager.roundtrip(&mut seat.compositor);
+    let (_client, ()) = step(&mut seat.compositor, client, |client| {
+        owner_becomes(client, atoms_of(client).CLIPBOARD, false)
+    });
+}
+
 /// A time of X11's server now, as ICCCM has a program get one: a property of `window` appended
 /// nothing, its notification's time.
 fn server_time(client: &mut X11Client, window: Window) -> Result<Timestamp, String> {

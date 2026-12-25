@@ -36,7 +36,8 @@ use yuna_types::SeatId;
 
 use super::{DragSource, MAX_DEVICES_PER_CLIENT, SelectionOwner};
 use crate::seats::{seat_of_client, seat_of_wl_seat};
-use crate::state::{OWNER_SEAT, State};
+use crate::security_context::is_trusted;
+use crate::state::State;
 use crate::xwayland::Selection;
 
 /// How many MIME types a source offers, and how many bytes their names hold together. A program
@@ -647,7 +648,8 @@ impl Dispatch<ZwpPrimarySelectionOfferV1, SelectionOffer> for State {
     }
 }
 
-/// Who sees `ext-data-control-v1`: every client of the owner's seat; no agent's client.
+/// `ext-data-control-v1` is seen by every client but the sandboxed ones, of any seat: a device
+/// reaches its client's own seat alone.
 impl GlobalDispatch<ExtDataControlManagerV1, Manager> for State {
     fn bind(
         _state: &mut State,
@@ -661,7 +663,7 @@ impl GlobalDispatch<ExtDataControlManagerV1, Manager> for State {
     }
 
     fn can_view(client: Client, _global: &Manager) -> bool {
-        seat_of_client(&client) == OWNER_SEAT
+        is_trusted(&client)
     }
 }
 

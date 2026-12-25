@@ -160,11 +160,10 @@ read again.
   desktop's libinput, at Stage 2b.
 - The modal hint of `xdg-dialog-v1` is read but not used: a modal dialog does not yet keep its
   parent from the focus. Paid at Stage 2c.
-- `ext-data-control-v1` is offered to every client of the owner's seat: any of them can read and
-  set the clipboard and the primary selection without the focus. It is filtered per client at Stage
-  2a, M2.14 (selections and text), through security-context or a rule for privileged clients, with
-  one seat per Yuna ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)). No
-  agent's client sees it: a clipboard manager does not work on an agent's seat.
+- A sandbox engine shares its listening socket with Yuna (`security_context.rs`), and could make it
+  block again and take a connection in the moment between Yuna's `fcntl` and its `accept`: Yuna's
+  loop would wait there until another program connects. Linux has no accept that never waits on a
+  shared socket. Kept: an engine is no sandboxed program, and already acts as the user.
 - A Wayland drag's icon (`wl_drag_icon`) is dropped, and the cursors clients ask are recorded,
   not drawn: a capture shows neither, and a client asking cursors painted into its frames gets
   none. An X11 drag's icon is a menu, drawn. Touch has no drag: Yuna has no touch. Since M2.7b
@@ -731,11 +730,6 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   answering none, and puts on the `PATH` a `sway` and a `swaymsg` that fail, which `--display`
   checks for and never runs. Kept: a later `measure.py` that runs either in `--display` fails the
   test, as it should, and needs the test changed.
-- `ext-data-control-v1` is offered to the owner's seat alone, so `yuna --headless --agent-seat`
-  has none: SlimeEngine's check of it runs in `yuna --headless` instead, where no virtual input
-  is offered. A test of both together waits for Stage 2a, M2.14 (selections and text):
-  [ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md) decided one seat per
-  Yuna.
 - A virtual keyboard with its own keymap switches its seat's keyboard to it at each of its keys,
   and Yuna's own keys switch it back: an agent's `keyboard` tool and a virtual keyboard used in
   turn send a keymap to the focused client at each change. A seat's keyboard has one state for
@@ -968,11 +962,6 @@ Yuna's code were not traced.
   rest), with Yuna's own drags.
 - A Wayland drag released over an X11 window relies on the order in which Smithay's drag grab
   ends its source and then calls its handler; a story holds it.
-- An `ext-data-control-v1` source destroyed while it is the owner's seat's selection still
-  clears it silently: Yuna's patch of Smithay (patch 6) tells of `wl_data_source`s and primary
-  sources alone. The X11 selection Yuna holds for it stays until an X11 program asks for it, which
-  finds it gone, is refused, and releases it. Paid at Stage 2a, M2.14 (selections and text), with
-  Yuna's own data control.
 - Between X11 and Wayland, the targets `MULTIPLE`, `SAVE_TARGETS` and `DELETE` are refused: an
   X11 clipboard manager cannot keep a Wayland selection after its source goes, and nothing asks
   several targets at once of Yuna yet. Kept: nothing asks them.

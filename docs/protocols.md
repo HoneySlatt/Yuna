@@ -14,7 +14,8 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
   `Not planned` with its reason; the `Not decided` rows are those no application needs, or that
   Yuna or another protocol replaces.
   `Offered, every client` reads a client of any seat; `the owner's seat alone` and `agents' seats
-  alone` read one kind of seat; `Xwayland alone`, a seat's Xwayland.
+  alone` read one kind of seat; `Xwayland alone`, a seat's Xwayland; `outside a sandbox`, every
+  client but those a sandbox engine isolates through `security-context-v1`.
 - **Who needs it**: the clients read in their sources ([survey](survey.md#wayland-protocols-the-rivals-and-the-clients))
   and the owner's projects ([client needs](client-needs.md)).
 - **niri, KWin, Hyprland**: what each offers, from the [survey](survey.md#wayland-protocols-the-rivals-and-the-clients)
@@ -38,11 +39,11 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
 | cursor-shape-v1 | `wp_cursor_shape_manager_v1` | Offered, every client | SDL3 | Y | Y2 | Y2 |
 | drm-lease-v1 | — | Not planned: no use of VR | SteamVR, Monado, Xwayland | Y | Y1 | Y1 |
 | ext-background-effect-v1 | — | Planned, Stage 6 ([client needs](client-needs.md)) | Hollow | Y | Y1 | Y1 |
-| ext-data-control-v1 | `ext_data_control_manager_v1` | Offered, the owner's seat alone | Clipboard managers, SlimeEngine | Y | Y1 | Y1 |
+| ext-data-control-v1 | `ext_data_control_manager_v1` | Offered, every client outside a sandbox, its own seat's selections ([ADR-0220](adr/0220-sensitive-protocols-hidden-from-sandboxed-programs-data-control-on-every-seat.md)) | Clipboard managers, SlimeEngine | Y | Y1 | Y1 |
 | ext-foreign-toplevel-list-v1 | — | Planned, 2b: a shell on top ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) | — | Y1* | N | Y1 |
 | ext-idle-notify-v1 | — | Planned, 2c: idle is Yuna's ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) | Chromium | Y | Y2 | Y2 |
-| ext-image-capture-source-v1 | `ext_output_image_capture_source_manager_v1` | Offered, outputs alone, every client ([ADR-0121](adr/0121-captures-what-is-seen-at-the-logical-size.md)) | grim, the portals | N (main: Y) | N | Y |
-| ext-image-copy-capture-v1 | `ext_image_copy_capture_manager_v1` | Offered, every client, its own seat's outputs ([ADR-0121](adr/0121-captures-what-is-seen-at-the-logical-size.md)) | grim, wf-recorder, the portals | N (main: Y) | N | Y1 |
+| ext-image-capture-source-v1 | `ext_output_image_capture_source_manager_v1` | Offered, outputs alone, every client outside a sandbox ([ADR-0121](adr/0121-captures-what-is-seen-at-the-logical-size.md)) | grim, the portals | N (main: Y) | N | Y |
+| ext-image-copy-capture-v1 | `ext_image_copy_capture_manager_v1` | Offered, every client outside a sandbox, its own seat's outputs ([ADR-0121](adr/0121-captures-what-is-seen-at-the-logical-size.md)) | grim, wf-recorder, the portals | N (main: Y) | N | Y1 |
 | ext-session-lock-v1 | — | Planned, 2b ([ADR-0108](adr/0108-the-lock-begun-by-yuna-a-dead-or-frozen-locker-relieved.md)) | Hollow | Y | N | Y1 |
 | ext-transient-seat-v1 | — | Not decided: no application needs it | — | N | N | N |
 | ext-workspace-v1 | — | Planned, 2b: a shell on top ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) | — | Y | N | Y1 |
@@ -50,7 +51,7 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
 | fractional-scale-v1 | `wp_fractional_scale_manager_v1` | Offered, every client | SDL3, Aerith | Y | Y1 | Y1 |
 | linux-drm-syncobj-v1 | — | Planned, 2a, M2.15, in the queue of commits; NVIDIA's driver needs it ([ADR-0082](adr/0082-the-requirements-of-stage-2s-core-its-bets-made-rules-or-deferred.md)) | Mesa's Vulkan WSI, Xwayland, Chromium | N | Y1 | Y1 |
 | pointer-warp-v1 | — | Planned, 2c ([ADR-0061](adr/0061-yunas-uses.md)) | Wine, Godot | N | Y1 | Y1 |
-| security-context-v1 | — | Planned, Stage 6: sandboxed programs kept from sensitive protocols | Flatpak | Y | Y1 | Y1 |
+| security-context-v1 | `wp_security_context_manager_v1` | Offered, every client outside a sandbox; what it hides from the others, the rows say ([ADR-0220](adr/0220-sensitive-protocols-hidden-from-sandboxed-programs-data-control-on-every-seat.md)) | Flatpak | Y | Y1 | Y1 |
 | single-pixel-buffer-v1 | — | Planned, 2c | mpv | N (in its tests alone) | Y1 | Y1 |
 | tearing-control-v1 | — | Planned, Stage 4 | Mesa's Vulkan WSI, Xwayland | N | Y1 | Y1 |
 | xdg-activation-v1 | `xdg_activation_v1` | Offered, every client | SDL3, Firefox | Y | Y1 | Y1 |
@@ -76,7 +77,7 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
 | xdg-output-unstable-v1 | `zxdg_output_manager_v1` | Offered, v3, every client | uwui's measures | Y | Y3 | Y3 |
 | xwayland-keyboard-grab-unstable-v1 | — | Planned, Stage 2 ([ADR-0066](adr/0066-yunas-own-x11-window-manager-on-x11rb.md)) | Xwayland | N | Y | N |
 | input-method-unstable-v2 | — | Planned, 2c | Input methods | Y | N | Y1 |
-| virtual-keyboard-unstable-v1 | `zwp_virtual_keyboard_manager_v1` | Offered, agents' seats alone ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)) | Pluto's bench, SlimeEngine's tests | Y | N | Y1 |
+| virtual-keyboard-unstable-v1 | `zwp_virtual_keyboard_manager_v1` | Offered, agents' seats alone, outside a sandbox ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)) | Pluto's bench, SlimeEngine's tests | Y | N | Y1 |
 | wayland-drm | — | Not decided: replaced by `linux-dmabuf-v1` | — | Y2* | N | Y2 |
 | wlr-data-control-unstable-v1 | — | Planned, 2c | Wine, older clipboard managers | Y | N | Y2 |
 | wlr-export-dmabuf-unstable-v1 | — | Not decided: no application needs it | — | N | N | N |
@@ -86,8 +87,8 @@ refuses will say why here. A test, `crates/yuna/tests/headless/protocols.rs`, co
 | wlr-layer-shell-unstable-v1 | — | Planned, 2b: a shell on top ([ADR-0107](adr/0107-what-yuna-does-itself-and-what-it-leaves-to-the-shell.md)) | Hollow, Amane | Y | Y5 | Y5 |
 | wlr-output-management-unstable-v1 | — | Planned, 2c, for kanshi and wlr-randr | — | Y | N | Y4 |
 | wlr-output-power-management-unstable-v1 | — | Not decided: no application needs it | — | N | N | Y1 |
-| wlr-screencopy-unstable-v1 | `zwlr_screencopy_manager_v1` | Offered, v3, every client, its own seat's outputs ([ADR-0121](adr/0121-captures-what-is-seen-at-the-logical-size.md)) | uwui's measures, older grim and wf-recorder | Y | N | Y3 |
-| wlr-virtual-pointer-unstable-v1 | `zwlr_virtual_pointer_manager_v1` | Offered, agents' seats alone ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)) | uwui's measures, Pluto's bench, SlimeEngine's tests | Y | N | Y2 |
+| wlr-screencopy-unstable-v1 | `zwlr_screencopy_manager_v1` | Offered, v3, every client outside a sandbox, its own seat's outputs ([ADR-0121](adr/0121-captures-what-is-seen-at-the-logical-size.md)) | uwui's measures, older grim and wf-recorder | Y | N | Y3 |
+| wlr-virtual-pointer-unstable-v1 | `zwlr_virtual_pointer_manager_v1` | Offered, agents' seats alone, outside a sandbox ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)) | uwui's measures, Pluto's bench, SlimeEngine's tests | Y | N | Y2 |
 | xdg-session-management-v1 | — | Planned, 2c: session restore and windows back after a reboot ([ADR-0080](adr/0080-what-survives-a-failure-and-yunas-own-panics.md), [ADR-0061](adr/0061-yunas-uses.md)) | Chromium, Firefox | N | Y | N |
 | text-input-unstable-v1 | — | Not decided: no application needs it | — | N | Y | Y1 |
 | xdg-foreign-unstable-v1 | — | Not decided: replaced by v2 | — | N | N | N |

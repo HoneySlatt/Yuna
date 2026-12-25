@@ -16,6 +16,7 @@ use crate::selection_client::SelectionClient;
 use crate::selection_client::SelectionEvent::{
     Clipboard, ControlClipboard, ControlPrimary, Primary,
 };
+use crate::virtual_input_client::VirtualDriver;
 use crate::{
     BLUE, LEAD, OUTPUT, RED, advance_to, assert_rests, boundary, manual_compositor, millis,
     open_and_commit, run_armed_deadlines,
@@ -743,4 +744,71 @@ fn a_seat_remembers_its_last_actions_alone() {
     assert!(!two.copy(BEHIND, click));
     tap(&mut two, 1);
     assert!(two.copy(BEHIND, click));
+}
+
+/// Data control and virtual input together on an agent's seat, as a program's own test drives it:
+/// a virtual pointer clicks the window, whose client copies in answer; the data-control client
+/// reads that copy, and its own is offered to the client. The data-control client of another seat
+/// is told nothing of it.
+#[test]
+fn data_control_serves_its_own_seat_beside_virtual_input() {
+    let (mut compositor, seat, other_seat) = two_seats();
+    let mut client = SelectionClient::connect_to(&mut compositor, seat);
+    client.take_pointer(&mut compositor);
+    open(&mut compositor, &mut client.client);
+    let mut manager = SelectionClient::connect_data_control_to(&mut compositor, seat);
+    let mut elsewhere = SelectionClient::connect_data_control_to(&mut compositor, other_seat);
+    let mut driver = VirtualDriver::connect(&mut compositor, seat);
+    let pointer = driver.add_pointer(None);
+    driver.move_to(pointer, (100, 100), (1920, 1080));
+    driver.button(pointer, BUTTON_LEFT, true);
+    driver.button(pointer, BUTTON_LEFT, false);
+    driver.roundtrip(&mut compositor);
+    client.roundtrip(&mut compositor);
+
+    let copied = client.set_clipboard(&[TEXT], client.press_serial());
+    client.roundtrip(&mut compositor);
+    manager.roundtrip(&mut compositor);
+    assert_eq!(
+        manager.state.events,
+        [
+            ControlClipboard(None),
+            ControlPrimary(None),
+            ControlClipboard(Some(0))
+        ]
+    );
+    let pipe = manager.receive(0, TEXT);
+    manager.roundtrip(&mut compositor);
+    client.roundtrip(&mut compositor);
+    client.answer(copied, b"Yuna");
+    assert_eq!(pipe.read_all(), b"Yuna");
+
+    manager.control_set_clipboard(&["text/uri-list"]);
+    manager.roundtrip(&mut compositor);
+    client.roundtrip(&mut compositor);
+    assert!(client.source(copied).cancelled);
+    let offer = client.state.offers.last().expect("an offer");
+    assert_eq!(offer.mime_types, ["text/uri-list"]);
+
+    elsewhere.roundtrip(&mut compositor);
+    assert_eq!(
+        elsewhere.state.events,
+        [ControlClipboard(None), ControlPrimary(None)]
+    );
+}
+
+/// A copy through data control, which names no action, counts as an answer to the seat's last: a
+/// client left behind does not undo it with an older click.
+#[test]
+fn a_data_control_copy_is_not_undone_by_an_older_click() {
+    let mut two = TwoWindows::open();
+    let click = two.click(BEHIND);
+    two.click(FRONT);
+    settle(&mut two.compositor);
+    let mut manager = SelectionClient::connect_data_control_to(&mut two.compositor, two.seat);
+    let own = manager.control_set_clipboard(&[TEXT]);
+    manager.roundtrip(&mut two.compositor);
+    assert!(two.copy(BEHIND, click));
+    manager.roundtrip(&mut two.compositor);
+    assert!(!manager.source(own).cancelled);
 }

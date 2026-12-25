@@ -423,6 +423,9 @@ Terms Yuna uses in a sense of its own, or that a newcomer may not know.
   own. It detects a process that reaches the owner's display, devices, runtime folder or bus, and
   refuses its case; it prevents nothing
   ([`sandbox.rs`](../crates/yuna-bench/src/sandbox.rs)).
+- **Sandboxed client**: a program that a sandbox engine, such as Flatpak, isolates and connects
+  through `wp-security-context-v1`: it never sees the sensitive protocols
+  ([ADR-0220](adr/0220-sensitive-protocols-hidden-from-sandboxed-programs-data-control-on-every-seat.md)).
 - **Seat**: a set of input devices, a pointer and a keyboard, with its own focus. Each agent has
   one, apart from the owner's, with its own outputs and Wayland socket; a client belongs to the
   seat whose socket it came through ([ADR-0138](adr/0138-agents-seats-one-seat-per-yuna-from-stage-2s-core.md)). Its **handle** is

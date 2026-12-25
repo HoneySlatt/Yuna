@@ -1,9 +1,9 @@
 //! `docs/protocols.md` is true of the globals Yuna announces
 //! ([ADR-0058](../../../../docs/adr/0058-what-yuna-takes-from-the-owners-other-projects.md)):
 //! the rows `Offered` name every global a client of the owner's seat and one of an agent's seat
-//! are shown, and no other. A row says to whom before any `;`: `the owner's seat alone`, `agents' seats alone`,
-//! `Xwayland alone`, never shown to either here, or `when the renderer imports a format`, shown
-//! or not as the renderer can.
+//! are shown, and no other. A row says to whom before any `;`: `the owner's seat alone`, `agents'
+//! seats alone`, `Xwayland alone`, never shown to either here, or `when the renderer imports a
+//! format`, shown or not as the renderer can. `outside a sandbox` is `sandbox.rs`'s to check.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -24,8 +24,16 @@ enum ShownTo {
     IfTheRendererImports,
 }
 
-/// Each global the rows `Offered` name, with whom it is shown to.
-fn offered_globals() -> Vec<(String, ShownTo)> {
+/// A row `Offered`.
+struct Offered {
+    /// The globals it names.
+    globals: Vec<String>,
+    shown_to: ShownTo,
+    /// Whether it is hidden from the clients a sandbox isolates.
+    outside_a_sandbox: bool,
+}
+
+fn offered_rows() -> Vec<Offered> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/protocols.md");
     let text = std::fs::read_to_string(&path).expect("docs/protocols.md");
     let mut offered = Vec::new();
@@ -61,9 +69,22 @@ fn offered_globals() -> Vec<(String, ShownTo)> {
             .filter(|name| !name.is_empty())
             .collect();
         assert!(!names.is_empty(), "an offered row names no global: {line}");
-        offered.extend(names.into_iter().map(|name| (name, shown_to)));
+        offered.push(Offered {
+            globals: names,
+            shown_to,
+            outside_a_sandbox: yuna.contains("outside a sandbox"),
+        });
     }
     offered
+}
+
+/// The globals a sandboxed client never sees, as the rows say.
+pub fn hidden_from_sandboxes() -> Vec<String> {
+    offered_rows()
+        .into_iter()
+        .filter(|row| row.outside_a_sandbox)
+        .flat_map(|row| row.globals)
+        .collect()
 }
 
 fn interfaces(client: &Client) -> BTreeSet<String> {
@@ -84,7 +105,7 @@ fn the_offered_rows_are_the_globals_announced() {
     run_armed_deadlines(&mut compositor);
     let owner = Client::connect(&mut compositor);
     let on_agent = Client::connect_to(&mut compositor, agent);
-    let offered = offered_globals();
+    let offered = offered_rows();
     let dmabuf_offered = compositor.dmabuf_format_count() > 0;
 
     for (seat, client, own) in [
@@ -93,13 +114,13 @@ fn the_offered_rows_are_the_globals_announced() {
     ] {
         let expected: BTreeSet<String> = offered
             .iter()
-            .filter(|(_, shown_to)| match shown_to {
+            .filter(|row| match row.shown_to {
                 ShownTo::Everyone => true,
                 ShownTo::IfTheRendererImports => dmabuf_offered,
                 ShownTo::Xwayland => false,
-                kind => *kind == own,
+                kind => kind == own,
             })
-            .map(|(name, _)| name.clone())
+            .flat_map(|row| row.globals.clone())
             .collect();
         let announced = interfaces(client);
         assert_eq!(

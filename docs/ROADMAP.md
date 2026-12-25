@@ -383,10 +383,9 @@ latency and frames at least as good as gamescope's.
 - The overview, Umbriel's, itself niri's improved ([ADR-0110](adr/0110-the-layouts-and-their-behaviours.md));
   Alt-Tab with previews, the capture tool's polish, a colour picker; snap zones for floating
   windows; shapes that morph ([ADR-0062](adr/0062-the-compositors-comfort-and-look.md)).
-- Sandboxed applications kept from sensitive protocols; capture and new keyboards asked, allowed
-  or refused per program; reduced transparency for blur and glass; a cross-fade on a change of
-  theme; corners and shadows for windows that draw their own frame; effects lighter on battery
-  ([ADR-0064](adr/0064-what-the-best-desktops-taught-yuna.md)).
+- Capture and new keyboards asked, allowed or refused per program; reduced transparency for blur
+  and glass; a cross-fade on a change of theme; corners and shadows for windows that draw their own
+  frame; effects lighter on battery ([ADR-0064](adr/0064-what-the-best-desktops-taught-yuna.md)).
 
 **Exit.** Each effect's GPU time and power measured and within budget; the owner approves the look.
 

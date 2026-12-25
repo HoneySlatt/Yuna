@@ -53,6 +53,7 @@ use crate::render::{Device, RendererKind, SessionRenderer};
 use crate::rest::DrawCause;
 use crate::screencopy::ScreencopyState;
 use crate::seats::{SeatData, seat_id};
+use crate::security_context::{SandboxNumber, Sandboxes};
 use crate::selection::Selections;
 use crate::shell::Toplevel;
 use crate::{ClientArrival, ClientProcess, Error};
@@ -142,10 +143,12 @@ pub(crate) struct State {
     pub timer_fired: bool,
     pub stop_requested: bool,
     pub woke: bool,
-    /// The seats whose socket paused on an `accept` error in this round, and those whose pause
-    /// ended (`Compositor::pause_and_resume_sockets`).
-    pub paused_sockets: Vec<SeatId>,
-    pub resumed_sockets: Vec<SeatId>,
+    /// The sockets that paused on an `accept` error in this round, and those whose pause ended
+    /// (`Compositor::pause_and_resume_sockets`).
+    pub paused_sockets: Vec<ListeningId>,
+    pub resumed_sockets: Vec<ListeningId>,
+    /// The seats' sandboxes (`security_context.rs`).
+    pub sandboxes: Sandboxes,
     pub departed_clients: DepartedClients,
     /// The clients served since they were last taken, once someone watches them
     /// (`Compositor::watch_client_arrivals`): none is kept otherwise. It holds at most the
@@ -283,6 +286,10 @@ impl State {
             woke: false,
             paused_sockets: Vec::new(),
             resumed_sockets: Vec::new(),
+            sandboxes: {
+                crate::security_context::manager_global(dh);
+                Sandboxes::default()
+            },
             departed_clients: DepartedClients::default(),
             client_arrivals: None,
             pidfd_refusal_warned: false,
@@ -387,16 +394,45 @@ impl State {
     }
 }
 
+/// A socket Yuna accepts clients on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ListeningId {
+    /// A seat's own.
+    Seat(SeatId),
+    /// A sandbox's of this seat.
+    Sandbox(SeatId, SandboxNumber),
+}
+
+impl ListeningId {
+    /// The seat of the clients it accepts.
+    pub(crate) fn seat(self) -> SeatId {
+        match self {
+            ListeningId::Seat(seat) | ListeningId::Sandbox(seat, _) => seat,
+        }
+    }
+}
+
+/// Which globals a client is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// Its own seat's, as every client that came through its seat's socket.
+    OwnSeat,
+    /// Every seat's and output's: only for tests of what a client holding another seat's globals
+    /// would get (`Compositor::connect_client_seeing_every_seat`).
+    EverySeat,
+    /// Its own seat's but the sensitive ones: a program its sandbox isolates
+    /// (`security_context.rs`).
+    Sandboxed,
+}
+
 /// What Yuna keeps for each client.
 #[derive(Debug)]
 pub(crate) struct ClientState {
     pub compositor: CompositorClientState,
     /// The seat it belongs to: the one whose socket it connected through.
     pub seat: SeatId,
-    /// Whether it is shown every seat's and output's globals, not only its own seat's: only for
-    /// tests of what a client holding another seat's globals would get
-    /// (`Compositor::connect_client_seeing_every_seat`).
-    pub sees_every_seat: bool,
+    /// Which globals it is shown.
+    pub access: Access,
     /// The Xwayland it is, by its id, if it is its seat's Xwayland: one Wayland client for all
     /// of the seat's X11 programs
     /// ([ADR-0067](../../../docs/adr/0067-one-xwayland-per-seat-on-demand-behind-a-cookie.md)).
@@ -420,14 +456,14 @@ pub(crate) struct ClientState {
 impl ClientState {
     pub(crate) fn new(
         seat: SeatId,
-        sees_every_seat: bool,
+        access: Access,
         process: ClientProcess,
         departed: DepartedClients,
     ) -> ClientState {
         ClientState {
             compositor: CompositorClientState::default(),
             seat,
-            sees_every_seat,
+            access,
             xwayland: None,
             window_cap_logged: AtomicBool::new(false),
             waits_bound_logged: AtomicBool::new(false),

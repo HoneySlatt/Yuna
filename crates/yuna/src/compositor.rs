@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
@@ -37,8 +37,9 @@ use crate::output::{OutputMode, output_error};
 use crate::render::{Device, RendererKind, SessionRenderer};
 use crate::rest::{RestCounts, Source, Wake, insert_source};
 use crate::scene::SceneFeed;
+use crate::security_context::{Sandbox, SandboxNumber};
 use crate::selection::SelectionRead;
-use crate::state::{OWNER_SEAT, State};
+use crate::state::{Access, ListeningId, OWNER_SEAT, State};
 use crate::xwayland::{DrawnX11Menu, Selection, X11Display, Xwayland, XwaylandConfig};
 
 /// The most bytes of events Yuna keeps for one client that does not read them: 1 MiB, as KWin,
@@ -475,7 +476,9 @@ pub struct Compositor {
     timer: Option<(RegistrationToken, Duration, Wake)>,
     /// The source of each seat's socket: the owner's, when it listens, and each agent's that
     /// listens.
-    seat_sockets: HashMap<SeatId, RegistrationToken>,
+    sockets: HashMap<ListeningId, RegistrationToken>,
+    /// What tells that each sandbox served ends, and its seat.
+    sandbox_ends: HashMap<SandboxNumber, (SeatId, RegistrationToken)>,
     /// The parity script's injected cost, with the `parity-canary` feature alone (`canary.rs`).
     canary: ParityCanary,
     /// What the [`Waker`]s it gave each task ping, by the task's name, once one was asked: kept,
@@ -553,7 +556,7 @@ impl Compositor {
             },
         )
         .map_err(|e| Error::EventLoop(e.error.to_string()))?;
-        let mut seat_sockets = HashMap::new();
+        let mut sockets = HashMap::new();
         let socket_name = match socket {
             Some(socket) => {
                 let name = socket
@@ -561,7 +564,7 @@ impl Compositor {
                     .map(OsStr::to_os_string)
                     .ok_or_else(|| Error::Socket("the socket has no name".to_owned()))?;
                 let token = insert_seat_socket(&handle, OWNER_SEAT, socket)?;
-                seat_sockets.insert(OWNER_SEAT, token);
+                sockets.insert(ListeningId::Seat(OWNER_SEAT), token);
                 tracing::info!(socket = ?name, "listening");
                 Some(name)
             }
@@ -608,7 +611,8 @@ impl Compositor {
             state,
             socket_name,
             timer: None,
-            seat_sockets,
+            sockets,
+            sandbox_ends: HashMap::new(),
             canary,
             wakers: Vec::new(),
             event_watchers: 0,
@@ -640,7 +644,7 @@ impl Compositor {
     /// input, focus or serials. Refused as [`Compositor::connect_client_to`] is.
     pub fn connect_client_seeing_every_seat(&mut self, seat: SeatId) -> Result<UnixStream, Error> {
         let (ours, theirs) = UnixStream::pair().map_err(|e| Error::EventLoop(e.to_string()))?;
-        self.state.insert_client(seat, ours, true)?;
+        self.state.insert_client(seat, ours, Access::EverySeat)?;
         Ok(theirs)
     }
 
@@ -689,7 +693,7 @@ impl Compositor {
         if seat == OWNER_SEAT || self.state.seat(seat).is_none() {
             return Err(Error::Refused(format!("no agent seat {}", seat.0)));
         }
-        if self.seat_sockets.contains_key(&seat) {
+        if self.sockets.contains_key(&ListeningId::Seat(seat)) {
             return Err(Error::Refused(format!("seat {} listens already", seat.0)));
         }
         Ok(())
@@ -703,7 +707,7 @@ impl Compositor {
         path: &Path,
     ) -> Result<(), Error> {
         let token = insert_seat_socket(&self.event_loop.handle(), seat, socket)?;
-        self.seat_sockets.insert(seat, token);
+        self.sockets.insert(ListeningId::Seat(seat), token);
         if let Some(xwayland) = &mut self.xwayland {
             let folder = crate::xwayland::folder_beside(path);
             xwayland.add_seat(seat, &folder, &self.event_loop.handle());
@@ -741,9 +745,18 @@ impl Compositor {
         if let Err(error) = self.display.flush_clients() {
             tracing::debug!(%error, "flushing the clients failed");
         }
-        if let Some(token) = self.seat_sockets.remove(&seat) {
+        if let Some(token) = self.sockets.remove(&ListeningId::Seat(seat)) {
             // Dropping the source drops its socket, which removes its file and its lock.
             self.event_loop.handle().remove(token);
+        }
+        let sandboxes: Vec<SandboxNumber> = self
+            .sandbox_ends
+            .iter()
+            .filter(|(_, (of, _))| *of == seat)
+            .map(|(&number, _)| number)
+            .collect();
+        for number in sandboxes {
+            self.stop_serving_sandbox(number);
         }
         if let Some(xwayland) = &mut self.xwayland {
             xwayland.remove_seat(seat, &self.event_loop.handle());
@@ -1024,6 +1037,7 @@ impl Compositor {
             self.timer = None;
         }
         self.pause_and_resume_sockets()?;
+        self.serve_sandboxes();
         if let Some(xwayland) = &mut self.xwayland {
             xwayland.handle_notes(&mut self.state, &self.event_loop.handle());
         }
@@ -1069,24 +1083,85 @@ impl Compositor {
         Ok(())
     }
 
-    /// Arms a timer of [`SOCKET_PAUSE`] for each seat socket that paused on an `accept` error,
-    /// and listens again on each whose pause ended, while its seat lives.
+    /// Serves the sandboxes committed since the last round, and stops serving those that ended.
+    fn serve_sandboxes(&mut self) {
+        for sandbox in std::mem::take(&mut self.state.sandboxes.committed) {
+            let (number, seat) = (sandbox.number, sandbox.seat);
+            if let Err(error) = self.serve_sandbox(sandbox) {
+                tracing::warn!(%error, seat = seat.0, "a sandbox cannot be served");
+                self.stop_serving_sandbox(number);
+                self.state.sandboxes.free_place(seat);
+            }
+        }
+        for number in std::mem::take(&mut self.state.sandboxes.ended) {
+            if let Some(seat) = self.stop_serving_sandbox(number) {
+                self.state.sandboxes.free_place(seat);
+            }
+        }
+    }
+
+    /// Accepts the clients of `sandbox` on its seat, until its other end hangs up.
+    fn serve_sandbox(&mut self, sandbox: Sandbox) -> Result<(), Error> {
+        let Sandbox {
+            number,
+            seat,
+            sockets,
+        } = sandbox;
+        let handle = self.event_loop.handle();
+        // Asked for nothing, `poll` still tells a hang-up; what may be written there is no news.
+        let end = insert_source(
+            &handle,
+            Wake::of_seat(Source::SeatSocket, seat),
+            Generic::new(sockets.close, Interest::EMPTY, Mode::Level),
+            move |_, _, state| {
+                state.sandboxes.ended.push(number);
+                Ok(PostAction::Disable)
+            },
+        )
+        .map_err(|e| Error::EventLoop(e.error.to_string()))?;
+        self.sandbox_ends.insert(number, (seat, end));
+        let token = insert_source(
+            &handle,
+            Wake::of_seat(Source::SeatSocket, seat),
+            Generic::new(sockets.listener, Interest::READ, Mode::Level),
+            move |_, listener, state| Ok(accept_sandboxed(listener, seat, number, state)),
+        )
+        .map_err(|e| Error::EventLoop(e.error.to_string()))?;
+        self.sockets
+            .insert(ListeningId::Sandbox(seat, number), token);
+        Ok(())
+    }
+
+    /// Closes what Yuna holds of sandbox `number`: its programs connected already stay. Returns
+    /// its seat, if it was served.
+    fn stop_serving_sandbox(&mut self, number: SandboxNumber) -> Option<SeatId> {
+        let handle = self.event_loop.handle();
+        let (seat, end) = self.sandbox_ends.remove(&number)?;
+        handle.remove(end);
+        if let Some(token) = self.sockets.remove(&ListeningId::Sandbox(seat, number)) {
+            handle.remove(token);
+        }
+        Some(seat)
+    }
+
+    /// Arms a timer of [`SOCKET_PAUSE`] for each socket that paused on an `accept` error,
+    /// and listens again on each whose pause ended, while it is served.
     fn pause_and_resume_sockets(&mut self) -> Result<(), Error> {
         let handle = self.event_loop.handle();
-        for seat in std::mem::take(&mut self.state.paused_sockets) {
+        for socket in std::mem::take(&mut self.state.paused_sockets) {
             insert_source(
                 &handle,
-                Wake::of_seat(Source::SocketPause, seat),
+                Wake::of_seat(Source::SocketPause, socket.seat()),
                 Timer::from_duration(SOCKET_PAUSE),
                 move |_, _, state| {
-                    state.resumed_sockets.push(seat);
+                    state.resumed_sockets.push(socket);
                     TimeoutAction::Drop
                 },
             )
             .map_err(|e| Error::EventLoop(e.error.to_string()))?;
         }
-        for seat in std::mem::take(&mut self.state.resumed_sockets) {
-            if let Some(token) = self.seat_sockets.get(&seat) {
+        for socket in std::mem::take(&mut self.state.resumed_sockets) {
+            if let Some(token) = self.sockets.get(&socket) {
                 handle
                     .enable(token)
                     .map_err(|e| Error::EventLoop(e.to_string()))?;
@@ -1585,7 +1660,7 @@ impl Compositor {
     #[doc(hidden)]
     pub fn connect_client_keyed(&mut self, seat: SeatId) -> Result<(ClientKey, UnixStream), Error> {
         let (ours, theirs) = UnixStream::pair().map_err(|e| Error::EventLoop(e.to_string()))?;
-        let client = self.state.insert_client(seat, ours, false)?;
+        let client = self.state.insert_client(seat, ours, Access::OwnSeat)?;
         Ok((ClientKey(client), theirs))
     }
 
@@ -1914,12 +1989,12 @@ fn insert_seat_socket(
         move |_, socket, state| {
             loop {
                 match socket.accept() {
-                    Ok(Some(stream)) => state.accept_connection(seat, stream),
+                    Ok(Some(stream)) => state.accept_connection(seat, stream, Access::OwnSeat),
                     Ok(None) => return Ok(PostAction::Continue),
                     // Rests a moment rather than spin on a connection it cannot take.
                     Err(error) => {
                         tracing::warn!(%error, seat = seat.0, "a seat's socket pauses");
-                        state.paused_sockets.push(seat);
+                        state.paused_sockets.push(ListeningId::Seat(seat));
                         return Ok(PostAction::Disable);
                     }
                 }
@@ -1927,6 +2002,46 @@ fn insert_seat_socket(
         },
     )
     .map_err(|e| Error::EventLoop(e.error.to_string()))
+}
+
+/// Accepts the clients waiting on `listener`, sandbox `number`'s of `seat`, as its sandboxed
+/// clients. Out of descriptors, it pauses as a seat's socket does; a socket that fails otherwise,
+/// shut down by its engine, will never accept again, and the sandbox ends.
+fn accept_sandboxed(
+    listener: &UnixListener,
+    seat: SeatId,
+    number: SandboxNumber,
+    state: &mut State,
+) -> PostAction {
+    loop {
+        // Each time: the engine shares the socket, and may have made it block.
+        let accepted = listener
+            .set_nonblocking(true)
+            .and_then(|()| listener.accept());
+        let error = match accepted {
+            Ok((stream, _)) => {
+                state.accept_connection(seat, stream, Access::Sandboxed);
+                continue;
+            }
+            Err(error) => error,
+        };
+        match error.raw_os_error().map(Errno::from_raw_os_error) {
+            Some(Errno::AGAIN) => return PostAction::Continue,
+            Some(Errno::INTR | Errno::CONNABORTED) => {}
+            Some(Errno::MFILE | Errno::NFILE | Errno::NOBUFS | Errno::NOMEM) => {
+                tracing::warn!(%error, seat = seat.0, "a sandbox's socket pauses");
+                state
+                    .paused_sockets
+                    .push(ListeningId::Sandbox(seat, number));
+                return PostAction::Disable;
+            }
+            _ => {
+                tracing::debug!(%error, seat = seat.0, "a sandbox ends: its socket failed");
+                state.sandboxes.ended.push(number);
+                return PostAction::Disable;
+            }
+        }
+    }
 }
 
 /// Why a socket in `XDG_RUNTIME_DIR` could not be made, for its user.

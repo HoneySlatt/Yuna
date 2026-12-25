@@ -2,7 +2,7 @@
 //! modules: a thin layer over Yuna's captures (`capture.rs`)
 //! ([ADR-0038](../../../docs/adr/0038-captures-coordinates-windows-and-wayland.md)).
 //!
-//! Every client sees the globals; a client captures only its own seat's outputs: a session of
+//! Every client but a sandboxed one sees the globals; a client captures only its own seat's outputs: a session of
 //! another seat's output is stopped. A frame is copied at an output's refresh, never at once,
 //! so that a client asking frames again and again costs one copy a refresh at most. A session's
 //! frame is the output's newest, at its next refresh, armed if needed, when the output drew since
@@ -39,6 +39,7 @@ use crate::OutputMode;
 use crate::capture::{Destination, Failure};
 use crate::output::to_i32;
 use crate::seats::seat_of_client;
+use crate::security_context::is_trusted;
 use crate::state::State;
 use wayland_server::backend::ClientId;
 
@@ -66,12 +67,14 @@ pub(crate) struct ScreencopyState {
 }
 
 impl ScreencopyState {
-    /// Announces the globals to every client.
+    /// Announces the globals to every client but the sandboxed ones.
     pub(crate) fn new(display: &wayland_server::DisplayHandle) -> ScreencopyState {
         ScreencopyState {
             _sources: ImageCaptureSourceState::new(),
-            output_sources: OutputCaptureSourceState::new::<State>(display),
-            copy: ImageCopyCaptureState::new::<State>(display),
+            output_sources: OutputCaptureSourceState::new_with_filter::<State, _>(
+                display, is_trusted,
+            ),
+            copy: ImageCopyCaptureState::new_with_filter::<State, _>(display, is_trusted),
             sessions: Vec::new(),
         }
     }

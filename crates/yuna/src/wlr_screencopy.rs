@@ -4,7 +4,7 @@
 //! ([ADR-0089](../../../docs/adr/0089-yuna-for-the-owners-other-projects.md),
 //! [ADR-0038](../../../docs/adr/0038-captures-coordinates-windows-and-wayland.md)).
 //!
-//! Every client sees the global; a client captures only its own seat's outputs: a frame of
+//! Every client but a sandboxed one sees the global; a client captures only its own seat's outputs: a frame of
 //! another seat's output fails. A frame is one copy of an output, whole or a region of it in its
 //! logical coordinates, cut to the output, at its physical size, into a `wl_shm` buffer of
 //! `XRGB8888` or `ARGB8888`; Yuna offers no dmabuf and draws no cursor, so `overlay_cursor` is
@@ -42,6 +42,7 @@ use yuna_types::{OutputId, Rect};
 use crate::capture::{Destination, physical_area};
 use crate::screencopy::{FORMATS, copy_into_shm};
 use crate::seats::seat_of_client;
+use crate::security_context::is_trusted;
 use crate::state::State;
 
 /// The version Yuna offers: the protocol's last.
@@ -53,7 +54,7 @@ const OFFERED_FORMAT: Format = Format::Xrgb8888;
 /// The global's data.
 pub(crate) struct ManagerGlobal;
 
-/// Creates the global, which every client sees.
+/// Creates the global.
 pub(crate) fn manager_global(display: &DisplayHandle) {
     display.create_global::<State, ZwlrScreencopyManagerV1, _>(VERSION, ManagerGlobal);
 }
@@ -190,6 +191,10 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ManagerGlobal> for State {
         data_init: &mut DataInit<'_, State>,
     ) {
         data_init.init(resource, Arc::new(ManagerCopies::default()));
+    }
+
+    fn can_view(client: Client, _global: &ManagerGlobal) -> bool {
+        is_trusted(&client)
     }
 }
 

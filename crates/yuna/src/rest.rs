@@ -63,7 +63,8 @@ pub enum Source {
     /// A client sent something or hung up: the Wayland display's descriptor, which every client
     /// shares; [`RestCounts::clients`] names them.
     Clients,
-    /// A client connected through a seat's socket.
+    /// A client connected through a seat's socket, or a sandbox's of the seat, or that sandbox
+    /// ended (`security_context.rs`).
     SeatSocket,
     /// The drawing a client's commit waited for is done (`waits.rs`).
     ClientFence,

@@ -45,7 +45,7 @@ use crate::frame_record::SeatRecord;
 use crate::keymap::{KeyboardLayout, SeatKeymap};
 use crate::popups::ActivePopupGrab;
 use crate::sent_actions::SentActions;
-use crate::state::{ClientState, OWNER_SEAT, State};
+use crate::state::{Access, ClientState, OWNER_SEAT, State};
 use crate::{ClientArrival, ClientProcess, Error};
 
 /// The layout every agent's keyboard starts with: the same on every machine and in CI, whatever
@@ -262,7 +262,7 @@ pub(crate) fn seat_of_client(client: &Client) -> SeatId {
 pub(crate) fn belongs_to(client: &Client, seat: SeatId) -> bool {
     client
         .get_data::<ClientState>()
-        .is_some_and(|state| state.seat == seat || state.sees_every_seat)
+        .is_some_and(|state| state.seat == seat || state.access == Access::EverySeat)
 }
 
 /// The seat the client of `surface` belongs to; the owner's for a surface whose client is gone.
@@ -365,13 +365,13 @@ impl State {
     /// the processes above it, read in `/proc` now and checked through the peer's pidfd, which
     /// says whether it had exited since it connected ([`ClientProcess::accepted`]). Refused for
     /// a seat that does not exist, and, before anything of the client is read, for one that
-    /// serves [`MAX_CLIENTS_PER_SEAT`] clients already. With `sees_every_seat`, it is shown
-    /// every seat's globals, for tests alone. Returns the client's id.
+    /// serves [`MAX_CLIENTS_PER_SEAT`] clients already. It is shown the globals of `access`.
+    /// Returns the client's id.
     pub(crate) fn insert_client(
         &mut self,
         seat: SeatId,
         stream: UnixStream,
-        sees_every_seat: bool,
+        access: Access,
     ) -> Result<ClientId, Error> {
         if self.is_full(seat) {
             return Err(Error::Refused(format!(
@@ -380,16 +380,17 @@ impl State {
                 seat.0
             )));
         }
-        self.serve_client(seat, stream, sees_every_seat)
+        self.serve_client(seat, stream, access)
     }
 
-    /// Serves a client that connected through `seat`'s socket, or, past
+    /// Serves a client that connected through `seat`'s socket, or a sandbox's, shown the globals
+    /// of `access`, or, past
     /// [`MAX_CLIENTS_PER_SEAT`], closes its connection at once and counts it
     /// ([`State::refuse_connection`]).
-    pub(crate) fn accept_connection(&mut self, seat: SeatId, stream: UnixStream) {
+    pub(crate) fn accept_connection(&mut self, seat: SeatId, stream: UnixStream, access: Access) {
         if self.is_full(seat) {
             self.refuse_connection(seat, stream);
-        } else if let Err(error) = self.serve_client(seat, stream, false) {
+        } else if let Err(error) = self.serve_client(seat, stream, access) {
             tracing::warn!(%error, seat = seat.0, "a client could not connect");
         }
     }
@@ -444,7 +445,7 @@ impl State {
         &mut self,
         seat: SeatId,
         stream: UnixStream,
-        sees_every_seat: bool,
+        access: Access,
     ) -> Result<ClientId, Error> {
         // None for a peer outside Yuna's PID namespace, which the kernel gives as pid 0.
         let pid = yuna_process::peer_credentials(stream.as_fd())
@@ -456,12 +457,7 @@ impl State {
             let pidfd = yuna_process::peer_pidfd(stream.as_fd());
             ClientProcess::accepted(pid, pidfd, &mut self.pidfd_refusal_warned)
         };
-        let data = ClientState::new(
-            seat,
-            sees_every_seat,
-            process,
-            self.departed_clients.clone(),
-        );
+        let data = ClientState::new(seat, access, process, self.departed_clients.clone());
         self.insert_client_state(stream, data)
     }
 
@@ -479,7 +475,12 @@ impl State {
         pid: i32,
     ) -> Result<(), Error> {
         let process = ClientProcess::unread(Some(pid));
-        let mut data = ClientState::new(seat, false, process, self.departed_clients.clone());
+        let mut data = ClientState::new(
+            seat,
+            Access::OwnSeat,
+            process,
+            self.departed_clients.clone(),
+        );
         data.xwayland = Some(server);
         // Before it can bind a global, so that it never sees an output unscaled.
         data.compositor.set_client_scale(scale);
@@ -616,6 +617,7 @@ impl State {
             return Ok(());
         };
         // While Yuna still knows the seat.
+        self.sandboxes.forget_seat(id);
         self.forget_seat_selections(id);
         self.forget_seat_text_fields(id);
         let mut removed = self.seats.remove(index);

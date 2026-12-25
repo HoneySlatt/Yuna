@@ -47,6 +47,7 @@ mod popups;
 mod protocols;
 mod random_requests;
 mod rest;
+mod sandbox;
 mod scale;
 mod screencopy;
 mod seams;

@@ -265,6 +265,7 @@ wires the crate behind a switch.
 | [`keymap.rs`](../crates/yuna/src/keymap.rs) | an agent's seat's keymap, and which keys type each keysym |
 | [`text_input.rs`](../crates/yuna/src/text_input.rs) | `text-input-v3`, Yuna as the input method of agents' seats |
 | [`virtual_input.rs`](../crates/yuna/src/virtual_input.rs) | the virtual keyboard and pointer of agents' seats' clients |
+| [`security_context.rs`](../crates/yuna/src/security_context.rs) | `wp-security-context-v1`: sandboxes' sockets, and which clients see the sensitive protocols |
 | [`sent_actions.rs`](../crates/yuna/src/sent_actions.rs) | the last keys and buttons each seat's clients were sent |
 | [`selection/`](../crates/yuna/src/selection/mod.rs) | the clipboard, the primary selection, data control and a drag's data; the selections Yuna holds itself |
 | [`capture.rs`](../crates/yuna/src/capture.rs) | captures: which frame, which pixels, the image's mapping |
@@ -704,6 +705,10 @@ bus.
   with its process (`ClientProcess`), read once when Yuna accepts it. Its windows open on that
   seat's workspaces, and every focus of a seat is on its own clients' surfaces. Yuna's fork of
   Smithay shows each client only its own seat's `wl_seat` and outputs.
+- **A sandboxed client** came through a socket that a sandbox engine gave Yuna for the programs it
+  isolates ([`security_context.rs`](../crates/yuna/src/security_context.rs)). It belongs to the
+  engine's seat, and never sees the sensitive protocols: data control, captures, virtual input
+  ([ADR-0220](adr/0220-sensitive-protocols-hidden-from-sandboxed-programs-data-control-on-every-seat.md)).
 - **Who a client is.** For an agent's seat, Yuna takes the peer's pidfd at the accept
   (`SO_PEERPIDFD`, `yuna-process`), reads the processes above it in `/proc`, then polls the
   pidfd: a peer still running had its pid all along, so the record is its own (`Identity`); one
@@ -925,8 +930,8 @@ place pixels are read back, on the state thread ([debt](debt.md#captures)).
   reached the frame's boundary.
 - **A client's capture**, through `ext-image-copy-capture-v1`
   ([`screencopy.rs`](../crates/yuna/src/screencopy.rs)) or `wlr-screencopy-unstable-v1`
-  ([`wlr_screencopy.rs`](../crates/yuna/src/wlr_screencopy.rs)). Every client sees the globals,
-  and captures only its own seat's outputs. A frame is copied at a refresh, once for all the
+  ([`wlr_screencopy.rs`](../crates/yuna/src/wlr_screencopy.rs)). Every client outside a
+  sandbox sees the globals, and captures only its own seat's outputs. A frame is copied at a refresh, once for all the
   frames waiting, so that a client asking again and again costs one copy a refresh at most. A
   later frame waits for a refresh that draws something, so that a recorder costs nothing at rest.
   Each client, and all of them together, keep a bounded number of captures waiting

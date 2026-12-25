@@ -757,8 +757,7 @@ fn activation_and_the_clipboard_keep_to_their_seat() {
     assert_ne!(focused_b, Some(spy_window_1));
 
     let data_control = "ext_data_control_manager_v1".to_owned();
-    assert!(!on_a.state.globals.contains(&data_control));
-    assert!(!spy.state.globals.contains(&data_control));
+    assert!(on_a.state.globals.contains(&data_control));
     assert!(owner.state.globals.contains(&data_control));
 }
 

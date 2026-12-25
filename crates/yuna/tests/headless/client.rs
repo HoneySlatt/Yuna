@@ -234,7 +234,8 @@ impl Client {
         Client::connect_through(compositor, stream)
     }
 
-    fn connect_through(
+    /// Connects through `stream`, already connected to a socket `compositor` serves.
+    pub fn connect_through(
         compositor: &mut Compositor,
         stream: std::os::unix::net::UnixStream,
     ) -> Client {
