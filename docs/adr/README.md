@@ -81,7 +81,7 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0058](0058-what-yuna-takes-from-the-owners-other-projects.md) | What Yuna takes from the owner's other projects | Superseded by 0109, and 0116, 0118, 0125 and 0126; superseded in part by 0080; amends 0007, 0010, 0016, 0023 and 0046; amended by 0061 |
 | [0059](0059-reduced-motion-nothing-slides-fades-stay.md) | Reduced motion: nothing slides, fades stay | Superseded by 0109; amends 0055 |
 | [0060](0060-development-first-agents-in-their-own-yuna.md) | Development first: agents never hold back for a game, each in its own Yuna | Superseded by 0115, and 0116; amends 0003 and 0015 |
-| [0061](0061-yunas-uses.md) | Yuna's uses: creation, capture, games, HDR per display, development | Accepted; superseded in part by 0109 and 0110; amends 0007, 0010 and 0058 |
+| [0061](0061-yunas-uses.md) | Yuna's uses: creation, capture, games, HDR per display, development | Accepted; superseded in part by 0109, 0110 and 0216; amends 0007, 0010 and 0058 |
 | [0062](0062-the-compositors-comfort-and-look.md) | The compositor's comfort and look | Accepted; superseded in part by 0109, 0110, 0121 and 0130; amends 0005 and 0010 |
 | [0063](0063-vulkan-alone-and-uwui-for-what-yuna-draws.md) | Vulkan alone, and uwui for what Yuna draws and for Hollow | Superseded by 0073; supersedes 0041; amends 0004, 0012 and 0057 |
 | [0064](0064-what-the-best-desktops-taught-yuna.md) | What the best desktops taught Yuna | Accepted; superseded in part by 0107, 0108, 0110, 0129 and 0168; amends 0019 and 0057; amended by 0065 |
@@ -234,3 +234,4 @@ below is written by `scripts/adr-index.py --write`; `scripts/check.sh` checks it
 | [0213](0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md) | Colours joined as applications author them, computed in light, the panel once at the end | Accepted; supersedes 0134; supersedes in part 0206 |
 | [0214](0214-yuna-never-alters-the-picture-to-protect-a-panel.md) | Yuna never alters the picture to protect a panel | Accepted; supersedes 0130 |
 | [0215](0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md) | A floating X11 window opens where it asks, and stays above if it asks | Accepted; supersedes in part 0110 |
+| [0216](0216-a-window-never-captured-is-hidden-from-what-asks-yuna.md) | A window never captured is hidden from what asks Yuna | Accepted; supersedes in part 0061 |

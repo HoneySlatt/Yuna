@@ -1084,6 +1084,11 @@ above where they differ.
 - Recorders that read the display through the kernel (gpu-screen-recorder, Sunshine) bypass the
   compositor, thus any rule that hides a window. *(inferred)*
 - KWin, niri and Hyprland hide chosen windows from casts.
+- Sunshine captures through `wlr-screencopy`, a portal or the kernel, and sends input through uinput
+  ([its configuration](https://github.com/LizardByte/Sunshine/blob/master/docs/configuration.md)).
+  Steam's streaming takes the portal's PipeWire stream on Wayland; users report a black picture on
+  Hyprland, a second stream that hangs on KDE, and a prompt for remote input on GNOME and KDE
+  ([Steam's issues](https://github.com/ValveSoftware/steam-for-linux/issues)). *(reported)*
 
 **Creation and 3D**
 

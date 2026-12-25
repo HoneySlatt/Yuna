@@ -24,12 +24,12 @@ Every milestone ends with the definition of done in [`AGENTS.md`](../AGENTS.md#d
 - **M2.7c**, **M2.8a**, **M2.8a2**, **M2.8b** and **M2.8c** done on 2026-12-24 (ADR-0202 to
   ADR-0208). Waiting for the owner: M2.8b's frame timed on the laptop
   ([owner runs](owner-runs.md)). Next: **M2.8d**.
-- **A design session on Yuna's uses** runs from 2026-12-25, building nothing: its facts are in the
+- **A design session on Yuna's uses** was held on 2026-12-25, building nothing: its facts are in the
   [survey](survey.md#the-uses-of-a-desktop-read-on-2026-12-25). Decided: the parts and repositories
   (ADR-0212); colour
   ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md));
   games before the image; no OLED care (ADR-0214); floating X11 windows open where they ask
-  (ADR-0215). To put to the owner: captures, VR, accessibility, remote desktop.
+  (ADR-0215); Sunshine and Steam's streaming a condition of 2c's exit.
 - The owner works on `main` directly: push only a state where `scripts/check.sh` passes, and
   follow CI to green after each push.
 - **Field watch** every six weeks
@@ -117,8 +117,8 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 - **M2.8f What colour asks of the core**
   ([ADR-0213](adr/0213-colours-joined-as-applications-author-them-computed-in-light-the-panel-once-at-the-end.md)):
   a group faded or rounded marked in the render list and drawn as one picture; the blend target's
-  curve and the luminance of 1.0; the code's references to ADR-0134 moved. *Done when* a half-opaque window over its subsurface shows
-  nothing it hides.
+  curve and the luminance of 1.0; the code's references to ADR-0134 moved. *Done when* a
+  half-opaque window over its subsurface shows nothing it hides.
 - **M2.9 Vulkan the default.** GLES, EGL and their globals removed. *Done when* the processor
   tier meets its budget, Yuna's own code allocates nothing a frame, and the start budget holds.
 - **M2.10 Captures and the GPU's loss.** Readback off the loop; `wlr-screencopy` with dmabufs and
@@ -177,9 +177,9 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   ([ADR-0062](adr/0062-the-compositors-comfort-and-look.md)).
 - Layout behaviours the owner uses in Umbriel and ADR-0005 does not list: maximize-to-edges
   (Mod+Alt+M) and per-window heights in a column (Mod+Ctrl+Shift+R, Mod+Shift+Minus/Equal).
-- The RemoteDesktop and InputCapture portals, for remote control or a mouse shared between
-  machines, once a concrete use asks for them, with consent each session, an indicator and a
-  shortcut that stops them ([ADR-0057](adr/0057-what-yuna-does-and-what-the-shell-does.md)).
+- The RemoteDesktop and InputCapture portals, for remote control, which the owner wants without
+  hurry, or a mouse shared between machines, with an indicator and a shortcut that stops them;
+  whether it connects with nobody there is open ([ADR-0057](adr/0057-what-yuna-does-and-what-the-shell-does.md)).
 - A settings application, apart from Hollow, on uwui, opened from its control centre: it sets
   Yuna through Yuna's commands or an include of its own, and is the first client of an
   output-management protocol ([ADR-0064](adr/0064-what-the-best-desktops-taught-yuna.md)).

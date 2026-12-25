@@ -4,7 +4,8 @@
   [0010](0010-animations-and-effects.md),
   [0058](0058-what-yuna-takes-from-the-owners-other-projects.md); superseded in part by
   [0109](0109-animations-and-effects-what-moves-reduced-motion-and-games.md) (point 9, effects in
-  games), [0110](0110-the-layouts-and-their-behaviours.md) (point 3's focus guard)
+  games), [0110](0110-the-layouts-and-their-behaviours.md) (point 3's focus guard),
+  [0216](0216-a-window-never-captured-is-hidden-from-what-asks-yuna.md) (point 2, a window never captured)
 - Date: 2026-11-14
 
 ## Context

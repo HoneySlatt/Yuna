@@ -23,7 +23,7 @@ Its uses, and the owner's programs that stand for them ([ADR-0061](adr/0061-yuna
 | Development by hand | Zed, VS Code, Neovim, browsers, Podman, QEMU | XWayland, virtual machines' keyboard grab, a test output in a window |
 | Development by agents | Pluto, Claude Code, the owner's projects | a headless Yuna each, MCP, traces, logs, accessibility tree, situations on demand |
 | Office, the web and trading | LibreOffice, Brave, Firefox, Element, Signal | portals, sharing, picture in picture, windows back in place after a reboot |
-| Games | Steam, Heroic, emulators | VRR without flicker, tearing, scanout, pointer lock, gamescope nested |
+| Games | Steam, Heroic, emulators, Sunshine | VRR without flicker, tearing, scanout, pointer lock, gamescope nested |
 | Films and series | mpv, Jellyfin, browsers | exact cadence, HDR per display, tones mapped once |
 | Capture and streaming | OBS, Discord | captures that cost a game no frame, HDR or SDR, windows never captured |
 | Creation, 3D included | Kdenlive, Resolve, GIMP, Krita, Inkscape, Blender, Wine plugins, Magnolia, Unreal, SlimeEngine | colour measured, Wine and plugin windows placed, pointer warp |
@@ -315,8 +315,13 @@ on the KMS mock pass. The owner then sets 2c's scope from 2a's and 2b's figures.
   ([ADR-0172](adr/0172-hidden-windows-get-no-frame-callbacks-hidden-games-keep-their-pace.md)).
 - The owner's uses ([ADR-0061](adr/0061-yunas-uses.md)): tablets, pointer warp, `xdg-foreign`;
   floating X11 windows opened where they ask and kept above, Wine's, plugins' and trading programs'
-  ([ADR-0215](adr/0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md)); `keyboard-shortcuts-inhibit`; windows never captured; a test output in a
+  ([ADR-0215](adr/0215-a-floating-x11-window-opens-where-it-asks-and-stays-above-if-it-asks.md)); `keyboard-shortcuts-inhibit`; windows never captured
+  ([ADR-0216](adr/0216-a-window-never-captured-is-hidden-from-what-asks-yuna.md)); a test output in a
   window; picture in picture; windows back in place after a reboot, on by default.
+- Games streamed to another device by Sunshine and by Steam, first among these for the owner
+  (2026-12-25): a portal's permission kept from one stream to the next, streams started and stopped
+  again and again. If Steam's mouse and keyboard need the RemoteDesktop portal, it is put to the
+  owner then.
 - Hot corners; tabbed columns; focus following the mouse and floating windows' sizes remembered,
   as settings ([ADR-0062](adr/0062-the-compositors-comfort-and-look.md)).
 - What the best desktops taught
@@ -330,7 +335,8 @@ on the KMS mock pass. The owner then sets 2c's scope from 2a's and 2b's figures.
   [client needs](client-needs.md)): the programs that capture told to the shell; a greeter mode
   under greetd.
 
-**Exit.** The owner uses Yuna for a week in place of niri; the budgets of rest, motion, input and
+**Exit.** The owner uses Yuna for a week in place of niri; a game is streamed by Sunshine and by
+Steam, twice in a row; the budgets of rest, motion, input and
 power are met on the high tier and the laptop; the architecture and stability scenarios pass;
 Smithay is no longer in `Cargo.lock`.
 
@@ -349,8 +355,9 @@ stages keep their numbers.
   ([ADR-0137](adr/0137-planes-yunas-own-allocator-scanout-and-the-cursor-plane-at-2b.md)), game mode; games told apart in the
   fullscreen state; settings for what a game turns off ([ADR-0061](adr/0061-yunas-uses.md)).
 - gamescope nested in Yuna, tested; a smaller game scaled by the display hardware where it can;
-  virtual outputs for streaming; a capture that costs a game no frame; the Steam Deck's touch
-  and on-screen keyboard; a living-room session of one fullscreen application ([ADR-0064](adr/0064-what-the-best-desktops-taught-yuna.md)).
+  virtual outputs for streaming, at the size and rate the receiving device asks; the focused game's
+  video memory protected (`dmem.low`), studied; a capture that costs a game no frame; the Steam
+  Deck's touch and on-screen keyboard; a living-room session of one fullscreen application ([ADR-0064](adr/0064-what-the-best-desktops-taught-yuna.md)).
 
 **Exit.** The owner's games run with their VRR flicker measured below the bar's figure, and
 latency and frames at least as good as gamescope's.
@@ -389,6 +396,9 @@ latency and frames at least as good as gamescope's.
 The user's own shaders; accessibility: Yuna's own interfaces read by a screen reader, a
 magnifier, high contrast, sticky and slow keys; shortcut modes; then the audit
 before 1.0.
+
+Declined by the owner on 2026-12-25: an instant replay of the last seconds of a game, which OBS and
+other recorders give; drawing on the screen and showing clicks and keys.
 
 ## 6. Release map
 
