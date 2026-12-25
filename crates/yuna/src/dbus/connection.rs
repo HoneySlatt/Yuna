@@ -258,7 +258,13 @@ impl Connection {
         if self.stage != Stage::Authenticating {
             return Ok(());
         }
-        let Some(end) = self.read.windows(2).position(|pair| pair == b"\r\n") else {
+        // A line past the bound is refused though its end came with it, as it is without.
+        let end = self
+            .read
+            .windows(2)
+            .take(MAX_AUTH_LINE)
+            .position(|pair| pair == b"\r\n");
+        let Some(end) = end else {
             if self.read.len() > MAX_AUTH_LINE {
                 return Err(ConnectionError::Authentication(
                     "a line longer than SASL's".to_owned(),

@@ -19,7 +19,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use zbus::wire::serialized::Context;
 use zbus::wire::{Endian, OwnedObjectPath, OwnedVariant, Variant};
 
-use super::connection::READ_BUDGET;
+use super::connection::{MAX_AUTH_LINE, READ_BUDGET};
 use super::message::{FRAME_PREFIX, MessageError, NO_REPLY_EXPECTED};
 use super::*;
 
@@ -1163,4 +1163,52 @@ fn a_refused_or_overlong_authentication_fails_the_connection() {
         matches!(failure, connection::ConnectionError::Authentication(_)),
         "{failure}"
     );
+}
+
+/// A message whose last string lacks the zero that ends it is refused, in its body as in its
+/// header: zbus reads past the end there, which the fuzz target found.
+#[test]
+fn a_string_without_its_end_is_refused_at_the_end_of_a_body_or_a_header() {
+    let body = Body::new("s", "ab").expect("a body");
+    let mut bytes = Message::signal("/a", "a.b", "c", body).encode(1).unwrap();
+    assert_eq!(bytes.pop(), Some(0), "the string's end");
+    let length = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    bytes[4..8].copy_from_slice(&(length - 1).to_le_bytes());
+    let cut = Message::decode(&bytes).expect("its header is whole");
+    assert!(matches!(
+        cut.body::<String>("s"),
+        Err(MessageError::Malformed(_))
+    ));
+
+    // A header alone, its one field a string of 8 bytes: its end would be the 33rd byte.
+    let mut bytes = vec![b'l', 4, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+    bytes.extend([MEMBER_FIELD, 1, b's', 0, 8, 0, 0, 0]);
+    bytes.extend(b"abcdefgh");
+    let fields = u32::try_from(bytes.len() - FRAME_PREFIX).unwrap();
+    bytes[12..16].copy_from_slice(&fields.to_le_bytes());
+    assert_eq!(Message::frame_length(&bytes), Ok(Some(bytes.len())));
+    assert!(matches!(
+        Message::decode(&bytes),
+        Err(MessageError::Malformed(_))
+    ));
+}
+
+/// The code of a header's field that names a member.
+const MEMBER_FIELD: u8 = 3;
+
+/// The bus's answer to the authentication is bounded alike however its bytes come: a line past
+/// the bound is refused whole, as it is in pieces.
+#[test]
+fn an_answer_to_the_authentication_past_its_bound_is_refused_whole_or_in_pieces() {
+    let line = |length: usize| [b"OK ", vec![b'a'; length - 3].as_slice(), b"\r\n"].concat();
+    for (length, taken) in [(MAX_AUTH_LINE - 1, true), (MAX_AUTH_LINE, false)] {
+        for size in [1, MAX_AUTH_LINE + 2] {
+            let (mut connection, mut bus) = FakeBus::pair();
+            let read = line(length).chunks(size).try_for_each(|piece| {
+                std::io::Write::write_all(&mut bus.stream, piece).expect("a write");
+                connection.read().map(|_| ())
+            });
+            assert_eq!(read.is_ok(), taken, "{length} bytes, {size} at a time");
+        }
+    }
 }

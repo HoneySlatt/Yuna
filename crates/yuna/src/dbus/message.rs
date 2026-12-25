@@ -103,6 +103,15 @@ fn malformed(why: impl fmt::Display) -> MessageError {
     MessageError::Malformed(why.to_string())
 }
 
+/// How many of `bytes` follow the first `read`, as zbus counts what it read: it skips the zero that
+/// ends a string without looking whether it is there, so that it may count one byte too many.
+fn left_after(read: usize, bytes: &[u8]) -> Result<usize, MessageError> {
+    bytes
+        .len()
+        .checked_sub(read)
+        .ok_or_else(|| malformed("it ends before its last value does"))
+}
+
 /// A name or a path as an error shows it: quoted, or only its length past [`MAX_NAME`], since a
 /// program may give one of megabytes.
 fn shown(value: &str) -> String {
@@ -299,13 +308,12 @@ impl Message {
         let (value, read) = data
             .deserialize_for_signature::<_, T>(&self.body.parsed)
             .map_err(malformed)?;
-        if read != self.body.bytes.len() {
-            return Err(malformed(format!(
-                "{} bytes left after the body's arguments",
-                self.body.bytes.len() - read
-            )));
+        match left_after(read, &self.body.bytes)? {
+            0 => Ok(value),
+            left => Err(malformed(format!(
+                "{left} bytes left after the body's arguments"
+            ))),
         }
-        Ok(value)
     }
 
     /// The message's bytes, little-endian, with `serial`. Refused when a bus would disconnect
@@ -514,7 +522,7 @@ impl Message {
             other => return Err(MessageError::UnknownKind(other)),
         };
         let body_start = header_end.next_multiple_of(8);
-        if bytes.len() - body_start != body_length as usize {
+        if left_after(body_start, bytes)? != body_length as usize {
             return Err(malformed("a body whose length is not the header's"));
         }
         if bytes[header_end..body_start].iter().any(|&byte| byte != 0) {
