@@ -141,8 +141,9 @@ milestone that replaces its module. A new dependency is put to the owner at its 
     each debt naming M2.12 is paid, or moved on the owner's go.
 - **M2.13 xdg-shell and popups.** Yuna's own, on the boundary; reactive popups; menus across
   outputs. *Done when* Smithay's popup behaviours the debt lists are tests that pass.
-- **M2.14 Selections and text.** Data devices, data control filtered per client, the X11 bridge,
-  text input bounded. *Done when* their stories and the D-Bus fuzz target run.
+- **M2.14 Selections and text.** Done, in Yuna's own code: the selections, data control hidden from
+  sandboxes, the X11 bridge, text input (ADR-0219 to ADR-0221); D-Bus fuzzed weekly
+  ([`fuzz/`](../fuzz/Cargo.toml)). *Done when* their stories and the D-Bus fuzz target run.
 - **M2.15 The other protocols.** `linux-dmabuf` with a scanout tranche, `linux-drm-syncobj`,
   presentation, viewporter, fractional scale, activation, the captures' protocols; per-client
   budgets. *Done when* the damage flood scenario passes.
@@ -153,8 +154,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
   longer locks its inbox nor waits on its reap (ADR-0152), nor on a seat's init's answer
   (ADR-0177). *Done when* its debt's stories pass on
   the own core, the two retry stories without retrying.
-- **M2.18a The programs contained.** Done: a namespace per seat, a tree where refused; no
-  program outlives a killed `yuna mcp`, both paths tested in CI.
+- **M2.18a The programs contained.** Done: a namespace per seat, a tree where refused.
 - **M2.18b Replies bounded.** Done: results given once, replies bounded in bytes; Codex's and
   OpenCode's stories wait ([debt](debt.md#the-mcp-server)).
 - **M2.18c The buses.** Done: session buses; egui read; nothing awake at rest.
@@ -169,7 +169,7 @@ milestone that replaces its module. A new dependency is put to the owner at its 
 | Stage | Goal | Status |
 |---|---|---|
 | [1](history.md#stage-1--the-headless-core--01) | Agents and tests drive Yuna without a screen; every layout behaviour a test | Done, 0.1 |
-| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8d2, M2.8f, M2.18a to M2.18d done |
+| 2a | Yuna's own base, headless ([ROADMAP](ROADMAP.md)) | M2.1 to M2.8d2, M2.8f, M2.14, M2.18a to M2.18d done |
 | 2b, 2c | A desktop to log in to; the features | After 2a's gate |
 
 ## Ideas
