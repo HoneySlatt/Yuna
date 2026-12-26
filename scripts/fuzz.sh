@@ -23,10 +23,12 @@ for target in $targets; do
     sanitizer=""
     case "$target" in
     # An input is 48 steps of 3 bytes on a whole Yuna, which starts in about a tenth of a second:
-    # four at once. Mesa keeps memory of its own for as long as its process runs, which the leak
+    # four at once. With `-fork`, libFuzzer only counts the inputs past the limits, unless told not
+    # to ignore them. Mesa keeps memory of its own for as long as its process runs, which the leak
     # detector would take for Yuna's.
     input)
         limits=(-max_len=144 -timeout=20 -rss_limit_mb=2048 -fork=4)
+        limits+=(-ignore_timeouts=0 -ignore_ooms=0)
         sanitizer="detect_leaks=0"
         ;;
     # 8 KiB: longer than any message Yuna reads of a toolkit but a long list, which says nothing

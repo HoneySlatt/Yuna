@@ -10,7 +10,8 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use wayland_client::DispatchError;
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{DispatchError, Proxy};
 use yuna::{BUTTON_LEFT, BUTTON_RIGHT, ClockMode, Compositor, Config, KeyboardLayout, OutputMode};
 use yuna_types::{OutputId, SeatId};
 
@@ -55,7 +56,8 @@ pub struct Reach {
 /// # Panics
 ///
 /// When Yuna panics, when its windows, its popups or its keyboard contradict themselves after a
-/// step, and when a program is told what cannot follow what it was told before ([`Told`]).
+/// step, when a program is told what cannot follow what it was told before ([`Told`]), when Yuna
+/// ends one, which breaks no protocol here, and when a button or a key stays held at the end.
 pub fn run(bytes: &[u8]) -> Reach {
     let mut scene = Scene::new();
     let (steps, _) = bytes.as_chunks::<STEP>();
@@ -76,6 +78,8 @@ struct Scene {
     keyboards: usize,
     pointers: usize,
     menus_grabbing: u32,
+    /// Whether a menu was open since the last check.
+    menu_open: bool,
 }
 
 /// A program: a client and what it knows of its own windows.
@@ -85,6 +89,8 @@ struct Program {
     windows: Vec<usize>,
     /// Its menus open, each with its parent, the last on top.
     menus: Vec<usize>,
+    /// How many of them, from the window up, asked for a grab.
+    grabs: usize,
     /// The last serial it was given by a press, a key or an `enter`.
     serial: u32,
     /// The serial of the last press of a button it was told, which a drag names.
@@ -96,10 +102,19 @@ struct Program {
 /// What a program was last told of where the devices are: every event must follow from it.
 #[derive(Default)]
 struct Told {
-    pointer: bool,
-    keyboard: bool,
-    drag: bool,
+    /// The surface each is on.
+    pointer: Option<WlSurface>,
+    keyboard: Option<WlSurface>,
+    drag: Option<WlSurface>,
+    /// The buttons pressed since the pointer entered its surface, and not released.
+    buttons: BTreeSet<u32>,
     keys: BTreeSet<u32>,
+    /// The pointer's last event, while no `frame` ended it.
+    unframed: Option<InputEvent>,
+    /// Whether the keyboard entered with no word yet of its modifiers.
+    modifiers_owed: bool,
+    /// Whether the drag was dropped: its `leave` alone may follow.
+    dropped: bool,
     drops: u32,
 }
 
@@ -130,6 +145,7 @@ impl Scene {
             keyboards: 0,
             pointers: 0,
             menus_grabbing: 0,
+            menu_open: false,
         };
         // A window to start from, as most of what the devices do needs one.
         scene.open_window(0);
@@ -201,14 +217,21 @@ impl Scene {
     }
 
     /// Lets every client's requests be read and its events come, then checks what each was told
-    /// and what Yuna holds. A program that broke the protocol is ended by Yuna, and another takes
-    /// its place; the driver never breaks it.
+    /// and what Yuna holds. The programs and the driver never break the protocol: Yuna ends none.
     fn check(&mut self) {
         self.driver.roundtrip(&mut self.compositor);
-        for program in 0..self.programs.len() {
-            if self.programs[program].read(&mut self.compositor).is_err() {
-                self.programs[program] = Program::connect(&mut self.compositor, self.seat);
-            }
+        // Yuna sends what ends a menu's grab without its `frame`, but at a press
+        // (`docs/debt.md`, paid at M2.12e).
+        let menu_open = self
+            .programs
+            .iter()
+            .any(|program| !program.menus.is_empty());
+        let may_owe_a_frame = std::mem::replace(&mut self.menu_open, menu_open) || menu_open;
+        let held = self.compositor.pointer(self.seat).buttons;
+        for program in &mut self.programs {
+            let read = program.read(&mut self.compositor);
+            read.expect("Yuna ends no program that broke nothing");
+            program.told.check_settled(&held, may_owe_a_frame);
         }
         self.compositor
             .check_windows()
@@ -218,7 +241,8 @@ impl Scene {
             .expect("the popups and the keyboard hold together");
     }
 
-    /// Lets go of everything, and closes the programs: nothing of theirs may stay behind.
+    /// Lets go of everything, and closes the driver and the programs: nothing of theirs may stay
+    /// behind.
     fn end(mut self) -> Reach {
         let drops = self.programs.iter().map(|program| program.told.drops).sum();
         for button in [BUTTON_LEFT, BUTTON_RIGHT] {
@@ -227,11 +251,18 @@ impl Scene {
         for key in KEYS {
             let _ = self.compositor.key_code(self.seat, key, false);
         }
+        self.driver = VirtualDriver::connect(&mut self.compositor, self.seat);
         for program in 0..self.programs.len() {
             self.leave(program);
         }
         self.settle();
         self.check();
+        let buttons = self.compositor.pointer(self.seat).buttons;
+        assert!(buttons.is_empty(), "{buttons:?} stay held");
+        // Refused while the seat holds a key.
+        self.compositor
+            .set_keyboard_layout(self.seat, KeyboardLayout::agents_default())
+            .expect("no key stays held");
         assert_eq!(self.compositor.windows().len(), 0, "a window stays");
         assert_eq!(self.compositor.keyboard_window(self.seat), None);
         // Closed, for Smithay never frees the keymap of a seat still open when Yuna goes.
@@ -281,7 +312,8 @@ impl Scene {
     }
 
     /// Opens a menu on the program's menu on top, or on a window; its grab, when asked, names the
-    /// program's last serial, or one that Yuna never gave.
+    /// program's last serial, or one that Yuna never gave. Over a menu without a grab it asks for
+    /// none: xdg-shell makes that a program's error.
     fn open_menu(&mut self, program: usize, grab: bool, b: u8) {
         let program = &mut self.programs[program];
         let parent = match (program.menus.last(), program.windows.as_slice()) {
@@ -291,6 +323,8 @@ impl Scene {
             }
             _ => return,
         };
+        let grab = grab && program.grabs == program.menus.len();
+        program.grabs += usize::from(grab);
         let serial = if b & 0x80 == 0 { program.serial } else { 0 };
         let client = &mut program.input.client;
         let at = i32::from(b & 0x7F);
@@ -363,6 +397,7 @@ impl Program {
             told: Told::default(),
             windows: Vec::new(),
             menus: Vec::new(),
+            grabs: 0,
             serial: 0,
             press_serial: 0,
             drag_serial: None,
@@ -413,6 +448,7 @@ impl Program {
     /// Closes the menus from the one on top down to `pick`.
     fn close_menus(&mut self, pick: usize) {
         let kept = pick % self.menus.len().max(1);
+        self.grabs = self.grabs.min(kept);
         for menu in self.menus.drain(kept..).rev() {
             self.input.client.destroy_popup(menu);
         }
@@ -447,14 +483,18 @@ impl Program {
 }
 
 impl Told {
-    /// Checks that `event` may follow what was told, and notes it. A surface destroyed takes its
-    /// focus away without a `leave`: an `enter` may then follow another.
+    /// Checks that `event` may follow what was told, and notes it.
     fn follow(&mut self, event: &InputEvent) {
         match event {
-            InputEvent::PointerEnter { .. } => self.pointer = true,
-            InputEvent::PointerLeave { .. } => {
-                assert!(self.pointer, "the pointer leaves where it was not");
-                self.pointer = false;
+            InputEvent::PointerEnter { surface, .. } => {
+                enters(&mut self.pointer, surface, "the pointer");
+                self.buttons.clear();
+                self.unframed = Some(event.clone());
+            }
+            InputEvent::PointerLeave { surface } => {
+                leaves(&mut self.pointer, surface, "the pointer");
+                self.buttons.clear();
+                self.unframed = Some(event.clone());
             }
             InputEvent::Motion { .. }
             | InputEvent::Button { .. }
@@ -464,19 +504,36 @@ impl Told {
             | InputEvent::AxisSource(_)
             | InputEvent::AxisStop { .. }
             | InputEvent::AxisDirection { .. } => {
-                assert!(self.pointer, "{event:?} to a program without the pointer");
+                assert!(self.pointer.is_some(), "{event:?} without the pointer");
+                self.unframed = Some(event.clone());
+                match event {
+                    InputEvent::Button {
+                        button,
+                        pressed: true,
+                        ..
+                    } => {
+                        assert!(self.buttons.insert(*button), "{event:?} of a button held");
+                    }
+                    // It may come without its press: a menu that a press opened is released on.
+                    InputEvent::Button { button, .. } => {
+                        self.buttons.remove(button);
+                    }
+                    _ => {}
+                }
             }
-            InputEvent::KeyboardEnter { keys, .. } => {
-                self.keyboard = true;
+            InputEvent::Frame => self.unframed = None,
+            InputEvent::KeyboardEnter { surface, keys, .. } => {
+                enters(&mut self.keyboard, surface, "the keyboard");
                 self.keys = keys.iter().copied().collect();
+                self.modifiers_owed = true;
             }
-            InputEvent::KeyboardLeave { .. } => {
-                assert!(self.keyboard, "the keyboard leaves where it was not");
-                self.keyboard = false;
+            InputEvent::KeyboardLeave { surface } => {
+                leaves(&mut self.keyboard, surface, "the keyboard");
                 self.keys.clear();
+                self.modifiers_owed = false;
             }
             InputEvent::Key { key, pressed, .. } => {
-                assert!(self.keyboard, "{event:?} to a program without the keyboard");
+                assert!(self.keyboard.is_some(), "{event:?} without the keyboard");
                 let changed = if *pressed {
                     self.keys.insert(*key)
                 } else {
@@ -484,18 +541,68 @@ impl Told {
                 };
                 assert!(changed, "{event:?} says what the program knew");
             }
-            InputEvent::DragEnter { .. } => self.drag = true,
+            InputEvent::Modifiers { .. } => self.modifiers_owed = false,
+            InputEvent::Keymap => {}
+            InputEvent::DragEnter { surface, .. } => {
+                enters(&mut self.drag, surface, "a drag");
+                self.dropped = false;
+            }
             InputEvent::DragMotion { .. } | InputEvent::Drop => {
-                assert!(self.drag, "{event:?} to a program no drag is on");
-                self.drops += u32::from(*event == InputEvent::Drop);
+                assert!(self.drag.is_some(), "{event:?} with no drag on the program");
+                assert!(!self.dropped, "{event:?} after a drop");
+                self.dropped = *event == InputEvent::Drop;
+                self.drops += u32::from(self.dropped);
             }
             InputEvent::DragLeave => {
-                assert!(self.drag, "a drag leaves where it was not");
-                self.drag = false;
+                assert!(self.drag.take().is_some(), "a drag leaves where it was not");
             }
-            InputEvent::Frame | InputEvent::Modifiers { .. } | InputEvent::Keymap => {}
         }
     }
+
+    /// Checks, once all that was sent has come, that nothing is owed: an event's `frame`, unless
+    /// `may_owe_a_frame`, an `enter`'s modifiers, the release of a button that the seat no longer
+    /// holds, `held` being those it does.
+    fn check_settled(&mut self, held: &[u32], may_owe_a_frame: bool) {
+        let unframed = self.unframed.take();
+        assert!(
+            unframed.is_none() || may_owe_a_frame,
+            "{unframed:?} has no `frame`"
+        );
+        assert!(
+            !self.modifiers_owed,
+            "the keyboard's `enter` has no modifiers"
+        );
+        if is_on(&self.pointer) {
+            let held_by_seat = |button: &u32| held.contains(button);
+            assert!(
+                self.buttons.iter().all(held_by_seat),
+                "of the buttons {:?}, only {held:?} are held: a release was not told",
+                self.buttons
+            );
+        }
+    }
+}
+
+/// Whether a device is still on the surface it entered: one that its program destroyed is left
+/// with no word.
+fn is_on(surface: &Option<WlSurface>) -> bool {
+    surface.as_ref().is_some_and(Proxy::is_alive)
+}
+
+fn enters(on: &mut Option<WlSurface>, surface: &WlSurface, device: &str) {
+    assert!(
+        !is_on(on),
+        "{device} enters a surface before it left another"
+    );
+    *on = Some(surface.clone());
+}
+
+fn leaves(on: &mut Option<WlSurface>, surface: &WlSurface, device: &str) {
+    assert_eq!(
+        on.take().as_ref(),
+        Some(surface),
+        "{device} leaves where it was not"
+    );
 }
 
 /// The output's modes: of three sizes and two scales.
