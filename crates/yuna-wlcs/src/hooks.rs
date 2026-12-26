@@ -4,8 +4,9 @@
 //! struct WLCS reads: [`ServerHandle`], [`PointerDevice`], [`KeyboardDevice`], [`TouchDevice`],
 //! each `#[repr(C)]`, so that the struct's address is the box's. WLCS hands back only what it was
 //! given, until it frees it through the matching hook (`destroy_server`, a device's `destroy`),
-//! and calls one hook at a time. A hook reads its object through a shared reference, and the C fields are
-//! never written after the box is made, so that WLCS's own reads of them never race a write.
+//! and calls one hook at a time. A hook reads its object through a shared reference, and the C
+//! fields are never written after the box is made, so that WLCS's own reads of them never race a
+//! write.
 //!
 //! **Panics** abort the process once the standard hook printed the panic's message
 //! ([`setup_process`]): none unwinds into WLCS's C++, and none is caught and hidden. A panic of

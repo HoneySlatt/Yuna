@@ -110,14 +110,9 @@
         # The keyboard's default keymap.
         XKB_CONFIG_ROOT = "${pkgs.xkeyboard_config}/share/X11/xkb";
 
-        # WLCS, which runs Yuna through crates/yuna-wlcs (ADR-0149): its runner by its store path
-        # (the package installs no bin/), and its headers, which the shim's ABI test compiles
-        # against. Built with this nixpkgs, never another: the shim is loaded into WLCS's process,
-        # so both must load the same glibc and libstdc++.
-        YUNA_WLCS_RUNNER = "${wlcs}/libexec/wlcs/wlcs";
-        YUNA_WLCS_INCLUDE = "${wlcs}/include";
-        # Its version, which the list of expected outcomes names (crates/yuna-wlcs/expected.txt).
-        YUNA_WLCS_VERSION = wlcs.version;
+        # WLCS's headers, which the ABI test of crates/yuna-wlcs compiles against, from its
+        # sources: the patch leaves them alone. Its runner is in the `wlcs` shell.
+        YUNA_WLCS_INCLUDE = "${wlcs.src}/include";
 
         # What the applications' tests give each application, so that it draws the same on every
         # machine, on the CPU (crates/yuna/tests/applications.rs, ADR-0025). Its PATH, of the
@@ -310,6 +305,20 @@
             ++ builtins.filter (package: package != toolchain) shell.packages;
             YUNA_DEV_SHELL = null;
             YUNA_FUZZ_SHELL = "1";
+          }
+        );
+
+        # WLCS, which runs Yuna through crates/yuna-wlcs (ADR-0149): the default shell, its runner by
+        # its store path (the package installs no bin/), and its version, which the list of expected
+        # outcomes names (crates/yuna-wlcs/expected.txt). Built with this nixpkgs, never another:
+        # the shim is loaded into WLCS's process, so both must load the same glibc and libstdc++.
+        # Kept out of the other shells: no cache holds it, so that each of CI's jobs would build it.
+        # scripts/check.sh enters this one for its `wlcs` step.
+        wlcs = pkgs.mkShell (
+          shell
+          // {
+            YUNA_WLCS_RUNNER = "${wlcs}/libexec/wlcs/wlcs";
+            YUNA_WLCS_VERSION = wlcs.version;
           }
         );
 

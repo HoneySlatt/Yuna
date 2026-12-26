@@ -51,8 +51,10 @@ The rest of ADR-0149 stands: the module, and every test's outcome expected.
 
 ## Consequences
 
-- WLCS is built whenever its pin, its patch or `flake.lock` changes, on each machine and in CI, which
-  keeps no cache of it.
+- WLCS is built whenever its pin, its patch or `flake.lock` changes, on each machine, and at each run
+  of CI, which keeps no cache of it: some two minutes. A shell of its own holds it, `.#wlcs`, so
+  that one job of CI pays them, not each one. That job runs `scripts/check.sh`'s step `wlcs` too, in
+  place of the job `check`.
 - `yuna-wlcs` gives WLCS a keyboard: ten more `unsafe` in `crates/yuna-wlcs/src/hooks.rs`, four C
   functions and what they read of the pointers WLCS hands back, as the pointer's hooks beside them
   ([ADR-0151](0151-the-crate-map-checked-by-rustc-and-a-script-yuna-transitional.md) asks that they be

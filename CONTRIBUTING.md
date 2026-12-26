@@ -355,7 +355,7 @@ The timings are measured on an idle machine, one measurement at a time, and go t
 [`docs/measurements.md`](docs/measurements.md).
 
 `scripts/check.sh` runs these steps, in order, and stops at the first failure; `scripts/check.sh
-only <step>` runs one, `scripts/check.sh except <step>` all the others:
+only <step>` runs one, `scripts/check.sh except <step>...` all the others:
 
 1. `rules`, the workspace's own: `rust-version` in `Cargo.toml` equals the toolchain's version,
    every crate takes the workspace's lints, and no test or example of `yuna` names Smithay
@@ -562,23 +562,24 @@ so. A timed case on the GPU is then void; on a machine you know to be free of ga
 
 WLCS, the Wayland conformance suite, runs its tests against Yuna through `crates/yuna-wlcs`
 ([ADR-0149](docs/adr/0149-wlcs-nixpkgs-1-8-1-a-shim-on-the-interface-every-tests-outcome-expected.md),
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#wlcs)). The development shell builds it from a pinned
-commit, with a patch of Yuna's
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#wlcs)). A shell of its own, `.#wlcs`, builds it from a
+pinned commit, with a patch of Yuna's
 ([ADR-0229](docs/adr/0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md)),
-which takes a minute or two the first time, and gives its runner, `$YUNA_WLCS_RUNNER`. `yuna-bench wlcs` runs it and judges each test against
+which takes a minute or two the first time, and gives its runner, `$YUNA_WLCS_RUNNER`.
+`yuna-bench wlcs` runs it and judges each test against
 [`crates/yuna-wlcs/expected.txt`](crates/yuna-wlcs/expected.txt):
 
 ```sh
 nix develop -c cargo build -p yuna-wlcs
-nix develop -c cargo run -p yuna-bench -- wlcs check --listed   # the tests expected to pass: check.sh's step
-nix develop -c cargo run -p yuna-bench -- wlcs check --full     # every test: CI's `wlcs` job
+nix develop .#wlcs -c cargo run -p yuna-bench -- wlcs check --listed   # the tests expected to pass: check.sh's step
+nix develop .#wlcs -c cargo run -p yuna-bench -- wlcs check --full     # every test: CI's `wlcs` job
 ```
 
 `cargo run -p yuna-bench -- wlcs --help` gives the rules and every option. One test, its output
 read by eye:
 
 ```sh
-nix develop -c sh -c 'env -u WAYLAND_DISPLAY LP_NUM_THREADS=0 "$YUNA_WLCS_RUNNER" \
+nix develop .#wlcs -c sh -c 'env -u WAYLAND_DISPLAY LP_NUM_THREADS=0 "$YUNA_WLCS_RUNNER" \
     "${CARGO_TARGET_DIR:-target}/debug/libyuna_wlcs.so" --gtest_filter="XdgToplevelStableTest.*"'
 ```
 
@@ -591,8 +592,8 @@ gh workflow run wlcs-record.yml --ref <branch> -f runs=20       # on GitHub's ru
 gh run view <run> --log | cut -f3- | sed 's/^\xef\xbb\xbf//; s/^[^ ]* //' \
     | sed -n '/^----- WLCS record begins -----$/,/^----- WLCS record ends -----$/p' \
     | sed '1d;$d' > runner.json                               # the log's lines, its time cut
-nix develop -c cargo run -p yuna-bench -- wlcs record --runs 20 --jobs 32 --out desktop.json   # the desktop free, at the owner's go
-nix develop -c cargo run -p yuna-bench -- wlcs record --merge runner.json desktop.json \
+nix develop .#wlcs -c cargo run -p yuna-bench -- wlcs record --runs 20 --jobs 32 --out desktop.json   # the desktop free, at the owner's go
+nix develop .#wlcs -c cargo run -p yuna-bench -- wlcs record --merge runner.json desktop.json \
     --write crates/yuna-wlcs/expected.txt
 ```
 
@@ -605,11 +606,11 @@ baseline does.
 ## Continuous integration
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `scripts/check.sh` in the same shell, on
-each push to `main`, each pull request, and every Monday, in two jobs: `vulkan` runs the step
-`tests-vulkan`, `check` every other one, which leaves it room under its 20 minutes; beside them, the
-`package` job builds Yuna's package, and the `parity` job runs
-[the parity script](#the-parity-script), HEAD against the pinned baseline, with the whole history
-checked out, and the `wlcs` job runs every test of [WLCS](#wlcs).
+each push to `main`, each pull request, and every Monday, in three jobs: `vulkan` runs the step
+`tests-vulkan`, `wlcs` the step `wlcs`, then every test of [WLCS](#wlcs), and `check` every other
+step, which leaves it room under its 20 minutes; beside them, the `package` job builds Yuna's
+package, and the `parity` job runs [the parity script](#the-parity-script), HEAD against the pinned
+baseline, with the whole history checked out.
 [`.github/workflows/wlcs-record.yml`](.github/workflows/wlcs-record.yml) records WLCS's outcomes
 on GitHub's runner, on demand and on a pull request that changes the module. A change of Markdown files alone skips them:
 [`.github/workflows/docs.yml`](.github/workflows/docs.yml) runs `scripts/check.sh docs`: their

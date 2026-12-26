@@ -1,8 +1,8 @@
 # Runs scripts/check.sh, every automated check of the definition of done (AGENTS.md), in the same
-# Nix development shell that agents and the owner use (ADR-0036), its steps in two jobs; beside
-# it, the parity script and WLCS's whole suite; and builds Yuna's Nix package, a contract the
-# owner's other projects use (ADR-0058, ADR-0089). Actions are pinned to commit SHAs, their release
-# in a comment.
+# Nix development shell that agents and the owner use (ADR-0036), its steps in three jobs, one of
+# which runs WLCS's whole suite too; beside them, the parity script; and builds Yuna's Nix package,
+# a contract the owner's other projects use (ADR-0058, ADR-0089). Actions are pinned to commit SHAs,
+# their release in a comment.
 name: CI
 
 on:
@@ -49,8 +49,8 @@ jobs:
       - name: Let lavapipe import dmabufs
         run: sudo chmod 0666 /dev/udmabuf
       # Without the flag, an incomplete flake.lock would be completed with an unpinned revision.
-      # Every step but the tests drawn with Vulkan, which the next job runs.
-      - run: nix develop --no-update-lock-file --command scripts/check.sh except tests-vulkan
+      # Every step but the tests drawn with Vulkan and WLCS, which the jobs `vulkan` and `wlcs` run.
+      - run: nix develop --no-update-lock-file --command scripts/check.sh except tests-vulkan wlcs
         env:
           YUNA_REQUIRE_NAMESPACES: "1"
 
@@ -119,8 +119,9 @@ jobs:
 
   # WLCS, the Wayland conformance suite, against Yuna through crates/yuna-wlcs (ADR-0149): every
   # test, judged against crates/yuna-wlcs/expected.txt, a test that newly passes included.
-  # scripts/check.sh runs only the tests expected to pass; this job runs them all, beside the
-  # others, so that a broad regression of WLCS never shares the checks' 20 minutes.
+  # scripts/check.sh runs only the tests expected to pass; this job runs that step, then them all,
+  # beside the others, so that a broad regression of WLCS never shares the checks' 20 minutes. It
+  # alone enters the shell that holds WLCS, built from its sources in about two minutes.
   wlcs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -131,10 +132,10 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
-      # The module alone: built with it, yuna-bench would be built again by `cargo run`, its
-      # dependencies' features unified differently.
-      - run: nix develop --no-update-lock-file --command cargo build --locked -p yuna-wlcs
-      - run: nix develop --no-update-lock-file --command cargo run --locked -p yuna-bench -- wlcs check --full
+      - run: nix develop .#wlcs --no-update-lock-file --command scripts/check.sh only wlcs
+      # Whatever the step above found: this run names every test whose outcome changed.
+      - if: ${{ !cancelled() }}
+        run: nix develop .#wlcs --no-update-lock-file --command cargo run --locked -p yuna-bench -- wlcs check --full
 
   # The package, built in a job of its own so that its release build runs beside the checks.
   package:

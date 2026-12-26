@@ -14,8 +14,8 @@ use crate::abi::{
 /// The one global whose offer the renderer decides: `linux-dmabuf`, offered when it imports a
 /// format (`docs/protocols.md`). [`EXTENSIONS`] lists it always: WLCS reads the descriptor right
 /// after it makes a server, before it starts it, when no compositor exists yet to ask what the
-/// renderer imports. Listed and not offered, it would fail a test that binds it rather than skip
-/// it, as WLCS's own tests of dmabufs do.
+/// renderer imports. Listed and not offered, it would fail a test that binds it, as WLCS's own
+/// tests of dmabufs do, rather than skip it.
 pub const DMABUF: &CStr = c"zwp_linux_dmabuf_v1";
 
 /// Each global an agent seat's client is offered, by its interface's name, with its version.

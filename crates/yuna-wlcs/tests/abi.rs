@@ -3,9 +3,10 @@
 //! alignment, each field's offset and size, and each version WLCS defines, which must be Rust's.
 //! Both lists come from one table, [`layouts`], so that neither can leave a field out.
 //!
-//! WLCS's `pointer.h`, `touch.h` and `keyboard.h` take `wl_fixed_t` or their includes from libwayland-client's
-//! `wayland-client-core.h`, whose headers the shell does not hold: the test gives the program a
-//! header of its own that declares it as libwayland does, `int32_t` (`wayland-util.h`).
+//! WLCS's `pointer.h`, `touch.h` and `keyboard.h` take `wl_fixed_t` or their includes from
+//! libwayland-client's `wayland-client-core.h`, whose headers the shell does not hold: the test
+//! gives the program a header of its own that declares it as libwayland does, `int32_t`
+//! (`wayland-util.h`).
 
 use std::fmt::Write as _;
 use std::mem::{align_of, offset_of, size_of, size_of_val};

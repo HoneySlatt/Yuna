@@ -151,7 +151,7 @@ Options:
   --module <path>     the integration module (default: $CARGO_TARGET_DIR, or target, then
                       debug/libyuna_wlcs.so)
   --expected <path>   check: the file of expected outcomes (default: crates/yuna-wlcs/expected.txt)
-  --runner <path>     WLCS's runner (default: $YUNA_WLCS_RUNNER, which the development shell sets)
+  --runner <path>     WLCS's runner (default: $YUNA_WLCS_RUNNER, which the `wlcs` shell sets)
   --jobs <n>          processes at once (default: the processors, 4 at most)
   --deadline <min>    check: the run stops and fails after this many minutes (default: 15)
   --work <folder>     the processes' logs and Mesa's shader cache (default: a new folder in the
@@ -168,7 +168,7 @@ changes are reported, not judged. crates/yuna-bench/src/wlcs/mod.rs gives the ru
 
 Exit status: 0 passed; 1 a rule failed (a crash of WLCS's listing among them); 2 the run could
 not judge (no runner, no module, a file unreadable).
-Run it in the development shell: nix develop -c cargo run -p yuna-bench -- wlcs check --listed
+Run it in the `wlcs` shell: nix develop .#wlcs -c cargo run -p yuna-bench -- wlcs check --listed
 ";
 
 /// The suites of `check --full`'s sentinel, run first.
@@ -236,8 +236,8 @@ impl RunOptions {
     fn found(&self) -> Result<RunOptions, String> {
         if !self.runner.is_file() {
             return Err(format!(
-                "no WLCS runner at {}: run in the development shell, which sets \
-                 YUNA_WLCS_RUNNER, or give --runner",
+                "no WLCS runner at {}: run in the shell that sets YUNA_WLCS_RUNNER, \
+                 nix develop .#wlcs, or give --runner",
                 self.runner.display()
             ));
         }
@@ -432,11 +432,11 @@ fn run_options(
         .clone()
         .or_else(|| environment.runner.as_ref().map(PathBuf::from))
         .ok_or(
-            "no WLCS runner: run in the development shell, which sets YUNA_WLCS_RUNNER, or give \
-             --runner",
+            "no WLCS runner: run in the shell that sets YUNA_WLCS_RUNNER, nix develop .#wlcs, or \
+             give --runner",
         )?;
     let version = environment.version.clone().ok_or(
-        "YUNA_WLCS_VERSION is not set: run in the development shell, which names WLCS's version",
+        "YUNA_WLCS_VERSION is not set: run in the shell that names it, nix develop .#wlcs",
     )?;
     let target = target(environment);
     let (work, own_work) = match &flags.work {

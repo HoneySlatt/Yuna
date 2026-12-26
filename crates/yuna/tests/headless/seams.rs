@@ -1,7 +1,7 @@
 //! The test seams WLCS's shim drives Yuna through (ADR-0149): a waker another thread wakes the
 //! loop with, a client's key that finds its windows by their surfaces, a seat whose windows open
-//! floating, the placement of a floating window, and a key pressed by its code; and, on such a seat, the size the command
-//! `SetFloatingSize` gives a floating window (ADR-0183).
+//! floating, the placement of a floating window, and a key pressed by its code; and, on such a
+//! seat, the size the command `SetFloatingSize` gives a floating window (ADR-0183).
 //!
 //! The stories run on the manual clock, the owner's default output first: 2560 logical units
 //! wide, so that an agent's output added after it starts at x = 2560.

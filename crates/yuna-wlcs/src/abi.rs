@@ -1,7 +1,8 @@
 //! WLCS's integration ABI, as its pinned `main` has it (ADR-0229), declared from what the ABI
 //! is: the structs WLCS reads and calls through, field for field in C's order, and the two calls
-//! of libwayland-client's the shim makes. No text of WLCS's headers is copied (GPL-3.0-only, ADR-0149); `tests/abi.rs`
-//! compiles a C program against those headers and checks every size, alignment and offset here.
+//! of libwayland-client's the shim makes. No text of WLCS's headers is copied (GPL-3.0-only,
+//! ADR-0149); `tests/abi.rs` compiles a C program against those headers and checks every size,
+//! alignment and offset here.
 //!
 //! Every function pointer is an `Option`: C may leave any of them null, and `Option` of a
 //! function pointer has the layout of a nullable one. WLCS calls each hook with the pointer the

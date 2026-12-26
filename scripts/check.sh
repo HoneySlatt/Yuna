@@ -10,8 +10,8 @@
 #
 # Each check is a step with a name; `scripts/check.sh only <step>` runs one, which
 # scripts/test-check.sh uses to prove that each stops what it guards against, and
-# `scripts/check.sh except <step>` runs the others: CI runs `tests-vulkan` in a job of its own,
-# beside the rest.
+# `scripts/check.sh except <step>...` runs the others: CI runs `tests-vulkan` and `wlcs` in two jobs
+# of their own, beside the rest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -113,7 +113,8 @@ check_tests_vulkan() {
 
 # WLCS's tests that crates/yuna-wlcs/expected.txt expects to pass, against the module built here
 # (ADR-0149): one that no longer passes, or a crash, a hang or a fault of the module in any of
-# them, stops the check. CI's `wlcs` job runs every test, a new pass included (ci.yml).
+# them, stops the check. CI's `wlcs` job runs this step, then every test, a new pass included
+# (ci.yml). WLCS's runner is in a shell of its own (flake.nix), entered here unless it is this one.
 # The module must be linked NODELETE (crates/yuna-wlcs/build.rs): unmapped as WLCS exits, it
 # crashed the process under a thread it had started.
 check_wlcs() {
@@ -124,7 +125,9 @@ check_wlcs() {
         echo "WLCS's module is not linked NODELETE: $module"
         return 1
     fi
-    cargo run --locked -p yuna-bench -- wlcs check --listed
+    local shell=()
+    [ -n "${YUNA_WLCS_RUNNER:-}" ] || shell=(nix develop --no-update-lock-file .#wlcs --command)
+    "${shell[@]}" cargo run --locked -p yuna-bench -- wlcs check --listed
 }
 
 check_rustdoc() {
@@ -225,16 +228,22 @@ only)
     run_step "$2"
     ;;
 except)
-    [ $# -eq 2 ] || { echo "usage: scripts/check.sh except <step>" >&2; exit 2; }
+    shift
+    [ $# -ge 1 ] || { echo "usage: scripts/check.sh except <step>..." >&2; exit 2; }
     require_shell
-    case " ${CODE_STEPS[*]} ${DOCUMENT_STEPS[*]} " in
-    *" $2 "*) ;;
-    *) run_step "$2" ;; # refuses it, naming the steps
-    esac
-    for name in "${CODE_STEPS[@]}" "${DOCUMENT_STEPS[@]}"; do
-        [ "$name" = "$2" ] || run_step "$name"
+    for name in "$@"; do
+        case " ${CODE_STEPS[*]} ${DOCUMENT_STEPS[*]} " in
+        *" $name "*) ;;
+        *) run_step "$name" ;; # refuses it, naming the steps
+        esac
     done
-    step "All checks passed but $2, left out"
+    for name in "${CODE_STEPS[@]}" "${DOCUMENT_STEPS[@]}"; do
+        case " $* " in
+        *" $name "*) ;;
+        *) run_step "$name" ;;
+        esac
+    done
+    step "All checks passed but $*, left out"
     ;;
 "")
     require_shell
@@ -242,7 +251,7 @@ except)
     step "All checks passed"
     ;;
 *)
-    echo "usage: scripts/check.sh [docs | only <step> | except <step>]" >&2
+    echo "usage: scripts/check.sh [docs | only <step> | except <step>...]" >&2
     exit 2
     ;;
 esac

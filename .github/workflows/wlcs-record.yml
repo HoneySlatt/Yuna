@@ -34,12 +34,12 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
-      - run: nix develop --no-update-lock-file --command cargo build --locked -p yuna-wlcs
+      - run: nix develop .#wlcs --no-update-lock-file --command cargo build --locked -p yuna-wlcs
       # The count through the environment, never spliced into the script.
       - env:
           RUNS: ${{ github.event.inputs.runs || '20' }}
         run: >-
-          nix develop --no-update-lock-file --command
+          nix develop .#wlcs --no-update-lock-file --command
           cargo run --locked -p yuna-bench -- wlcs record
           --runs "$RUNS" --out "$RUNNER_TEMP/record.json"
       - if: always()

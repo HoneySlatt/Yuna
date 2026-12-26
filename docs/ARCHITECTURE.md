@@ -1413,8 +1413,8 @@ To add a test:
   the target's seeds. The D-Bus ones are in the module they fuzz (`crates/yuna/src/dbus/fuzzing.rs`).
   The input's reads steps of a pointer, a keyboard, virtual devices and two programs, runs them on a
   whole headless Yuna with the tests' own clients, and checks what each program was told
-  (`crates/yuna/tests/headless/input_fuzzing.rs`). `scripts/fuzz.sh` runs them in the `fuzz` shell, on a pinned nightly toolchain, and `fuzz.yml`
-  weekly.
+  (`crates/yuna/tests/headless/input_fuzzing.rs`). `scripts/fuzz.sh` runs them in the `fuzz` shell,
+  on a pinned nightly toolchain, and `fuzz.yml` weekly.
 - `deny.toml`: the dependency policy. `clippy.toml`: the rule that every event source goes
   through the rest auditor, and the refusal of `thread_local!`. `crates/map.toml`: the crate map.
 - The measuring examples, each documented in its file, their figures in
@@ -1702,7 +1702,8 @@ Its baseline is part of Stage 2a's parity: what passes on Smithay's core today k
 **WLCS is built here.** `flake.nix` takes a pinned commit of WLCS's `main`, applies
 [`wlcs.patch`](../crates/yuna-wlcs/wlcs.patch), and builds nixpkgs' package from it
 ([ADR-0229](adr/0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md)).
-The development shell names the runner by its store path (`YUNA_WLCS_RUNNER`).
+The shell `.#wlcs` alone holds it, and names the runner by its store path (`YUNA_WLCS_RUNNER`):
+`scripts/check.sh` enters it for its `wlcs` step, and one job of CI builds it.
 
 **WLCS loads Yuna.** The runner loads `libyuna_wlcs.so` into its own process. For each test it asks
 the module for a compositor, starts it, connects clients through the sockets the module returns,
