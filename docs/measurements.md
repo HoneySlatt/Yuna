@@ -29,7 +29,12 @@ owner's desktop while other sessions worked, and say an order of size alone.
   processes. Some 8,000 random sequences of 48 steps, and 3,429 made from the seeds, without the
   sanitizer, found one defect ([debt](debt.md#keyboard-layouts)) and one false alarm of
   `check_popups_and_keyboard`, repaired. On GitHub's runner, 600 s gave about 5,000 runs and no
-  crash, and the three targets with their build took 37 min of the job's 60.
+  crash, and the three targets with their build took 37 min of the job's 60. The checks of what
+  programs are told were made stricter after those runs; 4,000 random sequences and 3,761 of the
+  fuzzer's passed them since.
+- **What the net holds**, tried by changing Smithay's seat and Yuna's input one behaviour at a time,
+  some 160 changes: the tests notice each but one, a virtual key whose state is past 1, counted as
+  pressed.
 
 ## M2.12a — The front (2026-12-25)
 

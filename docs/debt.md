@@ -145,6 +145,13 @@ read again.
   later commit of it is a protocol error for its client (Smithay `8fd9fe0`,
   `src/wayland/shell/xdg/mod.rs:1974`), which xdg-shell does not ask. Clients destroy their
   popups rather than unmap them.
+- A menu's surface that waits for a frame callback, given to a new menu of a hidden window, is not
+  counted as waiting (`popup_created`, `crates/yuna/src/popups.rs`) until that menu's first commit,
+  which every menu must make: no program is harmed. The tests' `check_windows` notices, once in
+  seventeen whole runs of the tests at M2.12b
+  (`random_requests_from_busy_starts_keep_yuna_up`: "hidden and waits for frame callbacks, but is
+  not counted waiting"). Paid at Stage 2a, M2.13 (xdg-shell and popups), or before, by calling
+  `hidden_window_may_wait` there.
 - `MAX_POPUPS_PER_WINDOW` bounds the popups Yuna tracks on a window, not every `xdg_popup` a
   client keeps: Smithay lists every live one, dismissed or not, and walks that list, all clients
   together, when a popup is destroyed or asks a grab. A client that keeps thousands of dismissed
@@ -244,6 +251,35 @@ read again.
   output's removal: it may sit on no output until it moves
   ([ADR-0090](adr/0090-an-outputs-mode-and-scale-changed-whole-through-mcp.md)). Taken up with
   Yuna's own seats and input at Stage 2a, M2.12e (the seat wired).
+- The seat's faults below are Smithay's, or come from how Yuna uses it. The story named holds each,
+  and changes with it: all are in `input_net_more.rs`, the drag's in `drags.rs`. Paid at Stage 2a,
+  M2.12e (the seat wired):
+  - while a button is held outside its window, `Compositor::pointer` and MCP give the window
+    pressed, but the place in the window under the pointer, or none
+    (`a_pointer_held_outside_its_window_is_described_in_another`);
+  - a button that two devices hold is released by the first that lets it go, where a key waits for
+    both (`a_button_held_twice_is_released_by_the_first`);
+  - two `wl_pointer`s of one program, bound below version 8, share the parts of a wheel's step: the
+    first is told no step, the second a whole one at each half
+    (`two_older_pointers_of_a_program_share_the_parts_of_a_step`);
+  - a window moved from under a pointer that holds its button is told places from where it was
+    (`a_window_that_moves_under_a_held_button_is_told_its_place_in_it`);
+  - a menu's grab that ends otherwise than by a press gives the pointer back without the `frame`
+    that ends its `enter` or its motion, until the next event
+    (`a_menu_closed_by_its_program_gives_the_pointer_back`);
+  - a submenu that takes its grab with its menu's serial has the keyboard pass by the window, and a
+    menu opened on it with that serial is refused
+    (`a_submenu_takes_its_grab_with_its_menus_serial`);
+  - a menu takes a grab over one that asked for none, which xdg-shell makes an error
+    (`a_menu_takes_a_grab_over_one_without`);
+  - a virtual keyboard without a keymap that locks a group leaves it locked when it goes
+    (`a_virtual_keyboards_group_outlives_it`);
+  - a program that dies while its button is held leaves the next window a release without its press
+    (`a_program_that_dies_frees_the_pointer_its_button_held`);
+  - a cursor shape the protocol does not know is ignored, which cursor-shape-v1 makes an error
+    (`an_unknown_cursor_shape_is_ignored`);
+  - a drag whose source is destroyed over a Wayland window goes on, and drops what no one can read,
+    where it ends over an X11 window (`a_drag_ends_when_its_source_goes`).
 
 ## Colours
 
@@ -540,10 +576,10 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   clock of Yuna's makes a program's own speed exact; `spawn slow`'s description says so.
 - A frozen program that is sent events is cut off once the 1 MiB Yuna keeps for its connection
   and its socket's buffer are full (`CLIENT_BUFFER_BYTES`): within a few keyboard `type`s of
-  4,096 characters, and within 2 to 5 s of a pointer moving at 8,000 Hz over it. Its windows
-  close, and MCP tells it `closed`, as a client that left. Paid at Stage 2a, M2.12e (the seat
-  wired): a congested client is owed the seat's state, not its events, so that motion never ends it,
-  and its departure is named
+  4,096 characters, and within 5 to 7 s of a pointer moving at 8,000 Hz over it
+  ([measurements](measurements.md)). Its windows close, and MCP tells it `closed`, as a client that
+  left. Paid at Stage 2a, M2.12e (the seat wired): a congested client is owed the seat's state, not
+  its events, so that motion never ends it, and its departure is named
   ([ADR-0223](adr/0223-the-seats-rules-a-pure-crate-and-one-input-chain.md)).
 - A program forgotten past the 128 remembered once its own process ended, while a process it
   left runs, keeps its tree's place among the 64 that run at once, and no call can name it: its
@@ -742,10 +778,11 @@ What the emulation does not reproduce of the owner's monitor, from its two trace
   test, as it should, and needs the test changed.
 - A virtual keyboard with its own keymap switches its seat's keyboard to it at each of its keys,
   and Yuna's own keys switch it back: an agent's `keyboard` tool and a virtual keyboard used in
-  turn send a keymap to the focused client at each change. A seat's keyboard has one state for
-  all its devices: a virtual keyboard's Caps Lock makes Yuna's own keys capitals while it lives,
-  where wlroots keeps a state for each keyboard. Its modifiers are released when it goes. Paid at
-  Stage 2a, M2.12e (the seat wired): a state for each keymap in use
+  turn send a keymap to the focused client at each change, and the group the agent locked is lost
+  (`a_keymap_starts_in_its_first_group`). A seat's keyboard has one state for all its devices: a
+  virtual keyboard's Caps Lock makes Yuna's own keys capitals while it lives, where wlroots keeps a
+  state for each keyboard. Its modifiers are released when it goes. Paid at Stage 2a, M2.12e (the
+  seat wired): a state for each keymap in use
   ([ADR-0224](adr/0224-keyboards-that-share-a-keymap-share-a-state-compiled-on-the-state-thread.md)).
 - `scripts/test-check.sh` runs by hand, after a change of `check.sh` or before a release, not in
   CI. Kept: it takes about as long as the check twice.
@@ -774,25 +811,34 @@ paid in the milestone that rewrites its module, which turns its tests to `pass`.
 
 **WLCS's own limits.**
 
-- **Touch.** Yuna has no touch. WLCS's 207 tests that touch are *unsupported*. Paid when touch input comes. No stage plans it yet: the ROADMAP names the Steam
-  Deck's touch only as an idea.
+- **Touch.** Yuna has no touch. WLCS's 207 tests that touch are *unsupported*. Paid when touch input
+  comes. No stage plans it yet: the ROADMAP names the Steam Deck's touch only as an idea.
 - **Buffers before the first configure.** WLCS attaches a buffer before the first configure, which
   xdg-shell forbids, and Yuna, through Smithay, refuses it. Yuna's patch of WLCS repairs the two
   places that blinded the pointer's and the popups' tests; two others stay, by the owner's choice.
-  They fail the tests that map a window again (`*_unmapped_and_remapped`) and those of the
-  interactive move and resize (`XdgToplevelStableTest`). Looked at again at Stage 2c, with Yuna's
-  interactive move.
-- **Popups: a serial Yuna refuses.** Four tests ask a grab with their last serial, a button's release;
-  Yuna takes a press's, the keyboard's `enter` or a key press, as xdg-shell names them
-  (`*popup_gets_done_event*`, `*popups_get_done_events*`, `grabbed_popup_gets_keyboard_focus`,
-  `does_not_get_popup_done_event_before_button_press`). Kept.
+  They fail the tests that map a window again (`*_unmapped_and_remapped`, but two, below) and those
+  of the interactive move and resize (`XdgToplevelStableTest`). Looked at again at Stage 2c, with
+  Yuna's interactive move.
+- **Popups: a serial Yuna refuses.** Four tests ask a grab with their last serial, a button's
+  release. xdg-shell names the press of a button or of a key; Yuna takes the keyboard's `enter` too,
+  and no release (`*popup_gets_done_event*`, `*popups_get_done_events*`,
+  `grabbed_popup_gets_keyboard_focus`, `does_not_get_popup_done_event_before_button_press`). Kept.
 - **Popups: two expectations.** `popup_can_be_repositioned` wants the popup moved before its client
   commits; `popup_gives_up_pointer_focus_when_gone` wants a `leave` for a surface its client
   destroyed. Kept: the protocols ask neither.
 - **Drags and the clipboard.** `data_device_receives_drop_when_button_released_over_target_surface`
   wants a drop on a target that accepted nothing;
-  `data_copied_into_clipboard_is_the_same_as_data_pasted_from_clipboard` reads a selection whose
-  client has left. Kept: `wl_data_device` cancels the first, and the second goes with its client.
+  `data_copied_into_clipboard_is_the_same_as_data_pasted_from_clipboard` wants a program that reads
+  the clipboard through ext-data-control not to be told of the selection it sets itself. Kept:
+  `wl_data_device` cancels the first, and ext-data-control tells each device every selection.
+- **A window placed by its corner** (`input_seen_by_subsurface_after_parent_unmapped_and_remapped/8`
+  and `/10`). It sets no geometry, then a subsurface goes beyond its left edge. Its corner is its
+  whole tree's, and stays where it was put, as xdg-shell says; WLCS counts from the main surface.
+  Kept.
+- **`XdgToplevelStableTest.wm_capabilities_are_sent`** never commits its surface, and wants the
+  capabilities at the toplevel's creation. Yuna sends them
+  ([ADR-0173](adr/0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md))
+  with the first configure, as xdg-shell allows. Kept.
 - **`ShmTest.create_buffer_with_unknown_format_is_an_error`** sends a stride of 0 with its unknown
   format, and gets the stride's error, checked first. Kept: either error is true.
 - **`XdgDecorationV1Test.destroying_toplevel_before_decoration_throws_orphaned`** expects the
@@ -805,9 +851,10 @@ Yuna's code were not traced, but where one is named.
 - **Parts outside the window's rectangle take no pointer**: a subsurface that goes beyond its parent,
   and what is drawn outside the window geometry, such as a shadow's margin. `State::hit_test`
   (`crates/yuna/src/input.rs`) looks inside the rectangle alone. These are
-  `subsurface_extends_parent_input_region`, `*_dragged_off_surface/6`,
-  `input_hits_parent_after_falling_through_subsurface/6` and eight tests of
-  `RegionSurfaceInputCombinations`. Paid at M2.12e (the seat wired).
+  `*_dragged_off_surface/6`, `input_hits_parent_after_falling_through_subsurface/6` and eight of
+  `RegionSurfaceInputCombinations`: the ten pass once it looks past it. Paid at M2.12e (the seat
+  wired). `subsurface_extends_parent_input_region` still fails then, by its subsurface's position
+  (below).
 - **A popup anchored to a rectangle of no size** is refused by Smithay, where xdg-shell allows it
   (`XdgPopupTest.zero_size_anchor_rect_stable`). Paid at M2.13 (xdg-shell and popups).
 - **Popups whose parent moves** (`XdgPopupTest.when_parent_surface_is_moved_*`): the tests move it by
@@ -818,7 +865,8 @@ Yuna's code were not traced, but where one is named.
 - **A cursor's surface may be given another role**
   (`a_cursor_surface_cannot_be_given_a_different_role`). Paid at M2.12e.
 - **Subsurfaces.** These are the `*Subsurfaces/Subsurface*Test` tests.
-  - A desynchronised subsurface's position is applied at its own commit, not its parent's.
+  - A desynchronised subsurface's position is applied at its own commit, not its parent's
+    (`subsurface_extends_parent_input_region` among others).
   - `place_above` and `place_below` do not change which surface the pointer hits.
   - A surface that moves under a still pointer is not entered again.
   - The buffer a synchronised subsurface's newer commit replaces before its parent's is not released
@@ -829,10 +877,10 @@ Yuna's code were not traced, but where one is named.
     ([ADR-0159](adr/0159-the-boundary-each-modules-surface-state-applied-as-smithay-applies-it.md)).
 - **xdg-shell.** These are `XdgSurfaceStableTest`, `XdgToplevelStableTest` and
   `XdgToplevelStableConfigurationTest`.
-  - `get_xdg_surface` on a surface with a role or a buffer raises no error, or not the one asked.
-  - A wrong `ack_configure` ends its client with `xdg_wm_base`'s error, not `xdg_surface`'s.
+  - `get_xdg_surface` on a surface with a role or a buffer raises no error.
+  - A wrong `ack_configure` ends its client with `xdg_wm_base`'s error, not `xdg_surface`'s; one
+    sent before any configure, with `not_constructed`, not `invalid_serial`.
   - A buffer attached before the configure errors at the commit rather than at once.
-  - `xdg_toplevel.wm_capabilities` is never sent, though `xdg_wm_base` is offered at version 7.
   - A window unmapped and mapped again opens as a new one, centred.
   - Paid at M2.13 (xdg-shell and popups).
 - **The WLCS seat's windows cannot maximise**, since floating windows do not:
@@ -848,8 +896,9 @@ Yuna's code were not traced, but where one is named.
     its manager.
   - A source rectangle out of the buffer, or a source of fractional size with no destination,
     raises nothing.
-  - xdg-decoration's `set_mode` and `unset_mode` are answered with no configure, as is a decoration
-    made again. A decoration asked of version 1 after a buffer raises no error.
+  - xdg-decoration's `set_mode` and `unset_mode` are answered with no configure; the two tests that
+    make a decoration again stop there. A decoration asked of version 1 after a buffer raises no
+    error.
   - Paid at M2.15 (the other protocols).
 - **Captures** (`ExtImageCopyCaptureTest`). A frame asked without a buffer raises no error; one of the
   wrong size, and a second one after damage, are never answered in the tests' time; a cursor's
@@ -857,18 +906,12 @@ Yuna's code were not traced, but where one is named.
 - **wlr-virtual-pointer.** Its events reach the client without the virtual pointer's `frame`
   (`VirtualPointerV1Test.if_frame_is_not_sent_client_sees_no_events`). Paid at M2.12e (the
   seat wired).
-- **`wm_capabilities`.** `XdgToplevelStableTest.wm_capabilities_are_sent` fails, with all four
-  capabilities listed as with fullscreen and maximise alone from M2.6b
-  ([ADR-0173](adr/0173-the-window-managers-capabilities-fullscreen-and-maximise-not-yet-minimise.md)):
-  its client, bound at version 5, is never sent the list, which goes out with a toplevel's first
-  configure. Why was not looked into, on a machine too loaded for WLCS to start its tests in
-  time. Paid at M2.13 (xdg-shell).
 
 **The module and its runner.**
 
 - **Log noise.** Every compositor start logs Smithay's
-  `Erroneous EGL call didn't set EGLError` at warn, 1,225 times in a run. Paid with Smithay's
-  renderer, at M2.9 (Vulkan the default).
+  `Erroneous EGL call didn't set EGLError` at warn, once a test. Paid with Smithay's renderer, at
+  M2.9 (Vulkan the default).
 - **A test leaving `pass` is checked by review alone.** ADR-0149 makes it a commit of its own
   that cites the owner's go or an ADR; `wlcs record --merge` names each one against the file it
   replaces, but no check compares `expected.txt` with the push before, as the parity script does
@@ -997,6 +1040,12 @@ Yuna's code were not traced, but where one is named.
   in one round. A passive grab on the proxy that replays the press was tried and not finished.
   Kept: the owner's choice; looked at again at Stage 2a, M2.17, with Yuna's own X11 window
   manager.
+- Two stories of `x11_drags.rs` fail at times on a loaded machine: 5 runs of the module in 60, four
+  at once, on 2026-12-26. In
+  `an_x11_drag_released_onto_a_wayland_window_never_drops_into_a_hidden_window_idle` no program finds
+  the proxy within 5 s of the release; in `an_x11_to_x11_drag_is_left_to_x11` the source never sees
+  its press. Likely of the same cause as the races above, not confirmed. Paid at Stage 2a, M2.17 (the
+  X11 manager, a task).
 - After an X11 drag dropped on a Wayland window, as after any press, motion and release, the
   pointer's focus stays on the pressed window until the next motion: Smithay's grab of a held
   button does not look again at its end. A click without a motion then reaches the pressed
@@ -1313,9 +1362,11 @@ program with `--renderer=vulkan`
 - A window that goes from a format without alpha to one with alpha, at one size, stays opaque
   through GLES: Smithay keeps its first texture. Vulkan is right. Paid at M2.9 (Vulkan the default),
   where GLES goes.
-- Beside a surface its viewport crops, the scene may damage one column of pixels too many: drawn for
-  nothing, never wrong. The check against GLES then fails where Smithay finds nothing to draw, seen
-  in random stories of M2.8c's closing review alone. Paid at M2.9, where that check goes.
+- Beside a surface its viewport crops, or hidden behind another window, the scene may damage one
+  column of pixels too many: drawn for nothing, never wrong. The check against GLES then fails where
+  Smithay finds nothing to draw: seen in random stories, once in seventeen whole runs of the tests
+  at M2.12b (`random_requests_with_animations_from_busy_starts_keep_yuna_up`). Paid at M2.9, where
+  that check goes.
 - The scene is fed no colour description: every surface is taken as sRGB, as GLES draws it. Paid
   at Stage 5.
 - The scene trusts the core with the lock: a client's node the core puts under a group marked
