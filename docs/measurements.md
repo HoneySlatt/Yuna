@@ -16,8 +16,9 @@ owner's desktop while other sessions worked, and say an order of size alone.
 
 - **WLCS's `main` at `1f68639`, patched** ([ADR-0229](adr/0229-wlcs-its-main-branch-pinned-its-windows-patched-to-wait-for-their-first-configure.md)):
   1,362 tests, where 1.8.1 had 1,225; 345 pass, where 149 did; 88 fail, 207 are unsupported and 722
-  skip a protocol Yuna does not offer. Three runs of each on the desktop, 8 at a time, and 20 on
-  GitHub's runner, all gave the same outcomes.
+  skip a protocol Yuna does not offer. Twenty runs of each on GitHub's runner, and twenty on the
+  desktop, 32 at a time (2026-12-26, no other program at work, 3 min 54 s), all gave the same
+  outcomes.
 - **What became of 1.8.1's 1,225**: the 293 that failed are now 128 passes, 99 unsupported, 65
   failures and one gone; of the 149 that passed, 147 still do, and two were renamed upstream and pass
   under their new names. Of the 140 names new to `main`, 70 pass, 23 fail
