@@ -145,13 +145,6 @@ read again.
   later commit of it is a protocol error for its client (Smithay `8fd9fe0`,
   `src/wayland/shell/xdg/mod.rs:1974`), which xdg-shell does not ask. Clients destroy their
   popups rather than unmap them.
-- A menu's surface that waits for a frame callback, given to a new menu of a hidden window, is not
-  counted as waiting (`popup_created`, `crates/yuna/src/popups.rs`) until that menu's first commit,
-  which every menu must make: no program is harmed. The tests' `check_windows` notices, once in
-  seventeen whole runs of the tests at M2.12b
-  (`random_requests_from_busy_starts_keep_yuna_up`: "hidden and waits for frame callbacks, but is
-  not counted waiting"). Paid at Stage 2a, M2.13 (xdg-shell and popups), or before, by calling
-  `hidden_window_may_wait` there.
 - `MAX_POPUPS_PER_WINDOW` bounds the popups Yuna tracks on a window, not every `xdg_popup` a
   client keeps: Smithay lists every live one, dismissed or not, and walks that list, all clients
   together, when a popup is destroyed or asks a grab. A client that keeps thousands of dismissed

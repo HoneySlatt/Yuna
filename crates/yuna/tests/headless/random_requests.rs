@@ -1655,6 +1655,38 @@ fn sequences_found_before() {
                 },
             ],
         ),
+        // A menu's surface that waits for a frame callback, given to a new menu of a hidden window,
+        // with no commit: Yuna did not count that window as waiting.
+        (
+            true,
+            vec![
+                by_first(Request::Commit {
+                    target: Target::Window(0),
+                    buffer: Buffer::Remove,
+                    frame: false,
+                }),
+                by_first(Request::Grab {
+                    popup: 0,
+                    serial: Serial::Absent,
+                }),
+                by_first(Request::Commit {
+                    target: Target::Popup(0),
+                    buffer: Buffer::New(1, 447),
+                    frame: true,
+                }),
+                Step::Advance(704),
+                Step::Layout(Command::MoveWindowToWorkspace {
+                    window: None,
+                    workspace: WORKSPACES[2].to_owned(),
+                }),
+                by_first(Request::Destroy(Object::PopupRole(0))),
+                by_first(Request::SecondRole {
+                    target: Target::Popup(6),
+                    kind: 1,
+                    parent: Some(Target::Window(1)),
+                }),
+            ],
+        ),
     ];
     for (busy, steps) in found {
         for animations in [Animations::Off, Animations::On] {

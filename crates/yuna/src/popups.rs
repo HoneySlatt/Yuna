@@ -51,7 +51,7 @@ use yuna_types::{OutputId, SeatId, WindowId};
 
 use crate::seats::SeatData;
 use crate::seats::{seat_of_surface, seat_of_wl_seat};
-use crate::shell::{has_buffer, refuse_second_role};
+use crate::shell::{Toplevel, has_buffer, refuse_second_role};
 use crate::state::State;
 
 /// The deepest chain of popups accepted: menus nest a few levels. A deeper chain is a client's
@@ -120,6 +120,14 @@ impl State {
         }
         // So that its first buffer is drawn at its window's scale (`scale.rs`).
         self.tell_surface_preferred_scale(popup.wl_surface(), popup.wl_surface());
+        // Its surface may wait for a frame callback asked before it was this popup's.
+        if self
+            .toplevels
+            .get(&toplevel.id())
+            .is_some_and(Toplevel::is_unseen)
+        {
+            self.hidden_window_may_wait(&toplevel);
+        }
     }
 
     /// A commit in the popup whose surface is `popup_surface`, `surfaces` those it applied. Its
