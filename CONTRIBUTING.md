@@ -103,6 +103,9 @@ nix develop -c cargo fmt --all            # formats, as the check's `format` ste
 nix develop -c cargo run --release -p yuna-layout --example timing   # the layout's timings
 ```
 
+A debug build keeps only the debug information that a backtrace needs. To read variables in a
+debugger, build with `cargo build --profile debugging`, into `target/debugging`.
+
 A frame's cost is measured with `crates/yuna/examples/frame_time.rs`: it runs the `yuna` built
 beside it with `vkcube` drawing in two windows, and reads Yuna's frames, CPU and GPU time
 ([ADR-0030](docs/adr/0030-a-frames-gpu-time-from-the-kernel.md)); its documentation gives its

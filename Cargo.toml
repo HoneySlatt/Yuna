@@ -87,6 +87,16 @@ wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
 # there is none. Raised to 0.39 with `wgpu`, never before it.
 ash = { version = "0.38.0", default-features = false, features = ["loaded", "debug", "std"] }
 
+# Debug builds keep the tables that give a backtrace its functions, files and lines, not the rest of
+# their debug information, which only a debugger reads: they build faster, in a smaller `target`.
+[profile.dev]
+debug = "line-tables-only"
+
+# For a debugger, `cargo build --profile debugging`: `dev` with all of it, in `target/debugging`.
+[profile.debugging]
+inherits = "dev"
+debug = true
+
 [workspace.lints.rust]
 # `cargo fuzz` sets `fuzzing`: what the fuzz targets alone call (fuzz/).
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
