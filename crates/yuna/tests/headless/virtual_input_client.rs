@@ -11,8 +11,8 @@ use std::os::fd::AsFd;
 use std::path::Path;
 
 use rustix::fs::{MemfdFlags, memfd_create};
-use wayland_client::protocol::{wl_pointer, wl_registry, wl_seat};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
+use wayland_client::protocol::{wl_output, wl_pointer, wl_registry, wl_seat};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1,
 };
@@ -26,7 +26,7 @@ use yuna_types::SeatId;
 use crate::client::Client;
 
 /// `wl_keyboard`'s keymap format for XKB's text form.
-const KEYMAP_FORMAT_XKB_V1: u32 = 1;
+pub const KEYMAP_FORMAT_XKB_V1: u32 = 1;
 
 /// The client's globals and objects.
 #[derive(Default)]
@@ -36,6 +36,8 @@ pub struct DriverState {
     /// Each `wl_seat` bound, with the name it gave.
     seats: Vec<(wl_seat::WlSeat, Option<String>)>,
     pointer_manager: Option<zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1>,
+    /// Its global, which a driver that names an output binds again, at its second version.
+    pointer_manager_global: Option<(wl_registry::WlRegistry, u32)>,
     keyboard_manager: Option<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1>,
 }
 
@@ -185,6 +187,65 @@ impl VirtualDriver {
         pointer.frame();
     }
 
+    /// Says what pointer `index`'s next scroll comes from, its frame left open.
+    pub fn axis_source(&self, index: usize, source: wl_pointer::AxisSource) {
+        self.pointers[index].axis_source(source);
+    }
+
+    /// Scrolls pointer `index` by `value` along `axis`, as a finger does, its frame left open.
+    pub fn scroll(&self, index: usize, axis: wl_pointer::Axis, value: f64) {
+        self.pointers[index].axis(0, axis, value);
+    }
+
+    /// Ends pointer `index`'s scroll along `axis`, its frame left open.
+    pub fn stop_scrolling(&self, index: usize, axis: wl_pointer::Axis) {
+        self.pointers[index].axis_stop(0, axis);
+    }
+
+    /// Ends pointer `index`'s frame.
+    pub fn frame(&self, index: usize) {
+        self.pointers[index].frame();
+    }
+
+    /// Sends pointer `index` a scroll along `axis`, whatever the number, which the protocol may
+    /// not know.
+    pub fn scroll_along(&self, index: usize, axis: u32) {
+        self.pointers[index]
+            .send_request(zwlr_virtual_pointer_v1::Request::Axis {
+                time: 0,
+                axis: WEnum::Unknown(axis),
+                value: 1.0,
+            })
+            .expect("the request is written");
+    }
+
+    /// Says that pointer `index`'s next scroll comes from `source`, whatever the number, which the
+    /// protocol may not know.
+    pub fn axis_source_numbered(&self, index: usize, source: u32) {
+        self.pointers[index]
+            .send_request(zwlr_virtual_pointer_v1::Request::AxisSource {
+                axis_source: WEnum::Unknown(source),
+            })
+            .expect("the request is written");
+    }
+
+    /// A virtual pointer whose absolute motions span `output` alone; its index.
+    pub fn add_pointer_on(&mut self, output: &wl_output::WlOutput) -> usize {
+        let qh = self.queue.handle();
+        let global = self.state.pointer_manager_global.as_ref();
+        let (registry, name) = global.expect("zwlr_virtual_pointer_manager_v1 is offered");
+        let manager = registry
+            .bind::<zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, _, _>(
+                *name,
+                2,
+                &qh,
+                (),
+            );
+        let pointer = manager.create_virtual_pointer_with_output(None, Some(output), &qh, ());
+        self.pointers.push(pointer);
+        self.pointers.len() - 1
+    }
+
     /// A virtual keyboard for the `wl_seat` named `seat`, with the keymap of XKB's `layout`
     /// sent through a file, as `pluto-input` sends its own; its index.
     pub fn add_keyboard(&mut self, seat: &str, layout: &str) -> usize {
@@ -238,6 +299,22 @@ impl VirtualDriver {
         self.keyboards[index].modifiers(depressed, latched, locked, 0);
     }
 
+    /// Locks `group` on keyboard `index`, with no modifier.
+    pub fn lock_group(&self, index: usize, group: u32) {
+        self.keyboards[index].modifiers(0, 0, 0, group);
+    }
+
+    /// A virtual keyboard for the `wl_seat` named `seat` that has sent no keymap; its index.
+    pub fn add_keyboard_before_its_keymap(&mut self, seat: &str) -> usize {
+        let seat = self.seat(seat);
+        let manager = self.state.keyboard_manager.as_ref();
+        let keyboard = manager
+            .expect("zwp_virtual_keyboard_manager_v1 is offered")
+            .create_virtual_keyboard(&seat, &self.queue.handle(), ());
+        self.keyboards.push(keyboard);
+        self.keyboards.len() - 1
+    }
+
     /// Destroys keyboard `index`, as a driver that leaves does.
     pub fn destroy_keyboard(&self, index: usize) {
         self.keyboards[index].destroy();
@@ -248,6 +325,15 @@ impl VirtualDriver {
         let file = keymap_file(layout);
         let size = u32::try_from(keymap_text(layout).len() + 1).expect("a keymap of a few kB");
         self.keyboards[index].keymap(KEYMAP_FORMAT_XKB_V1, file.as_fd(), size);
+    }
+
+    /// Sends keyboard `index` the keymap `bytes` says, in `format`, whether XKB reads it or not.
+    pub fn send_keymap(&self, index: usize, format: u32, bytes: &[u8]) {
+        let fd = memfd_create("yuna-test-keymap", MemfdFlags::CLOEXEC).expect("a memfd");
+        let mut file = File::from(fd);
+        file.write_all(bytes).expect("the keymap is written");
+        let size = u32::try_from(bytes.len()).expect("a keymap of a few bytes");
+        self.keyboards[index].keymap(format, file.as_fd(), size);
     }
 
     /// Presses or releases evdev key `key` on keyboard `index`.
@@ -288,6 +374,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for DriverState {
             }
             "zwlr_virtual_pointer_manager_v1" => {
                 state.pointer_manager = Some(registry.bind(name, 1, qh, ()));
+                state.pointer_manager_global = Some((registry.clone(), name));
             }
             "zwp_virtual_keyboard_manager_v1" => {
                 state.keyboard_manager = Some(registry.bind(name, 1, qh, ()));

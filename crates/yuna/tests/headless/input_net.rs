@@ -25,31 +25,31 @@ use crate::selection_client::SelectionClient;
 use crate::virtual_input_client::VirtualDriver;
 use crate::{RED, manual_compositor};
 
-const SEAT: &str = "agent-2";
-const EXTENT: (u32, u32) = (1920, 1080);
+pub(crate) const SEAT: &str = "agent-2";
+pub(crate) const EXTENT: (u32, u32) = (1920, 1080);
 /// A place of the output that no window covers.
-const NOWHERE: (f64, f64) = (1900.0, 1070.0);
+pub(crate) const NOWHERE: (f64, f64) = (1900.0, 1070.0);
 /// What a program told nothing was told.
-const NOTHING: [&str; 0] = [];
+pub(crate) const NOTHING: [&str; 0] = [];
 /// XKB's mask of Caps Lock.
 const CAPS_LOCK: u32 = 2;
 const GREEN: u32 = 0xFF_00_FF_00;
 
 /// Linux's codes of the keys pressed.
 const KEY_ESC: u32 = 1;
-const KEY_Q: u32 = 16;
+pub(crate) const KEY_Q: u32 = 16;
 const KEY_LEFT_CTRL: u32 = 29;
-const KEY_A: u32 = 30;
+pub(crate) const KEY_A: u32 = 30;
 
 /// A Yuna with an agent's seat and its output.
-struct Scene {
-    compositor: Compositor,
-    seat: SeatId,
-    output: OutputId,
+pub(crate) struct Scene {
+    pub(crate) compositor: Compositor,
+    pub(crate) seat: SeatId,
+    pub(crate) output: OutputId,
 }
 
 impl Scene {
-    fn new() -> Scene {
+    pub(crate) fn new() -> Scene {
         let mut compositor = manual_compositor();
         let seat = compositor.add_seat().expect("a seat");
         assert_eq!(seat, SeatId(2));
@@ -63,14 +63,14 @@ impl Scene {
     }
 
     /// A program with a drawn window, which takes the keyboard; what it was told is read.
-    fn program(&mut self) -> (InputClient, WindowId) {
+    pub(crate) fn program(&mut self) -> (InputClient, WindowId) {
         let mut program = InputClient::connect(&mut self.compositor, self.seat, SEAT);
         let window = self.window(&mut program);
         (program, window)
     }
 
     /// Opens a drawn window of `program`, which takes the keyboard, and reads what it was told.
-    fn window(&mut self, program: &mut InputClient) -> WindowId {
+    pub(crate) fn window(&mut self, program: &mut InputClient) -> WindowId {
         open(program, &mut self.compositor);
         settle(&mut self.compositor);
         self.lines(program);
@@ -79,42 +79,42 @@ impl Scene {
             .expect("the window")
     }
 
-    fn driver(&mut self) -> VirtualDriver {
+    pub(crate) fn driver(&mut self) -> VirtualDriver {
         VirtualDriver::connect(&mut self.compositor, self.seat)
     }
 
     /// The place `(dx, dy)` past the point 10 units inside `window`'s corner, on the output.
-    fn place(&self, window: WindowId, (dx, dy): (f64, f64)) -> (f64, f64) {
+    pub(crate) fn place(&self, window: WindowId, (dx, dy): (f64, f64)) -> (f64, f64) {
         let (_, x, y) = inside(&self.compositor, window);
         (x + dx, y + dy)
     }
 
-    fn move_to(&mut self, (x, y): (f64, f64)) -> PointerDescription {
+    pub(crate) fn move_to(&mut self, (x, y): (f64, f64)) -> PointerDescription {
         self.compositor
             .pointer_move(self.seat, Some(self.output), x, y)
             .expect("a move")
     }
 
-    fn button(&mut self, button: u32, pressed: bool) -> PointerDescription {
+    pub(crate) fn button(&mut self, button: u32, pressed: bool) -> PointerDescription {
         self.compositor
             .pointer_button(self.seat, button, pressed)
             .expect("a button")
     }
 
-    fn key(&mut self, code: u32, pressed: bool) {
+    pub(crate) fn key(&mut self, code: u32, pressed: bool) {
         self.compositor
             .key_code(self.seat, code, pressed)
             .expect("a key");
     }
 
     /// What `program` was told since it was last read, once Yuna read its requests.
-    fn lines(&mut self, program: &mut InputClient) -> Vec<String> {
+    pub(crate) fn lines(&mut self, program: &mut InputClient) -> Vec<String> {
         program.roundtrip(&mut self.compositor);
         told(program)
     }
 
     /// Reads what every program was told, and forgets it.
-    fn forget(&mut self, programs: &mut [&mut InputClient]) {
+    pub(crate) fn forget(&mut self, programs: &mut [&mut InputClient]) {
         for program in programs {
             self.lines(program);
         }
@@ -140,7 +140,7 @@ fn name(program: &InputClient, surface: &WlSurface) -> String {
 }
 
 /// The events `program` read since the last call, a line each.
-fn told(program: &mut InputClient) -> Vec<String> {
+pub(crate) fn told(program: &mut InputClient) -> Vec<String> {
     let events = program.take_events();
     let of = |surface: &WlSurface| name(program, surface);
     let side = |horizontal: bool| if horizontal { "across" } else { "down" };
@@ -169,6 +169,16 @@ fn told(program: &mut InputClient) -> Vec<String> {
             InputEvent::Discrete { horizontal, steps } => {
                 format!("wheel {} {steps}", side(*horizontal))
             }
+            InputEvent::AxisSource(source) => format!("from a {source:?}").to_lowercase(),
+            InputEvent::AxisStop { horizontal } => format!("stop {}", side(*horizontal)),
+            InputEvent::AxisDirection {
+                horizontal,
+                identical,
+            } => format!(
+                "{} {}",
+                if *identical { "with" } else { "against" },
+                side(*horizontal)
+            ),
             InputEvent::Frame => "frame".to_owned(),
             InputEvent::KeyboardEnter { surface, keys, .. } => {
                 // The protocol gives them no order.
@@ -181,7 +191,7 @@ fn told(program: &mut InputClient) -> Vec<String> {
             InputEvent::Modifiers { depressed } => format!("modifiers {depressed}"),
             InputEvent::Keymap => "keymap".to_owned(),
             InputEvent::DragEnter { surface, .. } => format!("drag over {}", of(surface)),
-            InputEvent::DragMotion => "drag motion".to_owned(),
+            InputEvent::DragMotion { .. } => "drag motion".to_owned(),
             InputEvent::DragLeave => "drag off".to_owned(),
             InputEvent::Drop => "drop".to_owned(),
         })
@@ -189,7 +199,7 @@ fn told(program: &mut InputClient) -> Vec<String> {
 }
 
 /// The serial of the last press of a button `program` read, and forgets its events.
-fn press_serial(program: &mut InputClient) -> u32 {
+pub(crate) fn press_serial(program: &mut InputClient) -> u32 {
     program
         .take_events()
         .iter()
@@ -207,7 +217,7 @@ fn press_serial(program: &mut InputClient) -> u32 {
 
 /// A menu of 100 × 80 whose corner is `at` in window 0 of `program`, drawn; with `serial`, it
 /// takes a grab.
-fn menu(
+pub(crate) fn menu(
     scene: &mut Scene,
     program: &mut InputClient,
     at: (i32, i32),
@@ -459,12 +469,12 @@ fn an_older_program_is_told_a_wheels_whole_steps() {
     assert_eq!(
         lines,
         [
-            "scroll down 3.75, frame",
-            "scroll down 3.75, frame",
-            "wheel down 1, scroll down 11.25, frame",
-            "wheel down 2, scroll down 30, frame",
-            "scroll down -3.75, frame",
-            "wheel down -1, scroll down -15, frame",
+            "from a wheel, scroll down 3.75, frame",
+            "from a wheel, scroll down 3.75, frame",
+            "from a wheel, wheel down 1, scroll down 11.25, frame",
+            "from a wheel, wheel down 2, scroll down 30, frame",
+            "from a wheel, scroll down -3.75, frame",
+            "from a wheel, wheel down -1, scroll down -15, frame",
         ]
     );
 }
@@ -674,7 +684,9 @@ fn a_virtual_pointers_motion_does_not_wait_for_its_frame() {
 
 /// A program with a menu that holds a grab, opened by a right press on its window, and another
 /// program's window; what they were told is read.
-fn grabbing_menu(scene: &mut Scene) -> (InputClient, WindowId, usize, InputClient, WindowId) {
+pub(crate) fn grabbing_menu(
+    scene: &mut Scene,
+) -> (InputClient, WindowId, usize, InputClient, WindowId) {
     let (mut first, one) = scene.program();
     let (mut second, two) = scene.program();
     scene.move_to(scene.place(one, (0.0, 0.0)));

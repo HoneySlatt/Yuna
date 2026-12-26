@@ -324,6 +324,26 @@ fn a_drag_within_a_program_is_told_to_no_other() {
     );
 }
 
+/// A drag whose source offers no type is told to no program, and cancelled at the release.
+#[test]
+fn a_drag_that_offers_nothing_enters_no_program() {
+    let mut scene = Pressed::at(3);
+    let origin = scene.pressed.client.window(0).surface.clone();
+    let press = scene.pressed.press_serial();
+    let copy = Some(DndAction::Copy);
+    let dragged = scene.pressed.start_drag_for(&[], copy, &origin, press);
+    scene.roundtrip();
+    for (at, dx) in [(0, 5.0), (1, 0.0), (1, 5.0)] {
+        scene.move_to(at, dx);
+    }
+    scene.button(false);
+    scene.roundtrip();
+    assert_eq!(scene.pressed.state.drags, []);
+    assert_eq!(scene.other.state.drags, []);
+    let source = &scene.pressed.source(dragged).drag;
+    assert_eq!(*source, [SourceDragEvent::Cancelled]);
+}
+
 /// A drag's icon that has another role, a window's surface, is a protocol error.
 #[test]
 fn a_drags_icon_has_no_other_role() {
@@ -404,6 +424,86 @@ fn a_target_that_left_before_the_drop_takes_none() {
         settle(&mut drag.compositor);
         let told = drag.told();
         assert_eq!(told.last(), Some(&ends[1]), "{leaves:?}: {told:?}");
+    }
+}
+
+/// A target too slow, which accepts a drag that left its window meanwhile, is not heard: the
+/// source would show that it may be dropped where it may not.
+#[test]
+fn a_target_that_accepts_once_the_drag_left_is_not_heard() {
+    let (mut drag, mut target) = Drag::start_onto(3);
+    let (serial, offer) = drag.enter(&mut target);
+    let output = inside(&drag.compositor, drag.onto).0;
+    drag.compositor
+        .pointer_move(drag.seat, Some(output), 1900.0, 1070.0)
+        .expect("a move off every window");
+    let left = [SourceDragEvent::Action(DndAction::empty().bits())];
+    assert_eq!(drag.told(), left);
+    target.accept(offer, serial, Some(TEXT));
+    target.set_actions(offer, DndAction::Copy, DndAction::Copy);
+    target.roundtrip(&mut drag.compositor);
+    assert_eq!(drag.told(), left, "once the target answered");
+    drag.button(false);
+    assert_eq!(drag.told().last(), Some(&SourceDragEvent::Cancelled));
+}
+
+/// The ways a source leaves its drag while it is in the hand, over a target that accepted it: its
+/// program destroys it, the only way it has to give a drag up; the surface it started on goes; its
+/// program dies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SourceLeaves {
+    Destroyed,
+    SurfaceGone,
+    Dead,
+}
+
+/// A drag whose surface or program goes is over at the pointer's next motion: its target is told
+/// it leaves, no drop follows the release, and a source still there is cancelled. A drag whose
+/// source is destroyed goes on, dropped at the release with nothing left to read: it should end
+/// there and then, as over an X11 window (`x11_drags.rs`). M2.12e.
+#[test]
+fn a_drag_ends_when_its_source_goes() {
+    for leaves in [
+        SourceLeaves::Destroyed,
+        SourceLeaves::SurfaceGone,
+        SourceLeaves::Dead,
+    ] {
+        let (mut drag, mut target) = Drag::start_onto(3);
+        let (serial, offer) = drag.enter(&mut target);
+        target.set_actions(offer, DndAction::Copy, DndAction::Copy);
+        target.accept(offer, serial, Some(TEXT));
+        target.roundtrip(&mut drag.compositor);
+        target.state.drags.clear();
+        match leaves {
+            SourceLeaves::Destroyed => drag.source.destroy_source(drag.dragged),
+            SourceLeaves::SurfaceGone => {
+                drag.source.client.close(0);
+                drag.source.client.destroy_surface(0);
+            }
+            SourceLeaves::Dead => {
+                let bystander = SelectionClient::connect_to(&mut drag.compositor, drag.seat);
+                drop(std::mem::replace(&mut drag.source, bystander));
+            }
+        }
+        drag.source.roundtrip(&mut drag.compositor);
+        settle(&mut drag.compositor);
+        target.roundtrip(&mut drag.compositor);
+        assert_eq!(target.state.drags, [], "{leaves:?}, before a motion");
+
+        let windows = windows_of(&drag.compositor, drag.seat);
+        drag.move_to(*windows.last().expect("the target's window"));
+        drag.button(false);
+        settle(&mut drag.compositor);
+        target.roundtrip(&mut drag.compositor);
+        let told = if leaves == SourceLeaves::Destroyed {
+            vec![DragEvent::Motion, DragEvent::Drop, DragEvent::Leave]
+        } else {
+            vec![DragEvent::Leave]
+        };
+        assert_eq!(target.state.drags, told, "{leaves:?}");
+        if leaves == SourceLeaves::SurfaceGone {
+            assert_eq!(drag.told().last(), Some(&SourceDragEvent::Cancelled));
+        }
     }
 }
 

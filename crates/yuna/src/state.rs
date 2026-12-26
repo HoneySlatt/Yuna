@@ -774,8 +774,9 @@ impl SeatHandler for State {
     }
 
     /// The cursor the client under a seat's pointer asked for, through `wl_pointer.set_cursor`
-    /// or `cursor-shape`; Smithay passes on only a request whose serial is the pointer's last
-    /// `enter` to that client.
+    /// or `cursor-shape`. Smithay passes on only a request whose serial is the pointer's last
+    /// `enter` to that client, or, while a button or a drag holds the pointer, any of the client
+    /// that holds it.
     fn cursor_image(&mut self, seat: &Seat<State>, image: CursorImageStatus) {
         if let Some(data) = seat_id(seat).and_then(|id| self.seat_mut(id)) {
             data.cursor = image;

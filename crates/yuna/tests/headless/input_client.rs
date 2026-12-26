@@ -16,10 +16,10 @@ use std::path::Path;
 
 use wayland_client::protocol::{
     wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer,
-    wl_registry, wl_seat, wl_surface,
+    wl_registry, wl_seat, wl_surface, wl_touch,
 };
 use wayland_client::{
-    Connection, Dispatch, DispatchError, EventQueue, QueueHandle, WEnum, event_created_child,
+    Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum, event_created_child,
 };
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
@@ -74,6 +74,17 @@ pub enum InputEvent {
         horizontal: bool,
         steps: i32,
     },
+    /// What a scroll comes from: a wheel, a finger.
+    AxisSource(wl_pointer::AxisSource),
+    /// The end of a finger's scroll.
+    AxisStop {
+        horizontal: bool,
+    },
+    /// Whether the finger or the wheel moves as the content does, from version 9 on.
+    AxisDirection {
+        horizontal: bool,
+        identical: bool,
+    },
     Frame,
     KeyboardEnter {
         surface: wl_surface::WlSurface,
@@ -96,8 +107,13 @@ pub enum InputEvent {
     DragEnter {
         surface: wl_surface::WlSurface,
         serial: u32,
+        x: f64,
+        y: f64,
     },
-    DragMotion,
+    DragMotion {
+        x: f64,
+        y: f64,
+    },
     DragLeave,
     Drop,
 }
@@ -158,10 +174,14 @@ pub struct InputState {
     /// The last offer a drag entered with.
     drag_offer: Option<wl_data_offer::WlDataOffer>,
     pub events: Vec<InputEvent>,
+    /// The time of each event of its pointer, its keyboard and a drag that carries one, in order.
+    pub times: Vec<u32>,
     /// The interface of every global the client was told of.
     pub globals: Vec<String>,
     /// The keymap last sent, and its state with the modifiers last sent.
     xkb: Option<(xkb::Keymap, xkb::State)>,
+    /// The file that keymap came in.
+    pub keymap_file: Option<File>,
     /// What the keys pressed type, through the keymap they came with.
     pub typed: String,
     /// The keysym of each key pressed, read as `typed` is.
@@ -284,6 +304,14 @@ impl InputClient {
             .expect("the input events are read");
     }
 
+    /// Reads what came on the socket (`Client::read_events`), Yuna's loop not turned.
+    pub fn read_events(&mut self) {
+        self.client.read_events();
+        self.queue
+            .dispatch_pending(&mut self.state)
+            .expect("the input events are read");
+    }
+
     /// As [`InputClient::roundtrip`], for a client that may break the protocol
     /// (`Client::try_roundtrip`).
     pub fn try_roundtrip(&mut self, compositor: &mut Compositor) -> Result<(), DispatchError> {
@@ -316,6 +344,16 @@ impl InputClient {
         let seat = &self.state.seats[0].0;
         seat.get_pointer(&qh, ());
         seat.get_keyboard(&qh, ());
+    }
+
+    /// Takes the pointer of the `wl_seat` named `name`, which a seat without one refuses.
+    pub fn take_pointer(&self, name: &str) {
+        self.wl_seat(name).get_pointer(&self.queue.handle(), ());
+    }
+
+    /// Takes the touch of the `wl_seat` named `name`, which a seat without one refuses.
+    pub fn take_touch(&self, name: &str) {
+        self.wl_seat(name).get_touch(&self.queue.handle(), ());
     }
 
     /// The `wl_seat` named `name`, to name in a request.
@@ -384,6 +422,25 @@ impl InputClient {
             .as_ref()
             .expect("wp_cursor_shape_device_v1")
             .set_shape(serial, shape);
+    }
+
+    /// Asks the cursor `shape`, whatever the number, which the protocol may not know.
+    pub fn set_cursor_shape_numbered(&self, serial: u32, shape: u32) {
+        let device = self.state.cursor_shape.as_ref();
+        device
+            .expect("wp_cursor_shape_device_v1")
+            .send_request(wp_cursor_shape_device_v1::Request::SetShape {
+                serial,
+                shape: WEnum::Unknown(shape),
+            })
+            .expect("the request is written");
+    }
+
+    /// Asks `surface` as its cursor, or no cursor at all, with the serial `serial` of the pointer's
+    /// `enter`.
+    pub fn set_cursor(&self, serial: u32, surface: Option<&wl_surface::WlSurface>) {
+        let pointer = self.state.pointer.as_ref().expect("a wl_pointer");
+        pointer.set_cursor(serial, surface, 0, 0);
     }
 
     /// Enables its text field, or disables it, and commits that state, as an application does
@@ -461,9 +518,9 @@ impl InputClient {
 /// A keymap's text from its file, without the NUL that ends it. Read from its start whatever
 /// the file's offset: the compositor may share one open file among its clients, as a mapping
 /// would read it.
-fn read_keymap(fd: std::os::fd::OwnedFd, size: u32) -> Option<String> {
+fn read_keymap(file: &File, size: u32) -> Option<String> {
     let mut bytes = vec![0; usize::try_from(size).ok()?];
-    File::from(fd).read_exact_at(&mut bytes, 0).ok()?;
+    file.read_exact_at(&mut bytes, 0).ok()?;
     let text = String::from_utf8(bytes).ok()?;
     Some(text.trim_end_matches('\0').to_owned())
 }
@@ -556,27 +613,36 @@ impl Dispatch<wl_pointer::WlPointer, ()> for InputState {
             },
             wl_pointer::Event::Leave { surface, .. } => InputEvent::PointerLeave { surface },
             wl_pointer::Event::Motion {
+                time,
                 surface_x,
                 surface_y,
-                ..
-            } => InputEvent::Motion {
-                x: surface_x,
-                y: surface_y,
-            },
+            } => {
+                state.times.push(time);
+                InputEvent::Motion {
+                    x: surface_x,
+                    y: surface_y,
+                }
+            }
             wl_pointer::Event::Button {
                 serial,
+                time,
                 button,
                 state: button_state,
-                ..
-            } => InputEvent::Button {
-                button,
-                pressed: button_state == WEnum::Value(wl_pointer::ButtonState::Pressed),
-                serial,
-            },
-            wl_pointer::Event::Axis { axis, value, .. } => InputEvent::Axis {
-                horizontal: horizontal(&axis),
-                value,
-            },
+            } => {
+                state.times.push(time);
+                InputEvent::Button {
+                    button,
+                    pressed: button_state == WEnum::Value(wl_pointer::ButtonState::Pressed),
+                    serial,
+                }
+            }
+            wl_pointer::Event::Axis { time, axis, value } => {
+                state.times.push(time);
+                InputEvent::Axis {
+                    horizontal: horizontal(&axis),
+                    value,
+                }
+            }
             wl_pointer::Event::AxisValue120 { axis, value120 } => InputEvent::Value120 {
                 horizontal: horizontal(&axis),
                 steps: value120,
@@ -585,6 +651,22 @@ impl Dispatch<wl_pointer::WlPointer, ()> for InputState {
                 horizontal: horizontal(&axis),
                 steps: discrete,
             },
+            wl_pointer::Event::AxisSource {
+                axis_source: WEnum::Value(source),
+            } => InputEvent::AxisSource(source),
+            wl_pointer::Event::AxisStop { time, axis } => {
+                state.times.push(time);
+                InputEvent::AxisStop {
+                    horizontal: horizontal(&axis),
+                }
+            }
+            wl_pointer::Event::AxisRelativeDirection { axis, direction } => {
+                InputEvent::AxisDirection {
+                    horizontal: horizontal(&axis),
+                    identical: direction
+                        == WEnum::Value(wl_pointer::AxisRelativeDirection::Identical),
+                }
+            }
             wl_pointer::Event::Frame => InputEvent::Frame,
             _ => return,
         };
@@ -604,7 +686,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for InputState {
         let event = match event {
             wl_keyboard::Event::Keymap { fd, size, .. } => {
                 let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-                state.xkb = read_keymap(fd, size)
+                let file = state.keymap_file.insert(File::from(fd));
+                state.xkb = read_keymap(file, size)
                     .and_then(|text| {
                         xkb::Keymap::new_from_string(
                             &context,
@@ -637,10 +720,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for InputState {
             wl_keyboard::Event::Leave { surface, .. } => InputEvent::KeyboardLeave { surface },
             wl_keyboard::Event::Key {
                 serial,
+                time,
                 key,
                 state: key_state,
-                ..
             } => {
+                state.times.push(time);
                 let pressed = key_state == WEnum::Value(wl_keyboard::KeyState::Pressed);
                 if pressed && let Some((_, xkb_state)) = &state.xkb {
                     let keycode = xkb::Keycode::new(key + 8);
@@ -737,13 +821,22 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for InputState {
             wl_data_device::Event::Enter {
                 serial,
                 surface,
+                x,
+                y,
                 id,
-                ..
             } => {
                 state.drag_offer = id;
-                InputEvent::DragEnter { surface, serial }
+                InputEvent::DragEnter {
+                    surface,
+                    serial,
+                    x,
+                    y,
+                }
             }
-            wl_data_device::Event::Motion { .. } => InputEvent::DragMotion,
+            wl_data_device::Event::Motion { time, x, y } => {
+                state.times.push(time);
+                InputEvent::DragMotion { x, y }
+            }
             wl_data_device::Event::Leave => InputEvent::DragLeave,
             wl_data_device::Event::Drop => InputEvent::Drop,
             _ => return,
@@ -786,6 +879,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for InputState {
     }
 }
 
+wayland_client::delegate_noop!(InputState: ignore wl_touch::WlTouch);
 wayland_client::delegate_noop!(InputState: ignore wl_data_device_manager::WlDataDeviceManager);
 wayland_client::delegate_noop!(InputState: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
 wayland_client::delegate_noop!(InputState: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);

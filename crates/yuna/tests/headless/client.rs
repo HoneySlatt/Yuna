@@ -482,6 +482,14 @@ impl Client {
             .map(|(global, _)| *global)
     }
 
+    /// The output that called itself `name`, to name in a request.
+    pub fn output(&self, name: &str) -> wl_output::WlOutput {
+        let global = self.output_named(name).expect("an output of that name");
+        let outputs = &self.state.outputs;
+        let found = outputs.iter().find(|(bound, _)| *bound == global);
+        found.expect("the output is bound").1.clone()
+    }
+
     /// Acknowledges the window's last configure.
     pub fn ack(&mut self, window: usize) {
         let serial = self.state.windows[window]

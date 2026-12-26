@@ -460,7 +460,10 @@ impl Told {
             | InputEvent::Button { .. }
             | InputEvent::Axis { .. }
             | InputEvent::Value120 { .. }
-            | InputEvent::Discrete { .. } => {
+            | InputEvent::Discrete { .. }
+            | InputEvent::AxisSource(_)
+            | InputEvent::AxisStop { .. }
+            | InputEvent::AxisDirection { .. } => {
                 assert!(self.pointer, "{event:?} to a program without the pointer");
             }
             InputEvent::KeyboardEnter { keys, .. } => {
@@ -482,7 +485,7 @@ impl Told {
                 assert!(changed, "{event:?} says what the program knew");
             }
             InputEvent::DragEnter { .. } => self.drag = true,
-            InputEvent::DragMotion | InputEvent::Drop => {
+            InputEvent::DragMotion { .. } | InputEvent::Drop => {
                 assert!(self.drag, "{event:?} to a program no drag is on");
                 self.drops += u32::from(*event == InputEvent::Drop);
             }

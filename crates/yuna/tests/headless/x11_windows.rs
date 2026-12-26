@@ -33,6 +33,7 @@ use yuna_ipc::{Caller, Command, Event as Told};
 use yuna_motion::{Change, Motion, Settings};
 use yuna_types::{Direction, OutputId, Rect, SeatId, WindowId, WindowShell};
 
+use crate::virtual_input_client::VirtualDriver;
 use crate::x11_client::{
     Geometry, Image, PATIENCE, WindowSpec, X11Client, connect, step, step_pumping,
 };
@@ -668,6 +669,49 @@ fn typing_and_clicking_reach_an_x11_window() {
     click_at(&mut seat, at_one, TILE.x + 300.5, TILE.y + 200.75);
     let (_client, at) = button_press_at(&mut seat.compositor, client, window);
     assert_eq!(at, (450, 301), "at 1, further in");
+}
+
+/// A scroll over an X11 window presses its button 5, as X11 tells one: at a wheel's step, and at
+/// a finger's 8 units, told as 12 at XWayland's scale of 1.5, past the 10 that make a step there.
+#[test]
+fn a_wheel_and_a_finger_scroll_an_x11_window() {
+    use wayland_client::protocol::wl_pointer::{Axis, AxisSource};
+    let mut seat = X11Seat::at_both("scroll");
+    let output = seat.outputs[1];
+    let client = seat.client();
+    let (client, window, ..) =
+        open_drawn(&mut seat.compositor, client, &WindowSpec::named("scroll"));
+    seat.move_to(output);
+    let rect = seat.output_rect(output);
+    let client = geometry_becomes(&mut seat.compositor, client, window, x11_tile(rect));
+    seat.compositor
+        .pointer_move(seat.seat, Some(output), TILE.x + 100.0, TILE.y + 50.0)
+        .expect("the pointer moves");
+    let pressed = |compositor: &mut Compositor, client: X11Client| {
+        step(compositor, client, move |client| {
+            match client.wait_for(
+                "a button press",
+                |event| matches!(event, Event::ButtonPress(press) if press.event == window),
+            )? {
+                Event::ButtonPress(press) => Ok(press.detail),
+                _ => unreachable!("a button press"),
+            }
+        })
+    };
+    seat.compositor
+        .pointer_scroll(seat.seat, 0.0, 1.0)
+        .expect("a scroll");
+    let (client, button) = pressed(&mut seat.compositor, client);
+    assert_eq!(button, 5, "a wheel turned down");
+
+    let mut driver = VirtualDriver::connect(&mut seat.compositor, seat.seat);
+    let pointer = driver.add_pointer(None);
+    driver.axis_source(pointer, AxisSource::Finger);
+    driver.scroll(pointer, Axis::VerticalScroll, 8.0);
+    driver.frame(pointer);
+    driver.roundtrip(&mut seat.compositor);
+    let (_client, button) = pressed(&mut seat.compositor, client);
+    assert_eq!(button, 5, "a finger moved down");
 }
 
 /// The windows of a frame that show on an output, with their rectangles, bottom to top.
